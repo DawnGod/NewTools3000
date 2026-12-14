@@ -7,6 +7,18 @@ use anyhow::{Context, Result, bail};
 use xcap::{Monitor, Window};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct MonitorInfo {
+    pub id: u32,
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub scale_factor: f32,
+    pub is_primary: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WindowInfo {
     pub id: u32,
     pub title: String,
@@ -55,6 +67,97 @@ pub struct CaptureOutput {
     pub width: u32,
     pub height: u32,
     pub monitor_name: String,
+}
+
+pub fn list_capturable_monitors() -> Result<Vec<MonitorInfo>> {
+    let mut monitors = Monitor::all().context("无法枚举显示器")?;
+    monitors.sort_by_key(|monitor| {
+        let primary = monitor.is_primary().unwrap_or(false);
+        (!primary, monitor.y().unwrap_or(0), monitor.x().unwrap_or(0))
+    });
+    monitors
+        .into_iter()
+        .map(|monitor| {
+            Ok(MonitorInfo {
+                id: monitor.id().context("无法读取显示器标识")?,
+                name: monitor.name().unwrap_or_else(|_| "Display".to_owned()),
+                x: monitor.x().context("无法读取显示器横坐标")?,
+                y: monitor.y().context("无法读取显示器纵坐标")?,
+                width: monitor.width().context("无法读取显示器宽度")?,
+                height: monitor.height().context("无法读取显示器高度")?,
+                scale_factor: monitor.scale_factor().unwrap_or(1.0),
+                is_primary: monitor.is_primary().unwrap_or(false),
+            })
+        })
+        .collect()
+}
+
+pub fn capture_monitor_by_id(monitor_id: u32) -> Result<CaptureOutput> {
+    let monitor = Monitor::all()
+        .context("无法枚举显示器")?
+        .into_iter()
+        .find(|monitor| monitor.id().ok() == Some(monitor_id))
+        .context("目标显示器已断开或不可用，请刷新显示器列表")?;
+    let name = monitor.name().unwrap_or_else(|_| "Display".to_owned());
+    let image = monitor.capture_image().context("显示器截图失败，请检查系统屏幕录制权限")?;
+    save_capture(image, name)
+}
+
+pub fn capture_monitor_region(
+    monitor_id: u32,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+) -> Result<CaptureOutput> {
+    if width == 0 || height == 0 {
+        bail!("截图区域宽度和高度必须大于 0");
+    }
+    let monitor = Monitor::all()
+        .context("无法枚举显示器")?
+        .into_iter()
+        .find(|monitor| monitor.id().ok() == Some(monitor_id))
+        .context("目标显示器已断开或不可用，请刷新显示器列表")?;
+    let monitor_width = monitor.width().context("无法读取显示器宽度")?;
+    let monitor_height = monitor.height().context("无法读取显示器高度")?;
+    validate_region(x, y, width, height, monitor_width, monitor_height)?;
+    let image = monitor.capture_region(x, y, width, height)
+        .context("显示器区域截图失败，请检查系统屏幕录制权限")?;
+    let name = monitor.name().unwrap_or_else(|_| "Display".to_owned());
+    save_capture(image, name)
+}
+
+/// Converts global desktop drag endpoints into a rectangle local to one monitor.
+pub fn selection_rect_for_monitor(
+    start_x: i32,
+    start_y: i32,
+    end_x: i32,
+    end_y: i32,
+    monitor_x: i32,
+    monitor_y: i32,
+    monitor_width: u32,
+    monitor_height: u32,
+) -> Result<SelectionRect> {
+    let left = start_x.min(end_x);
+    let top = start_y.min(end_y);
+    let right = start_x.max(end_x);
+    let bottom = start_y.max(end_y);
+    let monitor_right = monitor_x.checked_add(monitor_width as i32)
+        .context("显示器横向坐标溢出")?;
+    let monitor_bottom = monitor_y.checked_add(monitor_height as i32)
+        .context("显示器纵向坐标溢出")?;
+    if left < monitor_x || top < monitor_y || right > monitor_right || bottom > monitor_bottom {
+        bail!("拖拽选区未完全位于同一显示器内");
+    }
+    if left == right || top == bottom {
+        bail!("截图选区宽度和高度必须大于 0");
+    }
+    Ok(SelectionRect {
+        x: (left - monitor_x) as u32,
+        y: (top - monitor_y) as u32,
+        width: (right - left) as u32,
+        height: (bottom - top) as u32,
+    })
 }
 
 pub fn list_capturable_windows() -> Result<Vec<WindowInfo>> {
@@ -185,6 +288,21 @@ mod tests {
         assert!(selection_rect_from_points(10, 20, 100, 20).is_err());
         assert!(selection_rect_from_points(-1, 20, 100, 100).is_err());
         assert!(selection_rect_from_points(10, -1, 100, 100).is_err());
+    }
+
+    #[test]
+    fn converts_negative_global_monitor_origin_to_local_selection() {
+        let rect = super::selection_rect_for_monitor(
+            -1800, 100, -1200, 600, -1920, 0, 1920, 1080
+        ).unwrap();
+        assert_eq!(rect, super::SelectionRect { x: 120, y: 100, width: 600, height: 500 });
+    }
+
+    #[test]
+    fn rejects_selection_crossing_monitor_boundary() {
+        assert!(super::selection_rect_for_monitor(
+            1800, 100, 2000, 400, 0, 0, 1920, 1080
+        ).is_err());
     }
 
     #[test]
