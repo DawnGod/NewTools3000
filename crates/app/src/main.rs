@@ -1,6 +1,6 @@
 use std::{cell::RefCell, ops::Range, path::PathBuf, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}, time::Duration};
 
-use gpui::{Bounds, Pixels, canvas, div, img, px, rgb, rgba, App, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, KeyDownEvent, Render, Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, AnyWindowHandle, WindowHandle, FocusHandle, InputHandler, UTF16Selection, Point as GpuiPoint};
+use gpui::{Bounds, Pixels, canvas, div, img, px, rgb, rgba, App, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, KeyDownEvent, Render, Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, AnyWindowHandle, WindowHandle, FocusHandle, InputHandler, ShapedLine, TextRun, UTF16Selection, Point as GpuiPoint};
 use gpui::prelude::*;
 use gpui_platform::application;
 use newtools_capture::annotation::{AnnotationCanvasTransform, AnnotationDocument, AnnotationEditor, AnnotationTool};
@@ -77,6 +77,7 @@ struct RootView {
     annotation_text_input: Arc<Mutex<AnnotationTextInputState>>,
     annotation_text_focus: FocusHandle,
     annotation_text_input_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    annotation_text_layout: Rc<RefCell<Option<ShapedLine>>>,
     annotation_text_armed: bool,
     annotation_text_font_size: u16,
     annotation_text_max_width: u32,
@@ -96,6 +97,8 @@ struct AnnotationTextInputState {
     selection: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
+    selection_anchor: Option<usize>,
+    is_selecting: bool,
 }
 
 fn utf16_len(text: &str) -> usize {
@@ -135,6 +138,7 @@ fn next_utf16_boundary(text: &str, offset: usize) -> usize {
 }
 
 fn move_text_selection(state: &mut AnnotationTextInputState, direction: Option<bool>, extend: bool) {
+    end_text_mouse_selection(state);
     let (anchor, cursor) = if state.selection_reversed {
         (state.selection.end, state.selection.start)
     } else {
@@ -173,6 +177,7 @@ fn clear_text_input(state: &mut AnnotationTextInputState) {
     state.selection = 0..0;
     state.selection_reversed = false;
     state.marked_range = None;
+    end_text_mouse_selection(state);
 }
 
 fn delete_text_selection(state: &mut AnnotationTextInputState, backward: bool) {
@@ -194,6 +199,7 @@ fn delete_text_selection(state: &mut AnnotationTextInputState, backward: bool) {
 struct AnnotationTextInputHandler {
     state: Arc<Mutex<AnnotationTextInputState>>,
     bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    layout: Rc<RefCell<Option<ShapedLine>>>,
 }
 
 fn utf16_offset_to_byte(text: &str, offset: usize) -> usize {
@@ -210,6 +216,46 @@ fn utf16_offset_to_byte(text: &str, offset: usize) -> usize {
     text.len()
 }
 
+fn byte_offset_to_utf16(text: &str, byte_offset: usize) -> usize {
+    let boundary = byte_offset.min(text.len());
+    let mut utf16 = 0usize;
+    for (byte, character) in text.char_indices() {
+        if byte >= boundary { break; }
+        utf16 = utf16.saturating_add(character.len_utf16());
+    }
+    utf16
+}
+
+fn set_text_selection(state: &mut AnnotationTextInputState, anchor: usize, active: usize) {
+    let length = utf16_len(&state.text);
+    let anchor = anchor.min(length);
+    let active = active.min(length);
+    state.selection = anchor.min(active)..anchor.max(active);
+    state.selection_reversed = active < anchor;
+    state.marked_range = None;
+}
+
+fn begin_text_mouse_selection(state: &mut AnnotationTextInputState, offset: usize, extend: bool) {
+    let anchor = if extend {
+        if state.selection_reversed { state.selection.end } else { state.selection.start }
+    } else { offset };
+    state.selection_anchor = Some(anchor);
+    state.is_selecting = true;
+    set_text_selection(state, anchor, offset);
+}
+
+fn update_text_mouse_selection(state: &mut AnnotationTextInputState, offset: usize) -> bool {
+    if !state.is_selecting { return false; }
+    let anchor = state.selection_anchor.unwrap_or(state.selection.start);
+    set_text_selection(state, anchor, offset);
+    true
+}
+
+fn end_text_mouse_selection(state: &mut AnnotationTextInputState) {
+    state.is_selecting = false;
+    state.selection_anchor = None;
+}
+
 fn replace_utf16_range(state: &mut AnnotationTextInputState, range: Range<usize>, replacement: &str) {
     let length = state.text.encode_utf16().count();
     let start = range.start.min(length);
@@ -221,6 +267,8 @@ fn replace_utf16_range(state: &mut AnnotationTextInputState, range: Range<usize>
     state.selection = cursor..cursor;
     state.selection_reversed = false;
     state.marked_range = None;
+    state.selection_anchor = None;
+    state.is_selecting = false;
 }
 
 impl InputHandler for AnnotationTextInputHandler {
@@ -272,8 +320,13 @@ impl InputHandler for AnnotationTextInputHandler {
 
     fn apple_press_and_hold_enabled(&mut self) -> bool { false }
 
-    fn character_index_for_point(&mut self, _point: GpuiPoint<Pixels>, _window: &mut Window, _cx: &mut App) -> Option<usize> {
-        None
+    fn character_index_for_point(&mut self, point: GpuiPoint<Pixels>, _window: &mut Window, _cx: &mut App) -> Option<usize> {
+        let bounds = self.bounds.borrow().as_ref().copied()?;
+        let layout = self.layout.borrow();
+        let line = layout.as_ref()?;
+        let utf8_offset = line.closest_index_for_x(point.x - bounds.left());
+        let state = self.state.lock().ok()?;
+        Some(byte_offset_to_utf16(&state.text, utf8_offset))
     }
 }
 
@@ -588,6 +641,15 @@ impl RootView {
         self.render_annotation_preview();
     }
 
+    fn annotation_text_index_for_point(&self, point: GpuiPoint<Pixels>) -> Option<usize> {
+        let bounds = self.annotation_text_input_bounds.borrow().as_ref().copied()?;
+        let layout = self.annotation_text_layout.borrow();
+        let line = layout.as_ref()?;
+        let utf8_offset = line.closest_index_for_x(point.x - bounds.left());
+        let state = self.annotation_text_input.lock().ok()?;
+        Some(byte_offset_to_utf16(&state.text, utf8_offset))
+    }
+
     fn annotation_text_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         if key.eq_ignore_ascii_case("escape") && self.annotation_text_armed {
@@ -615,6 +677,7 @@ impl RootView {
                     true
                 }
                 "end" => {
+                    end_text_mouse_selection(&mut state);
                     let end = utf16_len(&state.text);
                     let anchor = if state.selection_reversed { state.selection.end } else { state.selection.start };
                     if shift {
@@ -636,6 +699,7 @@ impl RootView {
                     true
                 }
                 "a" if command => {
+                    end_text_mouse_selection(&mut state);
                     state.selection = 0..utf16_len(&state.text);
                     state.selection_reversed = false;
                     state.marked_range = None;
@@ -1392,12 +1456,29 @@ impl Render for RootView {
             AnnotationTextInputHandler {
                 state: self.annotation_text_input.clone(),
                 bounds: self.annotation_text_input_bounds.clone(),
+                layout: self.annotation_text_layout.clone(),
             },
             cx,
         );
         let (annotation_text, annotation_text_selection, annotation_text_reversed) = self.annotation_text_input.lock()
             .map(|state| (state.text.clone(), state.selection.clone(), state.selection_reversed))
             .unwrap_or_default();
+        let text_style = window.text_style();
+        let text_run = TextRun {
+            len: annotation_text.len(),
+            font: text_style.font(),
+            color: text_style.color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let text_layout = window.text_system().shape_line(
+            annotation_text.clone(),
+            text_style.font_size.to_pixels(window.rem_size()),
+            &[text_run],
+            None,
+        );
+        *self.annotation_text_layout.borrow_mut() = Some(text_layout);
         let annotation_text_display = if annotation_text.is_empty() {
             div().child("文字内容（支持系统输入法）")
         } else {
@@ -1760,15 +1841,33 @@ impl Render for RootView {
                                                     div().relative().w(px(520.0)).min_h(px(40.0)).px_3().py_2()
                                                         .rounded_md().bg(panel).border_1().border_color(panel_border)
                                                         .track_focus(&self.annotation_text_focus)
-                                                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                                                        .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, window, cx| {
                                                             window.focus(&this.annotation_text_focus, cx);
-                                                            if let Ok(mut state) = this.annotation_text_input.lock() {
-                                                                let end = utf16_len(&state.text);
-                                                                state.selection = end..end;
-                                                                state.selection_reversed = false;
-                                                                state.marked_range = None;
+                                                            if let Some(offset) = this.annotation_text_index_for_point(event.position) {
+                                                                if let Ok(mut state) = this.annotation_text_input.lock() {
+                                                                    begin_text_mouse_selection(&mut state, offset, event.modifiers.shift);
+                                                                }
                                                             }
                                                             cx.notify();
+                                                        }))
+                                                        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                                                            if let Some(offset) = this.annotation_text_index_for_point(event.position) {
+                                                                if let Ok(mut state) = this.annotation_text_input.lock() {
+                                                                    if update_text_mouse_selection(&mut state, offset) {
+                                                                        cx.notify();
+                                                                    }
+                                                                }
+                                                            }
+                                                        }))
+                                                        .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| {
+                                                            if let Ok(mut state) = this.annotation_text_input.lock() {
+                                                                end_text_mouse_selection(&mut state);
+                                                            }
+                                                        }))
+                                                        .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| {
+                                                            if let Ok(mut state) = this.annotation_text_input.lock() {
+                                                                end_text_mouse_selection(&mut state);
+                                                            }
                                                         }))
                                                         .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                                                             this.annotation_text_key_down(event, cx);
@@ -2087,6 +2186,7 @@ fn main() {
                     annotation_text_input: Arc::new(Mutex::new(AnnotationTextInputState::default())),
                     annotation_text_focus: cx.focus_handle(),
                     annotation_text_input_bounds: Rc::new(RefCell::new(None)),
+                    annotation_text_layout: Rc::new(RefCell::new(None)),
                     annotation_text_armed: false,
                     annotation_text_font_size: 24,
                     annotation_text_max_width: 480,
