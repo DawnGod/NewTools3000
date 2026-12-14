@@ -144,6 +144,12 @@ impl eframe::App for NewToolsApp {
             self.clipboard_status = "剪贴板监控已停止，请查看运行时诊断".to_owned();
         }
 
+        if let Some(path) = ctx.input(|input| input.raw.dropped_files.iter().find_map(|file| file.path.clone())) {
+            self.quicklook_path = path.display().to_string();
+            self.page = Page::QuickLook;
+            self.start_quicklook_preview();
+        }
+
         self.top_bar(ctx);
         self.sidebar(ctx);
         egui::CentralPanel::default()
@@ -548,14 +554,22 @@ impl NewToolsApp {
     }
 
     fn quicklook_page(&mut self, ui: &mut egui::Ui) {
-        Self::page_heading(ui, "快速预览", "查看图片、UTF-8 文本与 ZIP 容器内容；不解压文件、不执行文件内容。");
+        Self::page_heading(ui, "快速预览", "选择文件或将文件拖入窗口，预览图片、UTF-8 文本与 ZIP 容器内容。");
         ui.horizontal(|ui| {
+            if ui.button("选择文件…").clicked() {
+                if let Some(path) = rfd::FileDialog::new().set_title("选择要预览的文件").pick_file() {
+                    self.quicklook_path = path.display().to_string();
+                    self.start_quicklook_preview();
+                }
+            }
             ui.label("文件路径");
             ui.add(egui::TextEdit::singleline(&mut self.quicklook_path)
                 .hint_text("例如 C:\\Users\\You\\Documents\\readme.txt")
                 .desired_width(520.0));
             if ui.button("预览").clicked() { self.start_quicklook_preview(); }
         });
+        ui.add_space(4.0);
+        ui.label(RichText::new("也可以直接把文件拖到窗口中。").size(10.0).color(theme::MUTED));
         ui.add_space(8.0);
         ui.label(RichText::new(&self.quicklook_status).size(11.0).color(theme::MUTED));
         ui.add_space(12.0);
