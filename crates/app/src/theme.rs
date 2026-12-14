@@ -7,6 +7,7 @@ pub const BORDER: Color32 = Color32::from_rgb(48, 56, 70);
 pub const TEXT: Color32 = Color32::from_rgb(235, 239, 246);
 pub const MUTED: Color32 = Color32::from_rgb(145, 157, 176);
 pub const ACCENT: Color32 = Color32::from_rgb(91, 156, 245);
+pub const GREEN: Color32 = Color32::from_rgb(75, 190, 145);
 pub const AMBER: Color32 = Color32::from_rgb(224, 171, 86);
 
 pub fn configure(ctx: &Context) {
