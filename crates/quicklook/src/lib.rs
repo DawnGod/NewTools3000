@@ -87,7 +87,7 @@ pub fn inspect_file(path: PathBuf) -> Result<PreviewDocument> {
 
     match kind {
         FileKind::Text => {
-            let mut file = File::open(&path)?;
+            let file = File::open(&path)?;
             let mut bytes = Vec::new();
             file.take(MAX_TEXT_BYTES + 1).read_to_end(&mut bytes)?;
             document.truncated = bytes.len() as u64 > MAX_TEXT_BYTES;
