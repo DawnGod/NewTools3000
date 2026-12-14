@@ -734,6 +734,15 @@ pub fn capture_desktop_region(
             .context("显示器捕获区域高度超出范围")?;
         let part = monitor.capture_region(local_x, local_y, width, height)
             .context("捕获跨屏选区时读取显示器区域失败")?;
+        if part.width() != width || part.height() != height {
+            bail!(
+                "显示器区域截图尺寸与请求不一致：请求 {}×{}，实际 {}×{}",
+                width,
+                height,
+                part.width(),
+                part.height()
+            );
+        }
         image::imageops::overlay(
             &mut canvas,
             &part,
