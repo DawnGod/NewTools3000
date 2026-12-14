@@ -21,6 +21,7 @@ Tools3000 的独立 Rust + egui 重构版本。此仓库与原版 `DawnGod/Tools
 | `newtools-search` | cancellable fuzzy filesystem search |
 | `newtools-clipboard` | opt-in local text clipboard history |
 | `newtools-quicklook` | bounded, read-only file previews |
+| `newtools-cli` | local CLI and read-only stdio MCP server |
 
 ## 当前可用功能
 
@@ -32,6 +33,7 @@ Tools3000 的独立 Rust + egui 重构版本。此仓库与原版 `DawnGod/Tools
 - QuickLook：常见位图图片预览（限制尺寸与像素预算）、UTF-8 文本限量只读预览、ZIP 中央目录浏览（不解压）。
 - Office 内容预览：DOCX 正文、XLSX 工作表单元格、PPTX 幻灯片文本；限制单个 XML 2 MiB、总解压读取 8 MiB、文本 256 KiB，不执行宏、不写入磁盘。
 - 文件可通过原生文件选择器、拖放或路径输入打开；搜索结果可通过系统默认程序打开。
+- 独立 CLI：支持用户目录文件搜索、受限只读预览，以及 stdio MCP 服务（仅开放搜索和预览工具）。MCP 路径限定在当前用户主目录，并拒绝常见密钥/凭据目录和文件。
 
 PDF、媒体、旧版二进制 Office 与 OpenDocument 格式目前只识别类型，尚未接入内容解码器。其他功能入口目前仅展示状态，不会伪装成已完成的系统能力。
 
