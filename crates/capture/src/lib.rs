@@ -378,8 +378,10 @@ pub fn desktop_selection_from_points(
     if width == 0 || height == 0 {
         bail!("截图选区宽度和高度必须大于 0");
     }
-    left.checked_add(width as i32).context("截图选区横向坐标溢出")?;
-    top.checked_add(height as i32).context("截图选区纵向坐标溢出")?;
+    let width_i32 = i32::try_from(width).context("截图选区宽度超出坐标范围")?;
+    let height_i32 = i32::try_from(height).context("截图选区高度超出坐标范围")?;
+    left.checked_add(width_i32).context("截图选区横向坐标溢出")?;
+    top.checked_add(height_i32).context("截图选区纵向坐标溢出")?;
     Ok(DesktopSelection { x: left, y: top, width, height })
 }
 
@@ -391,11 +393,26 @@ pub fn capture_desktop_region(
     end: DesktopPoint,
 ) -> Result<CaptureOutput> {
     let selection = desktop_selection_from_points(start, end)?;
-    let mut canvas = image::RgbaImage::new(selection.width, selection.height);
-    let selection_right = selection.x.checked_add(selection.width as i32)
-        .context("截图选区横向坐标溢出")?;
-    let selection_bottom = selection.y.checked_add(selection.height as i32)
-        .context("截图选区纵向坐标溢出")?;
+    let selection_width = usize::try_from(selection.width)
+        .context("截图选区宽度超出内存寻址范围")?;
+    let selection_height = usize::try_from(selection.height)
+        .context("截图选区高度超出内存寻址范围")?;
+    let byte_len = selection_width
+        .checked_mul(selection_height)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .context("截图选区图像缓冲区大小溢出")?;
+    let mut pixels = Vec::new();
+    pixels.try_reserve_exact(byte_len)
+        .context("无法为跨屏截图分配图像缓冲区")?;
+    pixels.resize(byte_len, 0);
+    let mut canvas = image::RgbaImage::from_raw(selection.width, selection.height, pixels)
+        .context("无法创建跨屏截图画布")?;
+    let selection_right = selection.x.checked_add(
+        i32::try_from(selection.width).context("截图选区宽度超出坐标范围")?
+    ).context("截图选区横向坐标溢出")?;
+    let selection_bottom = selection.y.checked_add(
+        i32::try_from(selection.height).context("截图选区高度超出坐标范围")?
+    ).context("截图选区纵向坐标溢出")?;
     let monitors = Monitor::all().context("无法枚举显示器")?;
     let mut captured_any = false;
 
@@ -721,6 +738,18 @@ mod tests {
             physical: super::MonitorBounds { x: 0, y: 0, width: 200, height: 200 },
         }];
         assert!(super::desktop_selection_from_logical_points((50.0, 50.0), (150.0, 50.0), &maps).is_err());
+    }
+
+    #[test]
+    fn desktop_selection_rejects_coordinate_span_overflow() {
+        assert!(super::desktop_selection_from_points(
+            super::DesktopPoint { x: i32::MIN, y: 0 },
+            super::DesktopPoint { x: i32::MAX, y: 100 },
+        ).is_err());
+        assert!(super::desktop_selection_from_points(
+            super::DesktopPoint { x: 0, y: i32::MIN },
+            super::DesktopPoint { x: 100, y: i32::MAX },
+        ).is_err());
     }
 
     #[test]
