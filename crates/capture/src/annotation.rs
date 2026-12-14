@@ -270,6 +270,30 @@ mod tests {
     }
 
     #[test]
+    fn annotated_export_preserves_original_and_writes_a_new_png() {
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let source = std::env::temp_dir().join(format!(
+            "newtools-annotation-source-{}-{timestamp}.png",
+            std::process::id()
+        ));
+        let original = RgbaImage::from_pixel(48, 48, Rgba([30, 40, 50, 255]));
+        original.save(&source).unwrap();
+
+        let output = super::annotate_capture(&source, &[
+            Annotation::Number { center: (24, 24), value: 3, color: [255, 0, 0, 255] },
+        ]).unwrap();
+
+        let original_after = image::open(&source).unwrap().to_rgba8();
+        let annotated = image::open(&output.path).unwrap().to_rgba8();
+        assert_eq!(original_after, original);
+        assert_eq!(annotated.dimensions(), original.dimensions());
+        assert_ne!(annotated, original);
+        std::fs::remove_file(source).unwrap();
+        std::fs::remove_file(output.path).unwrap();
+    }
+
+    #[test]
     fn rejects_invalid_batch_before_changing_any_pixels() {
         let mut image = RgbaImage::from_pixel(16, 16, Rgba([10, 20, 30, 255]));
         let before = image.clone();
