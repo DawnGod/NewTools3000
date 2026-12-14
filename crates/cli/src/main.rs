@@ -209,7 +209,7 @@ mod tests {
 
     #[test]
     fn sensitive_paths_are_rejected() {
-        let home = dirs_home().unwrap_or_else(|| std::env::temp_dir());
+        let home = dirs_home().unwrap_or_else(std::env::temp_dir);
         let sensitive = home.join(".ssh");
         if sensitive.exists() {
             assert!(validate_user_path(&sensitive).is_err());
