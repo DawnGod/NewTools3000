@@ -186,29 +186,35 @@ impl Render for SelectionOverlay {
                             let runtime = this.runtime.clone();
                             std::thread::spawn(move || {
                                 std::thread::sleep(Duration::from_millis(150));
-                                let end_x = i32::try_from(selection.width)
-                                    .ok().and_then(|width| selection.x.checked_add(width));
-                                let end_y = i32::try_from(selection.height)
-                                    .ok().and_then(|height| selection.y.checked_add(height));
-                                let message = match (end_x, end_y) {
-                                    (Some(x), Some(y)) => match capture_desktop_region(
-                                        DesktopPoint { x: selection.x, y: selection.y },
-                                        DesktopPoint { x, y },
-                                    ) {
-                                        Ok(output) => {
-                                            tracing::info!(path = %output.path.display(), width = output.width, height = output.height, "Saved desktop selection screenshot");
-                                            format!(
-                                                "selection-capture-success:{} · {}×{} · {}",
-                                                output.path.display(), output.width, output.height, output.monitor_name
-                                            )
-                                        }
-                                        Err(error) => {
-                                            tracing::error!(%error, "Failed to capture desktop selection");
-                                            format!("selection-capture-error:{error}")
+                                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    let end_x = i32::try_from(selection.width)
+                                        .ok().and_then(|width| selection.x.checked_add(width));
+                                    let end_y = i32::try_from(selection.height)
+                                        .ok().and_then(|height| selection.y.checked_add(height));
+                                    match (end_x, end_y) {
+                                        (Some(x), Some(y)) => match capture_desktop_region(
+                                            DesktopPoint { x: selection.x, y: selection.y },
+                                            DesktopPoint { x, y },
+                                        ) {
+                                            Ok(output) => {
+                                                tracing::info!(path = %output.path.display(), width = output.width, height = output.height, "Saved desktop selection screenshot");
+                                                format!(
+                                                    "selection-capture-success:{} · {}×{} · {}",
+                                                    output.path.display(), output.width, output.height, output.monitor_name
+                                                )
+                                            }
+                                            Err(error) => {
+                                                tracing::error!(%error, "Failed to capture desktop selection");
+                                                format!("selection-capture-error:{error}")
+                                            },
                                         },
-                                    },
-                                    _ => "selection-capture-error:选区坐标溢出".to_owned(),
-                                };
+                                        _ => "selection-capture-error:选区坐标溢出".to_owned(),
+                                    }
+                                }));
+                                let message = result.unwrap_or_else(|_| {
+                                    tracing::error!("Desktop selection capture worker panicked");
+                                    "selection-capture-error:截图捕获过程异常终止".to_owned()
+                                });
                                 runtime.report_external(message);
                             });
                     }
