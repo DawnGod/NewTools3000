@@ -713,10 +713,11 @@ impl AnnotationEditor {
     pub fn update_text_annotation(
         &mut self, index: usize, text: String, font_size: u16, max_width: u32, color: [u8; 4],
     ) -> Result<()> {
-        let Some(Annotation::Text { bold, italic, .. }) = self.document.operations().get(index) else {
-            bail!("选中的标注不是文字，或已不存在");
+        let (bold, italic) = match self.document.operations().get(index) {
+            Some(Annotation::Text { bold, italic, .. }) => (*bold, *italic),
+            _ => bail!("选中的标注不是文字，或已不存在"),
         };
-        self.update_text_annotation_with_style(index, text, font_size, max_width, color, *bold, *italic)
+        self.update_text_annotation_with_style(index, text, font_size, max_width, color, bold, italic)
     }
 
     /// Update content and font emphasis together as one undoable edit.
