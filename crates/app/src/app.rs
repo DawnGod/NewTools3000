@@ -5,6 +5,7 @@ use newtools_search::{SearchOptions, SearchResult, SearchSummary, search_files};
 use crossbeam_channel::Receiver;
 use std::sync::mpsc::{self, Receiver as SearchReceiver, TryRecvError};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use crate::{modules::{self, ModuleStatus, Page}, theme};
 
@@ -98,6 +99,12 @@ impl eframe::App for NewToolsApp {
             }
         }
         self.tasks.retain(|task| !task.is_finished());
+        if self.page == Page::Clipboard
+            && self.config.clipboard_history_enabled
+            && self.last_clipboard_refresh.elapsed() >= Duration::from_secs(1)
+        {
+            self.refresh_clipboard_entries();
+        }
         if self.config.clipboard_history_enabled
             && self.clipboard_task.as_ref().is_some_and(|task| task.is_finished())
         {
@@ -370,6 +377,7 @@ impl NewToolsApp {
     }
 
     fn refresh_clipboard_entries(&mut self) {
+        self.last_clipboard_refresh = Instant::now();
         let Some(path) = self.clipboard_store_path.as_ref() else {
             self.clipboard_status = "无法确定剪贴板数据库路径".to_owned();
             return;
