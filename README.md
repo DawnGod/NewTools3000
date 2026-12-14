@@ -1,22 +1,22 @@
 # NewTools3000
 
-Tools3000 的独立 Rust + egui 重构版本。此仓库与原版 `DawnGod/Tools3000` 分离，所有新实现都在本仓库进行。
+Tools3000 的独立 Rust + GPUI 重构版本。本仓库与原版 `DawnGod/Tools3000` 分离，所有新实现都在本仓库进行。
 
-> 当前状态：基础桌面 UI、共享 Rust Core、配置存储、后台任务运行时、文件名搜索、文本剪贴板历史，以及本地 CLI/MCP 已进入代码库。QuickLook 已从产品范围中移除。
+> 当前状态：GPUI 桌面应用迁移已启动；共享 Rust Core、配置存储、后台任务运行时、文件名搜索、文本剪贴板历史，以及本地 CLI/MCP 已在代码库中。QuickLook 已从产品范围中移除。
 
 ## 技术方向
 
 - **Rust**：应用入口、模块系统、配置、任务调度、事件总线和功能数据层。
-- **egui / eframe**：主窗口、导航、设置中心和功能页面。
+- **GPUI**：桌面窗口、导航、设置中心和功能页面。GPUI 固定到上游 Zed 仓库的明确 Git revision，避免跟随不稳定的主分支漂移。
 - **Windows API（优先 Rust bindings）**：截图、全局输入、剪贴板和系统集成。
 - **C++（按需保留）**：仅在成熟实现确实有价值时，通过窄小 C ABI 边界复用。
-- **下载管理**：计划评估并复用 FluxDown 的优秀下载引擎能力；先做架构与许可证兼容性评估，不直接复制整个桌面客户端。
+- **下载管理**：计划评估并复用 FluxDown 的下载引擎能力；不引入它的 GPUI 桌面客户端。
 
 ## Workspace
 
 | Crate | Responsibility |
 |---|---|
-| `newtools3000` | egui desktop application and presentation |
+| `newtools3000` | GPUI desktop application and presentation |
 | `newtools-core` | configuration persistence, task runtime, cancellation and events |
 | `newtools-search` | current cancellable fuzzy filesystem search; no planned expansion |
 | `newtools-clipboard` | opt-in local text clipboard history |
@@ -24,7 +24,7 @@ Tools3000 的独立 Rust + egui 重构版本。此仓库与原版 `DawnGod/Tools
 
 ## 当前已有功能
 
-- egui 桌面主窗口、模块导航和功能状态入口。
+- GPUI 应用入口与第一阶段主窗口/导航布局（迁移进行中）。
 - 配置文件加载、默认配置恢复与 schema version。
 - 后台任务线程、进度事件、取消令牌和 panic 隔离。
 - 用户主目录内的模糊文件/文件夹搜索；后台执行，可取消。
@@ -49,7 +49,6 @@ Tools3000 的独立 Rust + egui 重构版本。此仓库与原版 `DawnGod/Tools
 - 剪贴板图片/富文本/文件能力及分组。
 - 文本扩展器、鼠标手势、键盘映射。
 - 下载管理：基于 FluxDown 评估可复用的分段下载、断点续传、任务队列、限速和持久化能力。
-- 开发者工具等其他扩展仍待确认。
 
 ## 功能路线图
 
@@ -57,7 +56,7 @@ Tools3000 的独立 Rust + egui 重构版本。此仓库与原版 `DawnGod/Tools
 
 ## 开发
 
-需要 Rust stable（Edition 2024 支持）：
+需要最新 stable Rust（GPUI 跟随最新 stable 工具链）：
 
 ```powershell
 cargo fmt --all
@@ -69,8 +68,11 @@ cargo run -p newtools-cli -- search <query>
 cargo build --release -p newtools3000 -p newtools-cli
 ```
 
+GPUI 处于 pre-1.0 活跃开发阶段，可能存在破坏性 API 变化；本仓库使用固定 Git revision 管理依赖升级。
+
 ## 参考项目
 
 - 原版：<https://github.com/DawnGod/Tools3000>
+- GPUI：<https://github.com/zed-industries/zed/tree/main/crates/gpui>
 - FluxDown：<https://github.com/zerx-lab/FluxDown>
 - 本项目：<https://github.com/DawnGod/NewTools3000>

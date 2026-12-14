@@ -4,15 +4,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Rust and egui reimplementation of Tools3000"
+description = "Rust and GPUI desktop application"
 
 [[bin]]
 name = "NewTools3000"
 path = "src/main.rs"
 
 [dependencies]
-eframe.workspace = true
-egui.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 newtools-core = { path = "../core" }
@@ -20,4 +20,3 @@ crossbeam-channel = "0.5"
 newtools-search = { path = "../search" }
 open = "5"
 newtools-clipboard = { path = "../clipboard" }
-
