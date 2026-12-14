@@ -1,0 +1,156 @@
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+use arboard::Clipboard;
+use rusqlite::{Connection, params};
+
+#[derive(Debug, Clone)]
+pub struct ClipboardEntry {
+    pub id: i64,
+    pub text: String,
+    pub captured_at: i64,
+    pub pinned: bool,
+}
+
+pub struct ClipboardStore {
+    connection: Connection,
+}
+
+impl ClipboardStore {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("Unable to create {}", parent.display()))?;
+        }
+        let connection = Connection::open(path)
+            .with_context(|| format!("Unable to open clipboard database {}", path.display()))?;
+        connection.busy_timeout(Duration::from_secs(3))?;
+        connection.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             CREATE TABLE IF NOT EXISTS clipboard_entries (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 content_hash TEXT NOT NULL UNIQUE,
+                 text TEXT NOT NULL,
+                 captured_at INTEGER NOT NULL,
+                 pinned INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE INDEX IF NOT EXISTS idx_clipboard_entries_recent
+                 ON clipboard_entries(pinned DESC, captured_at DESC);"
+        )?;
+        Ok(Self { connection })
+    }
+
+    pub fn add_text(&self, text: &str) -> Result<bool> {
+        if text.trim().is_empty() {
+            return Ok(false);
+        }
+        if text.len() > 1_048_576 {
+            bail!("Clipboard text exceeds the 1 MiB history limit");
+        }
+        let hash = blake3::hash(text.as_bytes()).to_hex().to_string();
+        let captured_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
+        let changed = self.connection.execute(
+            "INSERT INTO clipboard_entries(content_hash, text, captured_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(content_hash) DO UPDATE SET captured_at = excluded.captured_at",
+            params![hash, text, captured_at],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn list(&self, limit: usize) -> Result<Vec<ClipboardEntry>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, text, captured_at, pinned
+             FROM clipboard_entries
+             ORDER BY pinned DESC, captured_at DESC
+             LIMIT ?1"
+        )?;
+        let rows = statement.query_map([limit.min(500) as i64], |row| {
+            Ok(ClipboardEntry {
+                id: row.get(0)?,
+                text: row.get(1)?,
+                captured_at: row.get(2)?,
+                pinned: row.get::<_, i64>(3)? != 0,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().context("Unable to read clipboard history")
+    }
+
+    pub fn set_pinned(&self, id: i64, pinned: bool) -> Result<()> {
+        self.connection.execute(
+            "UPDATE clipboard_entries SET pinned = ?1 WHERE id = ?2",
+            params![i64::from(pinned), id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete(&self, id: i64) -> Result<()> {
+        self.connection.execute("DELETE FROM clipboard_entries WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn clear_unpinned(&self) -> Result<usize> {
+        Ok(self.connection.execute("DELETE FROM clipboard_entries WHERE pinned = 0", [])?)
+    }
+}
+
+pub fn watch_clipboard(
+    database_path: PathBuf,
+    mut is_cancelled: impl FnMut() -> bool,
+) -> Result<()> {
+    let mut clipboard = Clipboard::new().context("Unable to connect to the system clipboard")?;
+    let store = ClipboardStore::open(database_path)?;
+    let mut last_hash: Option<String> = None;
+
+    while !is_cancelled() {
+        if let Ok(text) = clipboard.get_text() {
+            if !text.trim().is_empty() {
+                let hash = blake3::hash(text.as_bytes()).to_hex().to_string();
+                if last_hash.as_deref() != Some(hash.as_str()) {
+                    store.add_text(&text)?;
+                    last_hash = Some(hash);
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(350));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stores_and_deduplicates_text() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ClipboardStore::open(directory.path().join("history.db")).unwrap();
+        assert!(store.add_text("hello").unwrap());
+        assert!(store.add_text("hello").unwrap());
+        assert_eq!(store.list(20).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn supports_pinning_and_deleting() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ClipboardStore::open(directory.path().join("history.db")).unwrap();
+        store.add_text("keep me").unwrap();
+        let entry = store.list(1).unwrap().remove(0);
+        store.set_pinned(entry.id, true).unwrap();
+        assert!(store.list(1).unwrap()[0].pinned);
+        store.delete(entry.id).unwrap();
+        assert!(store.list(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn ignores_empty_text() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ClipboardStore::open(directory.path().join("history.db")).unwrap();
+        assert!(!store.add_text("  ").unwrap());
+        assert!(store.list(10).unwrap().is_empty());
+    }
+}
