@@ -1,0 +1,17 @@
+[package]
+name = "newtools-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Local CLI and MCP bridge for NewTools3000"
+
+[[bin]]
+name = "newtools3000-cli"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+newtools-search = { path = "../search" }
+newtools-quicklook = { path = "../quicklook" }
