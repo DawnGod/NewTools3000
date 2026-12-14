@@ -197,6 +197,22 @@ mod tests {
     }
 
     #[test]
+    fn clearing_unpinned_entries_preserves_pinned_entries() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ClipboardStore::open(directory.path().join("history.db")).unwrap();
+        store.add_text("keep").unwrap();
+        store.add_text("remove").unwrap();
+        let entries = store.list(10).unwrap();
+        let pinned_id = entries.iter().find(|entry| entry.preview == "keep").unwrap().id;
+        store.set_pinned(pinned_id, true).unwrap();
+        assert_eq!(store.clear_unpinned().unwrap(), 1);
+        let remaining = store.list(10).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, pinned_id);
+        assert!(remaining[0].pinned);
+    }
+
+    #[test]
     fn ignores_empty_text() {
         let directory = tempfile::tempdir().unwrap();
         let store = ClipboardStore::open(directory.path().join("history.db")).unwrap();
