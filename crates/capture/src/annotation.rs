@@ -307,6 +307,85 @@ fn draw_number(image: &mut RgbaImage, center: (u32, u32), value: u8, color: Rgba
     }
 }
 
+
+/// Maps a screenshot into a fitted GPUI canvas without distorting its aspect ratio.
+/// All coordinates are logical canvas coordinates; returned points are source pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AnnotationCanvasTransform {
+    canvas_x: f32,
+    canvas_y: f32,
+    canvas_width: f32,
+    canvas_height: f32,
+    image_x: f32,
+    image_y: f32,
+    image_width: f32,
+    image_height: f32,
+    source_width: u32,
+    source_height: u32,
+}
+
+impl AnnotationCanvasTransform {
+    /// Fit an image inside the supplied canvas bounds (x, y, width, height).
+    /// Letterboxed areas are intentionally not interactive.
+    pub fn fit(
+        source_size: (u32, u32),
+        canvas: (f32, f32, f32, f32),
+    ) -> Result<Self> {
+        let (source_width, source_height) = source_size;
+        let (canvas_x, canvas_y, canvas_width, canvas_height) = canvas;
+        if source_width == 0 || source_height == 0
+            || ![canvas_x, canvas_y, canvas_width, canvas_height].iter().all(|v| v.is_finite())
+            || canvas_width <= 0.0 || canvas_height <= 0.0
+        {
+            bail!("截图画布或源图像尺寸无效");
+        }
+        let scale = (canvas_width / source_width as f32)
+            .min(canvas_height / source_height as f32);
+        let image_width = source_width as f32 * scale;
+        let image_height = source_height as f32 * scale;
+        if !scale.is_finite() || scale <= 0.0
+            || !image_width.is_finite() || !image_height.is_finite()
+        {
+            bail!("截图画布缩放比例无效");
+        }
+        Ok(Self {
+            canvas_x, canvas_y, canvas_width, canvas_height,
+            image_x: canvas_x + (canvas_width - image_width) / 2.0,
+            image_y: canvas_y + (canvas_height - image_height) / 2.0,
+            image_width, image_height, source_width, source_height,
+        })
+    }
+
+    pub fn image_bounds(&self) -> (f32, f32, f32, f32) {
+        (self.image_x, self.image_y, self.image_width, self.image_height)
+    }
+
+    /// Convert a canvas-local logical point to a source pixel.
+    /// Returns None for letterbox space and for points on the exclusive right/bottom edge.
+    pub fn map_point(&self, point: (f32, f32)) -> Option<(u32, u32)> {
+        let (x, y) = point;
+        if !x.is_finite() || !y.is_finite()
+            || x < self.image_x || y < self.image_y
+            || x >= self.image_x + self.image_width
+            || y >= self.image_y + self.image_height
+        {
+            return None;
+        }
+        let source_x = ((x - self.image_x) / self.image_width * self.source_width as f32).floor();
+        let source_y = ((y - self.image_y) / self.image_height * self.source_height as f32).floor();
+        if !source_x.is_finite() || !source_y.is_finite() || source_x < 0.0 || source_y < 0.0 {
+            return None;
+        }
+        let source_x = (source_x as u32).min(self.source_width - 1);
+        let source_y = (source_y as u32).min(self.source_height - 1);
+        Some((source_x, source_y))
+    }
+
+    pub fn source_size(&self) -> (u32, u32) {
+        (self.source_width, self.source_height)
+    }
+}
+
 const DIGITS: [[u8; 5]; 10] = [
     [0b111, 0b101, 0b101, 0b101, 0b111],
     [0b010, 0b110, 0b010, 0b010, 0b111],
@@ -324,6 +403,35 @@ const DIGITS: [[u8; 5]; 10] = [
 mod tests {
     use super::{Annotation, apply_annotations};
     use image::{Rgba, RgbaImage};
+
+
+    #[test]
+    fn canvas_transform_preserves_aspect_ratio_and_maps_letterboxed_points() {
+        let transform = super::AnnotationCanvasTransform::fit((1600, 900), (10.0, 20.0, 500.0, 500.0)).unwrap();
+        let (x, y, width, height) = transform.image_bounds();
+        assert!((x - 10.0).abs() < 0.001);
+        assert!((y - 99.375).abs() < 0.001);
+        assert!((width - 500.0).abs() < 0.001);
+        assert!((height - 281.25).abs() < 0.001);
+        assert_eq!(transform.map_point((10.0, 99.375)), Some((0, 0)));
+        assert_eq!(transform.map_point((509.9, 380.6)), Some((1599, 899)));
+        assert_eq!(transform.map_point((250.0, 50.0)), None);
+        assert_eq!(transform.map_point((510.0, 200.0)), None);
+    }
+
+    #[test]
+    fn canvas_transform_handles_portrait_images_and_rejects_invalid_bounds() {
+        let transform = super::AnnotationCanvasTransform::fit((600, 1200), (5.0, 7.0, 800.0, 400.0)).unwrap();
+        let (x, y, width, height) = transform.image_bounds();
+        assert!((x - 305.0).abs() < 0.001);
+        assert!((y - 7.0).abs() < 0.001);
+        assert!((width - 200.0).abs() < 0.001);
+        assert!((height - 400.0).abs() < 0.001);
+        assert!(super::AnnotationCanvasTransform::fit((0, 10), (0.0, 0.0, 100.0, 100.0)).is_err());
+        assert!(super::AnnotationCanvasTransform::fit((10, 10), (0.0, 0.0, f32::INFINITY, 100.0)).is_err());
+        assert_eq!(transform.map_point((f32::NAN, 10.0)), None);
+        assert_eq!(transform.map_point((305.0 + 200.0, 100.0)), None);
+    }
 
     #[test]
     fn draws_line_rectangle_arrow_and_number_markers() {
