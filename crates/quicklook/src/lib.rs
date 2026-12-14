@@ -6,12 +6,22 @@ use std::time::UNIX_EPOCH;
 
 const MAX_TEXT_BYTES: u64 = 256 * 1024;
 const MAX_ARCHIVE_ENTRIES: usize = 300;
+const MAX_IMAGE_DIMENSION: u32 = 8192;
+const MAX_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
+const MAX_IMAGE_DECODE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct ArchiveEntry {
     pub path: String,
     pub is_directory: bool,
     pub size_label: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct PreviewImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
 }
 
 #[derive(Debug, Clone)]
@@ -24,6 +34,7 @@ pub struct PreviewDocument {
     pub detail: String,
     pub text: Option<String>,
     pub archive_entries: Vec<ArchiveEntry>,
+    pub image: Option<PreviewImage>,
     pub truncated: bool,
 }
 
@@ -43,7 +54,7 @@ fn classify(path: &Path) -> FileKind {
     match ext.as_str() {
         "txt" | "md" | "markdown" | "json" | "toml" | "yaml" | "yml" | "xml" | "csv" | "log" | "ini" | "rs" | "c" | "h" | "cpp" | "hpp" | "cs" | "py" | "js" | "ts" | "html" | "css" | "sql" | "sh" | "ps1" => FileKind::Text,
         "zip" => FileKind::Zip,
-        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "tif" | "tiff" | "ico" => FileKind::Image,
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "tif" | "tiff" | "ico" => FileKind::Image,
         "pdf" => FileKind::Pdf,
         "mp3" | "wav" | "flac" | "aac" | "mp4" | "mkv" | "mov" | "avi" | "webm" => FileKind::Media,
         "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "ods" | "odp" => FileKind::Office,
@@ -82,6 +93,7 @@ pub fn inspect_file(path: PathBuf) -> Result<PreviewDocument> {
         detail: String::new(),
         text: None,
         archive_entries: Vec::new(),
+        image: None,
         truncated: false,
     };
 
@@ -121,9 +133,26 @@ pub fn inspect_file(path: PathBuf) -> Result<PreviewDocument> {
             document.kind_label = "ZIP 压缩包".to_owned();
             document.detail = format!("共 {total} 个条目；仅读取目录元数据，不解压、不写入磁盘。");
         }
+        FileKind::Image => {
+            let mut reader = image::ImageReader::open(&path).context("无法打开图片文件")?;
+            reader = reader.with_guessed_format().context("无法识别图片格式")?;
+            reader.limits(image::Limits {
+                max_image_width: Some(MAX_IMAGE_DIMENSION),
+                max_image_height: Some(MAX_IMAGE_DIMENSION),
+                max_alloc: Some(MAX_IMAGE_DECODE_BYTES),
+            });
+            let decoded = reader.decode().context("图片解码失败或超出安全尺寸限制")?;
+            let (width, height) = (decoded.width(), decoded.height());
+            if u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS {
+                bail!("图片像素数量超过 1600 万，已拒绝解码结果");
+            }
+            let rgba = decoded.to_rgba8().into_raw();
+            document.kind_label = "图片预览".to_owned();
+            document.detail = format!("{width} × {height} 像素；限制最大边长 8192、总像素 1600 万。");
+            document.image = Some(PreviewImage { width, height, rgba });
+        }
         other => {
             document.kind_label = match other {
-                FileKind::Image => "图片文件",
                 FileKind::Pdf => "PDF 文档",
                 FileKind::Media => "音视频文件",
                 FileKind::Office => "Office 文档",
@@ -145,6 +174,7 @@ mod tests {
         assert_eq!(classify(Path::new("notes.md")), FileKind::Text);
         assert_eq!(classify(Path::new("bundle.zip")), FileKind::Zip);
         assert_eq!(classify(Path::new("photo.webp")), FileKind::Image);
+        assert_eq!(classify(Path::new("vector.svg")), FileKind::Unknown);
         assert_eq!(classify(Path::new("report.pdf")), FileKind::Pdf);
         assert_eq!(classify(Path::new("unknown.bin")), FileKind::Unknown);
     }

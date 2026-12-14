@@ -30,6 +30,7 @@ pub struct NewToolsApp {
     last_clipboard_refresh: Instant,
     quicklook_path: String,
     quicklook_result: Option<PreviewDocument>,
+    quicklook_texture: Option<egui::TextureHandle>,
     quicklook_receiver: Option<SearchReceiver<Result<PreviewDocument, String>>>,
     quicklook_status: String,
 }
@@ -64,6 +65,7 @@ impl Default for NewToolsApp {
             last_clipboard_refresh: Instant::now(),
             quicklook_path: String::new(),
             quicklook_result: None,
+            quicklook_texture: None,
             quicklook_receiver: None,
             quicklook_status: "选择或输入文件路径以查看预览".to_owned(),
         };
@@ -120,6 +122,11 @@ impl eframe::App for NewToolsApp {
             match result {
                 Ok(document) => {
                     self.quicklook_status = format!("预览已加载：{}", document.file_name);
+                    self.quicklook_texture = document.image.as_ref().map(|image| {
+                        let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                            [image.width as usize, image.height as usize], &image.rgba);
+                        ctx.load_texture("quicklook-image", color_image, egui::TextureOptions::LINEAR)
+                    });
                     self.quicklook_result = Some(document);
                 }
                 Err(error) => self.quicklook_status = format!("预览失败：{error}"),
@@ -541,7 +548,7 @@ impl NewToolsApp {
     }
 
     fn quicklook_page(&mut self, ui: &mut egui::Ui) {
-        Self::page_heading(ui, "快速预览", "查看文本文件与 ZIP 容器内容；不解压文件、不执行文件内容。");
+        Self::page_heading(ui, "快速预览", "查看图片、UTF-8 文本与 ZIP 容器内容；不解压文件、不执行文件内容。");
         ui.horizontal(|ui| {
             ui.label("文件路径");
             ui.add(egui::TextEdit::singleline(&mut self.quicklook_path)
@@ -569,6 +576,13 @@ impl NewToolsApp {
                         egui::ScrollArea::vertical().max_height(440.0).show(ui, |ui| {
                             ui.add(egui::Label::new(RichText::new(text).monospace().size(12.0)).wrap());
                         });
+                    } else if let Some(texture) = &self.quicklook_texture {
+                        let available = ui.available_size();
+                        let image_size = texture.size_vec2();
+                        let scale = (available.x / image_size.x).min(available.y / image_size.y).min(1.0);
+                        ui.centered_and_justified(|ui| {
+                            ui.image((texture.id(), image_size * scale.max(0.05)));
+                        });
                     } else if !document.archive_entries.is_empty() {
                         ui.label(RichText::new(format!("压缩包目录（显示 {} 项）", document.archive_entries.len())).strong());
                         egui::ScrollArea::vertical().max_height(440.0).show(ui, |ui| {
@@ -588,7 +602,7 @@ impl NewToolsApp {
         } else {
             egui::Frame::new().fill(theme::PANEL).corner_radius(10).inner_margin(20).show(ui, |ui| {
                 ui.label(RichText::new("尚未加载预览").strong());
-                ui.label(RichText::new("当前版本支持 UTF-8 文本和 ZIP 容器目录预览；其他格式会显示识别结果，不会伪装成已支持。").color(theme::MUTED));
+                ui.label(RichText::new("当前版本支持常见位图图片、UTF-8 文本和 ZIP 容器目录预览；PDF、Office 与媒体格式仍待解码器接入。").color(theme::MUTED));
             });
         }
     }
