@@ -385,6 +385,10 @@ impl RootView {
     }
 
     fn open_selection_overlay(&mut self, main_window: AnyWindowHandle, cx: &mut Context<Self>) {
+        if self.main_window_handle.is_some() {
+            self.capture_status = "截图选区正在准备或处理中，请稍候…".to_owned();
+            return;
+        }
         let displays = cx.displays();
         tracing::info!(display_count = displays.len(), monitor_count = self.capturable_monitors.len(), "Preparing multi-display selection overlays");
         if displays.is_empty() {
