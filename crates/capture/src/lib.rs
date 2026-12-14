@@ -15,7 +15,6 @@ pub struct WindowInfo {
     pub height: u32,
 }
 
-#[derive(Debug, Clone)]
 /// A normalized rectangle produced by a pointer drag, in monitor-local pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SelectionRect {
