@@ -438,7 +438,15 @@ impl RootView {
     }
 
     fn annotation_pointer_up(&mut self, point: (f32, f32)) {
-        let Some(point) = self.annotation_point(point) else { return; };
+        let Some(point) = self.annotation_point(point) else {
+            if let Ok(mut state) = self.annotation_editor.lock() {
+                if let Some(editor) = state.as_mut() {
+                    editor.cancel_gesture();
+                }
+            }
+            self.annotation_status = "指针释放位置超出图片范围，已取消本次标注".to_owned();
+            return;
+        };
         let result = match self.annotation_editor.lock() {
             Ok(mut state) => match state.as_mut() {
                 Some(editor) if editor.is_gesture_active() => editor.pointer_up(point).map(|_| true),
