@@ -4,7 +4,7 @@ use crossbeam_channel::Receiver;
 use gpui::{div, rgb, App, Context, IntoElement, Render, Window, WindowOptions};
 use gpui::prelude::*;
 use gpui_platform::application;
-use newtools_clipboard::{ClipboardEntry, ClipboardStore, watch_clipboard_with_callback};
+use newtools_clipboard::{ClipboardEntry, ClipboardStore, set_clipboard_text, watch_clipboard_with_callback};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,12 +34,12 @@ impl AppPage {
     fn description(self) -> &'static str {
         match self {
             Self::Overview => "统一管理日常效率工具。选择左侧功能进入对应工作区。",
-            Self::Clipboard => "查看本机已保存的文本记录。系统剪贴板监听尚未接入，因此不会在后台自动采集。",
+            Self::Clipboard => "管理本机文本历史：复制、固定或删除记录。监听默认关闭，可在设置中主动启用。",
             Self::Capture => "区域截图、窗口截图、标注和滚动长截图尚未实现。",
             Self::Ocr => "离线文字识别、文本提取与翻译尚未实现。",
             Self::Input => "文本扩展、鼠标手势和键盘映射尚未实现。",
             Self::Downloads => "下载引擎仍在评估阶段，尚未接入 FluxDown。",
-            Self::Settings => "当前展示从 Core 配置存储读取的实际配置。配置编辑与即时应用尚未接入。",
+            Self::Settings => "修改应用偏好并立即保存到 Core 配置存储。",
         }
     }
 
@@ -60,8 +60,13 @@ struct RootView {
     runtime: CoreRuntime,
     events: Receiver<CoreEvent>,
     watch_task: Option<TaskHandle>,
+    watch_task_id: Option<u64>,
+    action_tasks: Vec<TaskHandle>,
     watch_status: String,
 }
+
+#[derive(Clone, Copy)]
+enum ClipboardAction { Copy(i64), Pin(i64, bool), Delete(i64), ClearUnpinned }
 
 fn theme_label(theme: ThemeMode) -> &'static str {
     match theme {
@@ -82,7 +87,7 @@ impl RootView {
         };
 
         self.watch_status = "正在启动监听…".to_owned();
-        self.watch_task = Some(self.runtime.spawn("clipboard-watch", move |context| {
+        let task = self.runtime.spawn("clipboard-watch", move |context| {
             let result = watch_clipboard_with_callback(
                 database_path,
                 || context.is_cancelled(),
@@ -91,14 +96,54 @@ impl RootView {
             if let Err(error) = result {
                 context.report_progress(0.0, format!("clipboard-error:{error}"));
             }
-        }));
+        });
+        self.watch_task_id = Some(task.id());
+        self.watch_task = Some(task);
     }
 
     fn stop_clipboard_watch(&mut self) {
         if let Some(task) = self.watch_task.take() {
             task.cancel();
         }
+        self.watch_task_id = None;
         self.watch_status = "监听已关闭".to_owned();
+    }
+
+    fn run_clipboard_action(&mut self, action: ClipboardAction) {
+        let Some(path) = self.clipboard_database_path.clone() else {
+            self.clipboard_status = "剪贴板数据库路径不可用".to_owned();
+            return;
+        };
+        self.action_tasks.retain(|task| !task.is_finished());
+        let task = self.runtime.spawn("clipboard-action", move |context| {
+            let result = (|| -> anyhow::Result<String> {
+                let store = ClipboardStore::open(path)?;
+                let message = match action {
+                    ClipboardAction::Copy(id) => {
+                        let text = store.get_text(id)?;
+                        set_clipboard_text(&text)?;
+                        "已复制到系统剪贴板".to_owned()
+                    }
+                    ClipboardAction::Pin(id, pinned) => {
+                        store.set_pinned(id, pinned)?;
+                        if pinned { "已固定记录" } else { "已取消固定" }.to_owned()
+                    }
+                    ClipboardAction::Delete(id) => { store.delete(id)?; "记录已删除".to_owned() }
+                    ClipboardAction::ClearUnpinned => {
+                        let count = store.clear_unpinned()?;
+                        format!("已清理 {count} 条未固定记录")
+                    }
+                };
+                Ok(message)
+            })();
+            let message = match result {
+                Ok(message) => format!("clipboard-action:success:{message}"),
+                Err(error) => format!("clipboard-action:error:{error}"),
+            };
+            context.report_progress(1.0, message);
+        });
+        self.action_tasks.push(task);
+        self.clipboard_status = "正在处理剪贴板操作…".to_owned();
     }
 
     fn persist_config(&mut self) {
@@ -109,6 +154,35 @@ impl RootView {
             },
             None => self.config_status = "配置目录不可用，修改仅在本次运行有效".to_owned(),
         }
+    }
+
+    fn clipboard_action_button(
+        &self,
+        label: &'static str,
+        action: ClipboardAction,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div().id(id).px_2().py_1().rounded_md().bg(rgb(0x29364a)).text_xs().child(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.run_clipboard_action(action);
+                cx.notify();
+            }))
+    }
+
+    fn setting_button(
+        &self,
+        label: String,
+        id: &'static str,
+        cx: &mut Context<Self>,
+        update: impl Fn(&mut AppConfig) + 'static,
+    ) -> impl IntoElement {
+        div().id(id).px_3().py_2().rounded_md().bg(rgb(0x29364a)).child(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                update(&mut this.config);
+                this.persist_config();
+                cx.notify();
+            }))
     }
 
     fn navigation_button(
@@ -279,17 +353,27 @@ impl Render for RootView {
                                                 .border_color(rgb(0x303d4e))
                                                 .gap_2()
                                                 .child(entry.preview.clone())
+                                                .child(div().text_xs().text_color(rgb(0x8290a3)).child(format!(
+                                                    "{} 字符 · {}",
+                                                    entry.text_length,
+                                                    if entry.pinned { "已固定" } else { "普通记录" }
+                                                )))
                                                 .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(rgb(0x8290a3))
-                                                        .child(format!(
-                                                            "{} 字符 · {}",
-                                                            entry.text_length,
-                                                            if entry.pinned { "已固定" } else { "普通记录" }
-                                                        )),
+                                                    div().flex().gap_2()
+                                                        .child(self.clipboard_action_button("复制", ClipboardAction::Copy(entry.id), "clipboard-copy", cx))
+                                                        .child(self.clipboard_action_button(
+                                                            if entry.pinned { "取消固定" } else { "固定" },
+                                                            ClipboardAction::Pin(entry.id, !entry.pinned),
+                                                            "clipboard-pin",
+                                                            cx,
+                                                        ))
+                                                        .child(self.clipboard_action_button("删除", ClipboardAction::Delete(entry.id), "clipboard-delete", cx)),
                                                 )
-                                        })),
+                                        }))
+                                        .child(
+                                            div().flex().justify_end()
+                                                .child(self.clipboard_action_button("清理未固定记录", ClipboardAction::ClearUnpinned, "clipboard-clear-unpinned", cx)),
+                                        ),
                                 )
                             })
                             .when(self.page == AppPage::Settings, |content| {
@@ -305,10 +389,29 @@ impl Render for RootView {
                                         .child(format!("配置状态：{}", self.config_status))
                                         .child(format!("配置文件：{}", self.config_path))
                                         .child(format!("主题模式：{}", theme_label(self.config.theme)))
+                                        .child(self.setting_button("切换主题模式".to_owned(), "setting-theme", cx, |config| {
+                                            config.theme = match config.theme {
+                                                ThemeMode::Dark => ThemeMode::Light,
+                                                ThemeMode::Light => ThemeMode::System,
+                                                ThemeMode::System => ThemeMode::Dark,
+                                            };
+                                        }))
                                         .child(format!("界面语言：{}", self.config.language))
+                                        .child(self.setting_button("切换界面语言".to_owned(), "setting-language", cx, |config| {
+                                            config.language = if config.language == "zh-CN" { "en-US".to_owned() } else { "zh-CN".to_owned() };
+                                        }))
                                         .child(format!("开机启动：{}", if self.config.launch_at_login { "开启" } else { "关闭" }))
+                                        .child(self.setting_button("切换开机启动".to_owned(), "setting-launch-at-login", cx, |config| {
+                                            config.launch_at_login = !config.launch_at_login;
+                                        }))
                                         .child(format!("最小化到托盘：{}", if self.config.minimize_to_tray { "开启" } else { "关闭" }))
+                                        .child(self.setting_button("切换最小化到托盘".to_owned(), "setting-minimize-to-tray", cx, |config| {
+                                            config.minimize_to_tray = !config.minimize_to_tray;
+                                        }))
                                         .child(format!("系统通知：{}", if self.config.show_system_notifications { "开启" } else { "关闭" }))
+                                        .child(self.setting_button("切换系统通知".to_owned(), "setting-notifications", cx, |config| {
+                                            config.show_system_notifications = !config.show_system_notifications;
+                                        }))
                                         .child(format!("剪贴板历史开关：{}", if self.config.clipboard_history_enabled { "开启" } else { "关闭" }))
                                         .child(
                                             div()
@@ -423,6 +526,8 @@ fn main() {
                     runtime,
                     events: events.clone(),
                     watch_task: None,
+                    watch_task_id: None,
+                    action_tasks: Vec::new(),
                     watch_status: "监听已关闭".to_owned(),
                 };
                 if view.config.clipboard_history_enabled {
@@ -454,26 +559,30 @@ fn main() {
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("clipboard-error:") => {
                                         view.watch_status = format!("监听启动失败：{}", message.trim_start_matches("clipboard-error:"));
                                     }
-                                    CoreEvent::TaskCancelled { .. } => {
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("clipboard-action:") => {
+                                        let status = message.trim_start_matches("clipboard-action:");
+                                        view.clipboard_status = status.to_owned();
+                                        refresh_history = status.starts_with("success:");
+                                    }
+                                    CoreEvent::TaskCancelled { id } if view.watch_task_id == Some(id) => {
                                         view.watch_status = "监听已关闭".to_owned();
                                         view.watch_task = None;
+                                        view.watch_task_id = None;
                                     }
-                                    CoreEvent::TaskFinished { .. } => {
-                                        if !view.watch_status.contains("失败")
-                                            && !view.watch_status.starts_with("Unable")
-                                            && !view.watch_status.starts_with("无法")
-                                        {
-                                            view.watch_status = "监听已停止".to_owned();
-                                        }
+                                    CoreEvent::TaskFinished { id } if view.watch_task_id == Some(id) => {
+                                        view.watch_status = "监听已停止".to_owned();
                                         view.watch_task = None;
+                                        view.watch_task_id = None;
                                     }
-                                    CoreEvent::TaskFailed { message, .. } => {
+                                    CoreEvent::TaskFailed { id, message } if view.watch_task_id == Some(id) => {
                                         view.watch_status = format!("监听任务失败：{message}");
                                         view.watch_task = None;
+                                        view.watch_task_id = None;
                                     }
                                     _ => {}
                                 }
                             }
+                            view.action_tasks.retain(|task| !task.is_finished());
                             cx.notify();
                         }).is_err() {
                             break;
