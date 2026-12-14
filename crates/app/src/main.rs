@@ -584,6 +584,8 @@ impl RootView {
         self.annotation_text_move_armed = false;
         self.annotation_selected_text = None;
         self.annotation_text_position = None;
+        self.annotation_text_bold = false;
+        self.annotation_text_italic = false;
         let Some(path) = self.latest_capture_path.as_ref().map(|path| path.as_ref().to_path_buf()) else {
             self.annotation_status = "请先完成一张截图，再打开标注编辑器".to_owned();
             return;
@@ -827,6 +829,8 @@ impl RootView {
             Ok(()) => {
                 self.annotation_selected_text = None;
                 self.annotation_text_position = None;
+                self.annotation_text_bold = false;
+                self.annotation_text_italic = false;
                 self.annotation_text_armed = false;
                 self.annotation_text_move_armed = false;
                 self.annotation_status = "文字标注已删除，正在刷新预览…".to_owned();
@@ -1040,6 +1044,8 @@ impl RootView {
     
         self.annotation_selected_text = None;
         self.annotation_text_position = None;
+        self.annotation_text_bold = false;
+        self.annotation_text_italic = false;
         self.annotation_text_move_armed = false;
         self.render_annotation_preview();
     }
