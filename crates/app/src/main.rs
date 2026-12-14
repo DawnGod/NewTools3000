@@ -217,16 +217,23 @@ impl Render for SelectionOverlay {
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 if event.keystroke.key.eq_ignore_ascii_case("escape") {
-                    if !this.coordinator.read(cx).ready {
-                        return;
-                    }
-                    let windows = this.coordinator.read(cx).windows.clone();
-                    tracing::info!(display_index = this.display_index, "Desktop selection cancelled");
-                    this.coordinator.update(cx, |state, cx| {
+                    let newly_cancelled = this.coordinator.update(cx, |state, cx| {
+                        if state.finished {
+                            return false;
+                        }
                         state.session.cancel();
                         state.finished = true;
                         cx.notify();
+                        true
                     });
+                    if !newly_cancelled {
+                        return;
+                    }
+                    // Handles are registered as soon as each window opens. A
+                    // preparation-time Escape closes those already created;
+                    // the opener removes any windows that arrive afterwards.
+                    let windows = this.coordinator.read(cx).windows.clone();
+                    tracing::info!(display_index = this.display_index, "Desktop selection cancelled");
                     for handle in windows {
                         let _ = handle.update(cx, |_, overlay_window, _| overlay_window.remove_window());
                     }
@@ -462,44 +469,74 @@ impl RootView {
                     })
                 },
             );
-            open_tasks.push(task);
+            open_tasks.push((primary, task));
         }
+        // Open the focused primary overlay first so Escape remains available
+        // while secondary display windows are being prepared.
+        open_tasks.sort_by_key(|(primary, _)| !*primary);
 
         let coordinator_for_task = coordinator.clone();
         let main_for_task = main_window;
         let task = cx.spawn(async move |_weak, cx| {
-            let mut windows = Vec::with_capacity(open_tasks.len());
-            for open_task in open_tasks {
+            for (_, open_task) in open_tasks {
                 match open_task.await {
-                    Ok(handle) => windows.push(handle),
+                    Ok(handle) => {
+                        let handle_for_state = handle.clone();
+                        let cancelled = cx.update(|cx| {
+                            coordinator_for_task.update(cx, |state, cx| {
+                                if state.finished {
+                                    true
+                                } else {
+                                    state.windows.push(handle_for_state);
+                                    cx.notify();
+                                    false
+                                }
+                            })
+                        });
+                        if cancelled {
+                            let _ = cx.update(|cx| {
+                                handle.update(cx, |_, window, _| window.remove_window())
+                            });
+                        }
+                    }
                     Err(error) => {
-                        cx.update(|cx| {
-                            for handle in windows {
+                        let cancelled = cx.update(|cx| {
+                            let handles = coordinator_for_task.read(cx).windows.clone();
+                            for handle in handles {
                                 let _ = handle.update(cx, |_, window, _| window.remove_window());
                             }
-                            if let Some(root) = main_for_task.downcast::<RootView>() {
-                                let _ = root.update(cx, |root, main, cx| {
-                                    tracing::error!(%error, "Failed to create all multi-display selection overlays");
-                                    root.capture_status = format!("创建多显示器遮罩失败：{error}");
-                                    root.main_window_handle = None;
-                                    main.activate_window();
-                                    cx.notify();
-                                });
-                            } else {
-                                let _ = main_for_task.update(cx, |_, main, _| main.activate_window());
+                            let cancelled = coordinator_for_task.read(cx).finished;
+                            if !cancelled {
+                                if let Some(root) = main_for_task.downcast::<RootView>() {
+                                    let _ = root.update(cx, |root, main, cx| {
+                                        tracing::error!(%error, "Failed to create all multi-display selection overlays");
+                                        root.capture_status = format!("创建多显示器遮罩失败：{error}");
+                                        root.main_window_handle = None;
+                                        main.activate_window();
+                                        cx.notify();
+                                    });
+                                } else {
+                                    let _ = main_for_task.update(cx, |_, main, _| main.activate_window());
+                                }
                             }
+                            cancelled
                         });
-                        return Err(error);
+                        return if cancelled { Ok(()) } else { Err(error) };
                     }
                 }
             }
             cx.update(|cx| {
-                let overlay_count = windows.len();
+                let overlay_count = coordinator_for_task.read(cx).windows.len();
                 coordinator_for_task.update(cx, |state, cx| {
-                    state.windows = windows;
-                    state.ready = true;
+                    if !state.finished {
+                        state.ready = true;
+                    }
                     cx.notify();
                 });
+                if coordinator_for_task.read(cx).finished {
+                    tracing::debug!(overlay_count, "Discarded late selection overlays after cancellation");
+                    return;
+                }
                 tracing::info!(overlay_count, "All multi-display selection overlays are ready");
                 if let Some(root) = main_for_task.downcast::<RootView>() {
                     let _ = root.update(cx, |root, _, cx| {
