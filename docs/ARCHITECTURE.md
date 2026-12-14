@@ -1,84 +1,66 @@
 # NewTools3000 Architecture
 
-## 1. Product boundary
+## Product boundary
 
-NewTools3000 is a clean implementation of the Tools3000 product, not a UI-only port. The original repository remains the behavioral and feature reference. This repository owns all new code and may evolve its internal architecture independently.
+NewTools3000 is a clean Rust implementation with GPUI as its desktop presentation layer. The original repository is a behavioral reference only; this repository owns the new implementation.
 
-## 2. Target architecture
+The following areas are explicitly excluded and must not return as modules or navigation destinations:
+- QuickLook, file management and file preview;
+- search/launcher expansion (the existing basic filename search remains as-is);
+- window and desktop management;
+- system monitoring, process/service/startup management;
+- configuration backup and synchronization;
+- plugin system.
+
+## Target architecture
 
 ```text
-egui Presentation
-  ├── Main shell / navigation / settings
-  ├── Search / clipboard / QuickLook views
-  └── Capture / OCR / window manager views
-          │ typed commands + events
+GPUI Desktop Application
+  ├── Window shell, navigation and feature views
+  ├── View state and user interaction
+  └── Presentation of typed state/events
+          │ commands + events
           ▼
 Rust Application Core
-  ├── Module registry and lifecycle
-  ├── Configuration and migrations
-  ├── Task scheduler / cancellation / progress
-  ├── Event bus and diagnostics
-  ├── Persistence and cache policy
-  └── CLI and automation interfaces
-          │ traits / narrow FFI
+  ├── Versioned configuration storage
+  ├── Background task runtime and cancellation
+  ├── Progress and lifecycle events
+  └── Feature service interfaces
+          │ traits / narrow FFI where justified
           ▼
-Platform and Feature Engines
-  ├── Rust-first Windows API implementations
-  ├── Rust libraries for parsing, indexing and storage
-  └── Optional C++ compatibility adapters
+Feature Engines
+  ├── Existing filename search crate (scope frozen)
+  ├── Opt-in local text clipboard history
+  ├── Future capture / OCR / input engines
+  └── Future download engine integration
 ```
 
-## 3. Language boundary
+## Language and dependency boundary
 
-Rust is the default for new code. Prefer the `windows` crate and safe Rust wrappers for Win32, COM and Direct2D/DirectComposition where the bindings are mature enough.
+Rust is the default for new code. GPUI is responsible for rendering and interaction; filesystem traversal, downloads, OCR, media processing and other long-running work must run in background tasks.
 
-C++ may remain for performance-sensitive or highly mature subsystems where rewriting would introduce disproportionate risk (for example complex capture/rendering pipelines). Any retained C++ component must:
-- expose a versioned, opaque-handle C ABI;
-- own its resources on the same side that creates them;
-- use explicit buffer lengths and UTF-8 at the boundary;
-- translate all exceptions into error codes;
-- never pass STL, Qt/COM smart pointers, C++ exceptions or compiler-specific types across FFI;
-- have lifecycle, threading and cancellation contracts documented.
+C++ may be retained only when a mature or performance-sensitive subsystem makes rewriting disproportionately risky. Any retained component must expose a narrow, versioned C ABI with explicit ownership, buffer lengths, UTF-8 strings and error codes. Never pass C++ exceptions, STL types or compiler-specific objects across FFI.
 
-Do not retain C++ merely because the original implementation used it.
+## Current implementation
 
-## 4. Module migration order
+- GPUI application entry point, main window and interactive page navigation.
+- Rust Core configuration persistence with schema versioning and atomic file replacement.
+- Background task runtime with progress events, cancellation and panic isolation.
+- Basic fuzzy filename/folder search with cancellation. Its product scope is frozen.
+- Local text clipboard history backed by SQLite, including deduplication, pinning and deletion. Recording is opt-in and disabled by default.
+- Basic CLI search command and read-only stdio MCP search tool.
 
-### Foundation
-- application lifecycle, structured logging and crash reporting;
-- typed module registry and dependency graph;
-- configuration schema, migrations and atomic persistence;
-- task runtime with progress, cancellation and bounded concurrency;
-- diagnostics and benchmark harness.
+A feature is not considered integrated merely because its crate exists or a navigation item is visible. UI pages must clearly distinguish implemented behavior from planned work and must not expose fake operations.
 
-### Daily workflow
-- file/app/command/bookmark search;
-- clipboard history and persistence;
-- QuickLook preview;
-- text expander.
+## GPUI presentation rules
 
-### Windows integration
-- tray and global shortcuts;
-- keyboard remapper and mouse gestures;
-- file locksmith;
-- window manager and workspaces.
+- GPUI views must remain responsive; blocking I/O and expensive processing belong in background tasks.
+- Long-running operations expose cancellation and progress where appropriate.
+- Loading, empty, error, permission-denied and unsupported states must be explicit.
+- Do not show fake search hits, fake OCR results or success notifications for unimplemented operations.
+- Keep view state in GPUI entities and notify the UI when state changes.
+- Preserve keyboard accessibility, high-DPI behavior, reduced-motion preferences and localization as the UI matures.
 
-### Media and capture
-- screenshot capture, markup and pinning;
-- screen recording and studio;
-- OCR and in-place translation.
+## Feature direction
 
-This order is a dependency-aware proposal, not a claim that these features are already implemented.
-
-## 5. UI rules
-
-- UI is a presentation layer; no filesystem scans, OCR, encoding, or process enumeration on the egui frame thread.
-- All long-running operations use background tasks with cancellation and progress events.
-- Show empty, loading, error, permission-denied and unsupported states explicitly.
-- Do not display fake search hits, fake OCR output or success toasts for unimplemented operations.
-- Preserve keyboard accessibility, high-DPI behavior, reduced-motion preferences and localization.
-- Avoid an unmodified egui demo aesthetic: use a consistent spacing scale, typography, icon set, navigation hierarchy, component states and restrained color system.
-
-## 6. Current implementation
-
-The current baseline contains the eframe application shell, dark visual tokens, module navigation, versioned configuration storage, a cancellable background task runtime, a Rust fuzzy filesystem search crate, and an opt-in text clipboard history crate backed by SQLite. Search runs off the UI thread and opens selected results with the operating system's default handler. Clipboard capture is disabled by default, stores text only, retains up to 500 unpinned items, and supports pin/delete/clear. Other original feature engines are not wired yet.
+Planned areas are documented in [ROADMAP.md](ROADMAP.md). The download manager will evaluate FluxDown's engine/API boundary; its GPUI desktop client is not part of this project. License compatibility and platform support must be reviewed before code reuse or dependency adoption.
