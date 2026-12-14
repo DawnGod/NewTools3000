@@ -571,8 +571,12 @@ fn main() {
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("clipboard-action:") => {
                                         let status = message.trim_start_matches("clipboard-action:");
-                                        view.clipboard_status = status.to_owned();
-                                        refresh_history = status.starts_with("success:");
+                                        if let Some(message) = status.strip_prefix("success:") {
+                                            view.clipboard_status = message.to_owned();
+                                            refresh_history = true;
+                                        } else if let Some(error) = status.strip_prefix("error:") {
+                                            view.clipboard_status = format!("操作失败：{error}");
+                                        }
                                     }
                                     CoreEvent::TaskCancelled { id } if view.watch_task_id == Some(id) => {
                                         view.watch_status = "监听已关闭".to_owned();
