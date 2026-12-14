@@ -1369,8 +1369,8 @@ impl Render for RootView {
             let before = annotation_text[..byte_range.start].to_owned();
             let selected = annotation_text[byte_range.clone()].to_owned();
             let after = annotation_text[byte_range.end..].to_owned();
-            let caret = div().w(px(1.0)).h(px(18.0)).bg(accent);
-            let selection = div().bg(accent).text_color(rgb(0xffffff)).child(selected);
+            let caret = div().w(px(1.0)).h(px(18.0)).bg(rgb(0x3b82f6));
+            let selection = div().bg(rgb(0x2563eb)).text_color(rgb(0xffffff)).child(selected);
             if annotation_text_reversed {
                 div().flex().items_center()
                     .child(before)
