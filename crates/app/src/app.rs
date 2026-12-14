@@ -1,20 +1,55 @@
 use egui::{Align, Color32, Context, Layout, RichText, Sense, Stroke, Vec2};
+use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle};
+use crossbeam_channel::Receiver;
 
 use crate::{modules::{self, ModuleStatus, Page}, theme};
 
 pub struct NewToolsApp {
     page: Page,
     show_about: bool,
+    config: AppConfig,
+    config_store: Option<ConfigStore>,
+    runtime: CoreRuntime,
+    events: Receiver<CoreEvent>,
+    tasks: Vec<TaskHandle>,
+    runtime_status: String,
 }
 
 impl Default for NewToolsApp {
     fn default() -> Self {
-        Self { page: Page::Overview, show_about: false }
+        let config_store = ConfigStore::platform_default().ok();
+        let config = config_store.as_ref()
+            .and_then(|store| store.load().ok())
+            .unwrap_or_default();
+        let runtime = CoreRuntime::new();
+        let events = runtime.events();
+        Self {
+            page: Page::Overview,
+            show_about: false,
+            config,
+            config_store,
+            runtime,
+            events,
+            tasks: Vec::new(),
+            runtime_status: "后台任务运行时已就绪".to_owned(),
+        }
     }
 }
 
 impl eframe::App for NewToolsApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        for event in self.events.try_iter() {
+            match event {
+                CoreEvent::TaskStarted { name, .. } => self.runtime_status = format!("任务已启动：{name}"),
+                CoreEvent::TaskProgress { message, fraction, .. } => {
+                    self.runtime_status = format!("{message}（{:.0}%）", fraction * 100.0);
+                }
+                CoreEvent::TaskFinished { .. } => self.runtime_status = "后台任务运行时自检通过".to_owned(),
+                CoreEvent::TaskCancelled { .. } => self.runtime_status = "后台任务已取消".to_owned(),
+                CoreEvent::TaskFailed { message, .. } => self.runtime_status = format!("后台任务失败：{message}"),
+            }
+        }
+        self.tasks.retain(|task| !task.is_finished());
         self.top_bar(ctx);
         self.sidebar(ctx);
         egui::CentralPanel::default()
@@ -29,7 +64,7 @@ impl eframe::App for NewToolsApp {
                     ui.label(RichText::new("NewTools3000").size(20.0).strong());
                     ui.label("Rust + egui 重构版本");
                     ui.label("独立实现，不修改原 Tools3000 仓库。");
-                    ui.label(RichText::new("当前阶段：基础 UI 框架").color(theme::MUTED));
+                    ui.label(RichText::new("当前阶段：基础 UI 与 Rust Core").color(theme::MUTED));
                 });
         }
     }
@@ -125,11 +160,10 @@ impl NewToolsApp {
             });
         });
         ui.add_space(12.0);
-        let columns = 3;
-        egui::Grid::new("module_grid").num_columns(columns).spacing([12.0, 12.0]).show(ui, |ui| {
+        egui::Grid::new("module_grid").num_columns(3).spacing([12.0, 12.0]).show(ui, |ui| {
             for (index, module) in modules::MODULES.iter().enumerate() {
                 self.module_card(ui, module);
-                if (index + 1) % columns == 0 { ui.end_row(); }
+                if (index + 1) % 3 == 0 { ui.end_row(); }
             }
         });
     }
@@ -163,7 +197,7 @@ impl NewToolsApp {
             egui::Frame::new().fill(theme::PANEL).corner_radius(12).stroke(Stroke::new(1.0, theme::BORDER))
                 .inner_margin(22).show(ui, |ui| {
                     let (status, color) = match module.status {
-                            ModuleStatus::EnginePending => ("核心引擎尚未接入", theme::AMBER),
+                        ModuleStatus::EnginePending => ("核心引擎尚未接入", theme::AMBER),
                         ModuleStatus::NeedsWindowsBackend => ("等待 Windows 原生后端", theme::AMBER),
                     };
                     ui.label(RichText::new(status).strong().color(color));
@@ -174,14 +208,36 @@ impl NewToolsApp {
     }
 
     fn settings(&mut self, ui: &mut egui::Ui) {
-        Self::page_heading(ui, "设置", "应用外观与运行环境。");
+        Self::page_heading(ui, "设置", "应用配置与运行时诊断。");
         egui::Frame::new().fill(theme::PANEL).corner_radius(12).stroke(Stroke::new(1.0, theme::BORDER))
             .inner_margin(20).show(ui, |ui| {
-                ui.label(RichText::new("外观").strong());
-                ui.label("当前版本使用深色主题。主题配置持久化尚未接入。");
-                ui.add_space(16.0);
-                ui.label(RichText::new("运行状态").strong());
-                ui.label("Rust / egui UI shell 已启动；功能引擎尚未接入。");
+                ui.label(RichText::new("配置存储").strong());
+                if let Some(store) = &self.config_store {
+                    ui.label(RichText::new(store.path().display().to_string()).size(11.0).color(theme::MUTED));
+                    ui.label(format!("配置架构版本：{}", self.config.schema_version));
+                    if ui.button("恢复默认配置").clicked() {
+                        self.config = AppConfig::default();
+                        if let Err(error) = store.save(&self.config) {
+                            self.runtime_status = format!("保存配置失败：{error}");
+                        } else {
+                            self.runtime_status = "已恢复默认配置".to_owned();
+                        }
+                    }
+                } else {
+                    ui.label(RichText::new("无法确定系统配置目录，配置持久化不可用。").color(theme::AMBER));
+                }
+                ui.add_space(20.0);
+                ui.separator();
+                ui.label(RichText::new("后台任务运行时").strong());
+                ui.label(RichText::new(&self.runtime_status).color(theme::MUTED));
+                if ui.button("运行后台任务自检").clicked() {
+                    self.tasks.push(self.runtime.spawn("Core runtime self-test", |task| {
+                        task.report_progress(0.25, "任务线程已启动");
+                        if task.checkpoint().is_err() { return; }
+                        task.report_progress(0.75, "取消令牌与事件通道正常");
+                        task.report_progress(1.0, "自检完成");
+                    }));
+                }
             });
     }
 }
