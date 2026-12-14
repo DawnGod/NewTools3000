@@ -1,6 +1,5 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use crossbeam_channel::Receiver;
 use gpui::{div, img, px, rgb, rgba, App, Context, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, KeyDownEvent, Point, Pixels, Render, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, AnyWindowHandle};
 use gpui::prelude::*;
 use gpui_platform::application;
@@ -61,7 +60,6 @@ struct RootView {
     runtime: Arc<CoreRuntime>,
     overlay_open_task: Option<Box<dyn std::any::Any>>,
     main_window_handle: Option<AnyWindowHandle>,
-    events: Receiver<CoreEvent>,
     watch_task: Option<TaskHandle>,
     watch_task_id: Option<u64>,
     action_tasks: Vec<TaskHandle>,
@@ -966,7 +964,6 @@ fn main() {
                     runtime,
                     overlay_open_task: None,
                     main_window_handle: None,
-                    events: events.clone(),
                     watch_task: None,
                     watch_task_id: None,
                     action_tasks: Vec::new(),
