@@ -554,7 +554,7 @@ impl NewToolsApp {
     }
 
     fn quicklook_page(&mut self, ui: &mut egui::Ui) {
-        Self::page_heading(ui, "快速预览", "选择文件或将文件拖入窗口，预览图片、UTF-8 文本与 ZIP 容器内容。");
+        Self::page_heading(ui, "快速预览", "选择文件或将文件拖入窗口，预览图片、文本、ZIP 与 Office 文档内容。");
         ui.horizontal(|ui| {
             if ui.button("选择文件…").clicked() {
                 if let Some(path) = rfd::FileDialog::new().set_title("选择要预览的文件").pick_file() {
@@ -616,7 +616,7 @@ impl NewToolsApp {
         } else {
             egui::Frame::new().fill(theme::PANEL).corner_radius(10).inner_margin(20).show(ui, |ui| {
                 ui.label(RichText::new("尚未加载预览").strong());
-                ui.label(RichText::new("当前版本支持常见位图图片、UTF-8 文本和 ZIP 容器目录预览；PDF、Office 与媒体格式仍待解码器接入。").color(theme::MUTED));
+                ui.label(RichText::new("当前版本支持常见位图图片、UTF-8 文本、ZIP 目录，以及 DOCX、XLSX、PPTX 的限量内容预览；PDF 与媒体格式仍待解码器接入。").color(theme::MUTED));
             });
         }
     }
