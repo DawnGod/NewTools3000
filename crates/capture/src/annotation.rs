@@ -410,11 +410,11 @@ mod tests {
         let transform = super::AnnotationCanvasTransform::fit((1600, 900), (10.0, 20.0, 500.0, 500.0)).unwrap();
         let (x, y, width, height) = transform.image_bounds();
         assert!((x - 10.0).abs() < 0.001);
-        assert!((y - 99.375).abs() < 0.001);
+        assert!((y - 129.375).abs() < 0.001);
         assert!((width - 500.0).abs() < 0.001);
         assert!((height - 281.25).abs() < 0.001);
-        assert_eq!(transform.map_point((10.0, 99.375)), Some((0, 0)));
-        assert_eq!(transform.map_point((509.9, 380.6)), Some((1599, 899)));
+        assert_eq!(transform.map_point((10.0, 129.375)), Some((0, 0)));
+        assert_eq!(transform.map_point((509.9, 410.6)), Some((1599, 899)));
         assert_eq!(transform.map_point((250.0, 50.0)), None);
         assert_eq!(transform.map_point((510.0, 200.0)), None);
     }
