@@ -138,7 +138,7 @@ impl Render for SelectionOverlay {
                     }
                 }).ok();
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, window, cx| {
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _window, cx| {
                 let point = (event.position.x.as_f32(), event.position.y.as_f32());
                 let completed = this.coordinator.update(cx, |state, cx| {
                     if !state.ready || state.finished || !state.session.is_active() {
@@ -163,8 +163,15 @@ impl Render for SelectionOverlay {
                     let _ = handle.update(cx, |_, overlay_window, _| overlay_window.remove_window());
                 }
                 let main_window = this.main_window;
-                let _ = main_window.update(cx, |_, main, _| main.activate_window());
-                window.remove_window();
+                if let Some(root) = main_window.downcast::<RootView>() {
+                    let _ = root.update(cx, |root, main, cx| {
+                        root.capture_status = "正在生成跨显示器截图…".to_owned();
+                        main.activate_window();
+                        cx.notify();
+                    });
+                } else {
+                    let _ = main_window.update(cx, |_, main, _| main.activate_window());
+                }
                 match completed {
                     Ok(selection) => {
                             let runtime = this.runtime.clone();
@@ -193,7 +200,7 @@ impl Render for SelectionOverlay {
                     Err(error) => this.runtime.report_external(format!("capture-error:{error}")),
                 }
             }))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 if event.keystroke.key.eq_ignore_ascii_case("escape") {
                     if !this.coordinator.read(cx).ready {
                         return;
@@ -217,7 +224,6 @@ impl Render for SelectionOverlay {
                     } else {
                         let _ = main_window.update(cx, |_, main, _| main.activate_window());
                     }
-                    window.remove_window();
                 }
             }))
             .when(ready && self.is_primary, |element| element.child(
