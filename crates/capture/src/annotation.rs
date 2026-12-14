@@ -835,7 +835,7 @@ impl AnnotationEditor {
 
 #[cfg(test)]
 mod tests {
-    use super::{Annotation, apply_annotations};
+    use super::{Annotation, TextFontFamily, apply_annotations};
     use image::{Rgba, RgbaImage};
     use std::sync::Arc;
 
