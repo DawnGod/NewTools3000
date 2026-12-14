@@ -376,6 +376,44 @@ impl RootView {
         self.render_annotation_preview();
     }
 
+    fn adjust_annotation_thickness(&mut self, increase: bool) {
+        match self.annotation_editor.lock() {
+            Ok(mut state) => match state.as_mut() {
+                Some(editor) => {
+                    let current = editor.thickness();
+                    let next = if increase { current.saturating_add(1).min(64) } else { current.saturating_sub(1).max(1) };
+                    if let Err(error) = editor.set_thickness(next) {
+                        self.annotation_status = format!("笔画设置失败：{error}");
+                    } else {
+                        self.annotation_status = format!("笔画粗细：{next}");
+                    }
+                }
+                None => self.annotation_status = "请先打开一张截图进行标注".to_owned(),
+            },
+            Err(_) => self.annotation_status = "编辑器状态锁不可用".to_owned(),
+        }
+        self.render_annotation_preview();
+    }
+
+    fn adjust_annotation_mosaic(&mut self, increase: bool) {
+        match self.annotation_editor.lock() {
+            Ok(mut state) => match state.as_mut() {
+                Some(editor) => {
+                    let current = editor.mosaic_block_size();
+                    let next = if increase { current.saturating_add(2).min(256) } else { current.saturating_sub(2).max(2) };
+                    if let Err(error) = editor.set_mosaic_block_size(next) {
+                        self.annotation_status = format!("马赛克设置失败：{error}");
+                    } else {
+                        self.annotation_status = format!("马赛克块尺寸：{next}");
+                    }
+                }
+                None => self.annotation_status = "请先打开一张截图进行标注".to_owned(),
+            },
+            Err(_) => self.annotation_status = "编辑器状态锁不可用".to_owned(),
+        }
+        self.render_annotation_preview();
+    }
+
     fn change_annotation_history(&mut self, undo: bool) {
         match self.annotation_editor.lock() {
             Ok(mut state) => match state.as_mut() {
@@ -1322,6 +1360,19 @@ impl Render for RootView {
                                                         .on_click(cx.listener(|this, _, _, cx| { this.set_annotation_color([22, 163, 74, 255]); cx.notify(); })))
                                                     .child(div().id("annotation-color-black").px_3().py_2().rounded_md().bg(rgb(0x111827)).child("黑色")
                                                         .on_click(cx.listener(|this, _, _, cx| { this.set_annotation_color([17, 24, 39, 255]); cx.notify(); }))))
+                                                .child(div().flex().items_center().gap_2().flex_wrap()
+                                                    .child("笔画粗细")
+                                                    .child(div().id("annotation-thickness-minus").px_3().py_2().rounded_md().bg(panel_border).child("−")
+                                                        .on_click(cx.listener(|this, _, _, cx| { this.adjust_annotation_thickness(false); cx.notify(); })))
+                                                    .child(div().id("annotation-thickness-value").child(self.annotation_editor.lock().ok().and_then(|state| state.as_ref().map(|editor| editor.thickness().to_string())).unwrap_or_else(|| "3".to_owned())))
+                                                    .child(div().id("annotation-thickness-plus").px_3().py_2().rounded_md().bg(panel_border).child("+")
+                                                        .on_click(cx.listener(|this, _, _, cx| { this.adjust_annotation_thickness(true); cx.notify(); })))
+                                                    .child("马赛克块")
+                                                    .child(div().id("annotation-mosaic-minus").px_3().py_2().rounded_md().bg(panel_border).child("−")
+                                                        .on_click(cx.listener(|this, _, _, cx| { this.adjust_annotation_mosaic(false); cx.notify(); })))
+                                                    .child(div().id("annotation-mosaic-value").child(self.annotation_editor.lock().ok().and_then(|state| state.as_ref().map(|editor| editor.mosaic_block_size().to_string())).unwrap_or_else(|| "12".to_owned())))
+                                                    .child(div().id("annotation-mosaic-plus").px_3().py_2().rounded_md().bg(panel_border).child("+")
+                                                        .on_click(cx.listener(|this, _, _, cx| { this.adjust_annotation_mosaic(true); cx.notify(); }))))
                                                 .child(div().flex().gap_2().flex_wrap()
                                                     .child(div().id("annotation-tool-line").px_3().py_2().rounded_md().bg(panel_border).child("直线")
                                                         .on_click(cx.listener(|this, _, _, cx| { this.set_annotation_tool(AnnotationTool::Line); cx.notify(); })))
