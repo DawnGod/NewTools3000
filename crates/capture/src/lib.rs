@@ -58,6 +58,77 @@ pub struct DesktopSelection {
     pub height: u32,
 }
 
+/// Shared desktop-space drag state for synchronized per-display overlays.
+/// Every overlay derives its local segment from the same physical selection.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DesktopSelectionState {
+    start: Option<DesktopPoint>,
+    current: Option<DesktopPoint>,
+}
+
+impl DesktopSelectionState {
+    pub fn begin(&mut self, point: DesktopPoint) -> Result<()> {
+        if self.start.is_some() {
+            bail!("已有正在进行的桌面选区");
+        }
+        self.start = Some(point);
+        self.current = Some(point);
+        Ok(())
+    }
+
+    pub fn update(&mut self, point: DesktopPoint) -> Result<()> {
+        if self.start.is_none() {
+            bail!("尚未开始桌面选区");
+        }
+        self.current = Some(point);
+        Ok(())
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.start.is_some()
+    }
+
+    pub fn selection(&self) -> Result<Option<DesktopSelection>> {
+        let (Some(start), Some(current)) = (self.start, self.current) else {
+            return Ok(None);
+        };
+        if start.x == current.x || start.y == current.y {
+            return Ok(None);
+        }
+        desktop_selection_from_points(start, current).map(Some)
+    }
+
+    /// Return each intersecting display's local logical overlay rectangle.
+    pub fn display_segments(
+        &self,
+        maps: &[DisplayCoordinateMap],
+    ) -> Result<Vec<(usize, LogicalSelectionRect)>> {
+        let Some(selection) = self.selection()? else {
+            return Ok(Vec::new());
+        };
+        maps.iter()
+            .enumerate()
+            .filter_map(|(index, map)| match logical_selection_for_display(selection, map) {
+                Ok(Some(rect)) => Some(Ok((index, rect))),
+                Ok(None) => None,
+                Err(error) => Some(Err(error)),
+            })
+            .collect()
+    }
+
+    /// Reset the drag even if normalization fails for a zero-area selection.
+    pub fn finish(&mut self) -> Result<DesktopSelection> {
+        let start = self.start.take().context("尚未开始桌面选区")?;
+        let current = self.current.take().unwrap_or(start);
+        desktop_selection_from_points(start, current)
+    }
+
+    pub fn cancel(&mut self) {
+        self.start = None;
+        self.current = None;
+    }
+}
+
 /// A GPUI logical display rectangle paired with its XCap physical desktop bounds.
 /// Logical rectangles must be taken from the same GPUI display snapshot.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -722,6 +793,59 @@ mod tests {
             super::DesktopPoint { x: 2000, y: 400 },
             super::MonitorBounds { x: 0, y: 0, width: 1920, height: 1080 },
         ).is_err());
+    }
+
+    #[test]
+    #[test]
+    fn shared_selection_state_tracks_and_finishes_reverse_drag() {
+        let mut state = super::DesktopSelectionState::default();
+        assert!(!state.is_active());
+        state.begin(super::DesktopPoint { x: 300, y: 500 }).unwrap();
+        assert!(state.is_active());
+        assert_eq!(state.selection().unwrap(), None);
+        state.update(super::DesktopPoint { x: -900, y: -100 }).unwrap();
+        assert_eq!(state.selection().unwrap(), Some(super::DesktopSelection {
+            x: -900, y: -100, width: 1200, height: 600,
+        }));
+        assert_eq!(state.finish().unwrap(), super::DesktopSelection {
+            x: -900, y: -100, width: 1200, height: 600,
+        });
+        assert!(!state.is_active());
+    }
+
+    #[test]
+    fn shared_selection_state_rejects_invalid_transitions_and_can_cancel() {
+        let mut state = super::DesktopSelectionState::default();
+        assert!(state.update(super::DesktopPoint { x: 1, y: 1 }).is_err());
+        state.begin(super::DesktopPoint { x: -10, y: -10 }).unwrap();
+        assert!(state.begin(super::DesktopPoint { x: 0, y: 0 }).is_err());
+        assert!(state.finish().is_err());
+        assert!(!state.is_active());
+        state.begin(super::DesktopPoint { x: 1, y: 1 }).unwrap();
+        state.cancel();
+        assert!(!state.is_active());
+        assert!(state.finish().is_err());
+    }
+
+    #[test]
+    fn shared_selection_state_derives_per_display_segments() {
+        let maps = [
+            super::DisplayCoordinateMap {
+                logical_x: 0.0, logical_y: 0.0, logical_width: 1920.0, logical_height: 1080.0,
+                physical: super::MonitorBounds { x: 0, y: 0, width: 1920, height: 1080 },
+            },
+            super::DisplayCoordinateMap {
+                logical_x: 1920.0, logical_y: 0.0, logical_width: 1280.0, logical_height: 720.0,
+                physical: super::MonitorBounds { x: 1920, y: 0, width: 2560, height: 1440 },
+            },
+        ];
+        let mut state = super::DesktopSelectionState::default();
+        state.begin(super::DesktopPoint { x: 1600, y: 200 }).unwrap();
+        state.update(super::DesktopPoint { x: 2800, y: 800 }).unwrap();
+        assert_eq!(state.display_segments(&maps).unwrap(), vec![
+            (0, super::LogicalSelectionRect { x: 1600.0, y: 200.0, width: 320.0, height: 600.0 }),
+            (1, super::LogicalSelectionRect { x: 0.0, y: 100.0, width: 440.0, height: 300.0 }),
+        ]);
     }
 
     #[test]
