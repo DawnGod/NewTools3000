@@ -119,10 +119,12 @@ fn draw_line(image: &mut RgbaImage, start: (u32, u32), end: (u32, u32), color: R
     let dy = -(y1 - y0).abs();
     let sy = if y0 < y1 { 1 } else { -1 };
     let mut error = dx + dy;
-    let radius = i64::from(thickness.saturating_sub(1)) / 2;
+    let radius = i64::from(thickness / 2);
+    let negative_radius = -radius;
+    let positive_radius = i64::from(thickness.saturating_sub(1)) - radius;
     loop {
-        for oy in -radius..=radius {
-            for ox in -radius..=radius {
+        for oy in negative_radius..=positive_radius {
+            for ox in negative_radius..=positive_radius {
                 let px = x0 + ox;
                 let py = y0 + oy;
                 if px >= 0 && py >= 0 && px < i64::from(image.width()) && py < i64::from(image.height()) {
@@ -149,8 +151,8 @@ fn draw_arrow(image: &mut RgbaImage, start: (u32, u32), end: (u32, u32), color: 
     for direction in [-1.0_f64, 1.0] {
         let angle = angle + std::f64::consts::PI + direction * spread;
         let point = (
-            (f64::from(end.0) + head * angle.cos()).round() as u32,
-            (f64::from(end.1) + head * angle.sin()).round() as u32,
+            (f64::from(end.0) + head * angle.cos()).round().clamp(0.0, f64::from(image.width() - 1)) as u32,
+            (f64::from(end.1) + head * angle.sin()).round().clamp(0.0, f64::from(image.height() - 1)) as u32,
         );
         draw_line(image, end, point, color, thickness);
     }
@@ -161,10 +163,10 @@ fn apply_mosaic(image: &mut RgbaImage, x: u32, y: u32, width: u32, height: u32, 
     let bottom = y + height;
     let mut block_y = y;
     while block_y < bottom {
-        let block_bottom = (block_y + block_size).min(bottom);
+        let block_bottom = block_y.saturating_add(block_size).min(bottom);
         let mut block_x = x;
         while block_x < right {
-            let block_right = (block_x + block_size).min(right);
+            let block_right = block_x.saturating_add(block_size).min(right);
             let mut sum = [0_u64; 4];
             let mut count = 0_u64;
             for py in block_y..block_bottom {
