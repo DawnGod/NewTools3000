@@ -441,7 +441,7 @@ fn main() {
                         }
 
                         let mut refresh_history = false;
-                        if this.update(cx, |view, cx| {
+                        if this.update(cx, |view: &mut RootView, cx: &mut Context<RootView>| {
                             for event in pending {
                                 match event {
                                     CoreEvent::TaskStarted { name, .. } if name == "clipboard-watch" => {
@@ -486,7 +486,7 @@ fn main() {
                                     _ => Vec::new(),
                                 }
                             }).await;
-                            if this.update(cx, |view, cx| {
+                            if this.update(cx, |view: &mut RootView, cx: &mut Context<RootView>| {
                                 view.clipboard_entries = entries;
                                 cx.notify();
                             }).is_err() {
