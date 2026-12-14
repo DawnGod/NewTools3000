@@ -809,13 +809,13 @@ impl RootView {
     }
 
     fn toggle_selected_text_style(&mut self, bold: bool) {
-        if self.annotation_selected_text.is_none() {
-            self.annotation_status = "请先选择文字标注，再调整字体样式".to_owned();
-            return;
-        }
         if bold { self.annotation_text_bold = !self.annotation_text_bold; }
         else { self.annotation_text_italic = !self.annotation_text_italic; }
-        self.annotation_status = "字体样式已更改，点击“应用修改”写入标注历史".to_owned();
+        self.annotation_status = if self.annotation_selected_text.is_some() {
+            "字体样式已更改，点击“应用修改”写入标注历史".to_owned()
+        } else {
+            "新文字将使用当前字体样式".to_owned()
+        };
     }
 
     fn delete_selected_text(&mut self) {
@@ -1155,7 +1155,14 @@ impl RootView {
                     let available_width = self.annotation_dimensions.map(|size| size.0.saturating_sub(point.0)).unwrap_or(0);
                     let width = self.annotation_text_max_width.min(available_width);
                     let index = editor.document().operations().len();
-                    editor.add_text(point, text, self.annotation_text_font_size, width)?;
+                    editor.add_text_with_style(
+                        point, text, self.annotation_text_font_size, width,
+                        TextEmphasis {
+                            bold: self.annotation_text_bold,
+                            italic: self.annotation_text_italic,
+                            font_family: self.annotation_text_font_family,
+                        },
+                    )?;
                     Ok(index)
                 });
             match result {

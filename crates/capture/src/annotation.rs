@@ -724,6 +724,14 @@ impl AnnotationEditor {
     /// Add a text label at a source-image coordinate. Rendering and export remain
     /// non-destructive; callers should refresh the preview on a background worker.
     pub fn add_text(&mut self, position: (u32, u32), text: String, font_size: u16, max_width: u32) -> Result<()> {
+        self.add_text_with_style(position, text, font_size, max_width, TextEmphasis::default())
+    }
+
+    /// Add a text label with explicit font properties.
+    pub fn add_text_with_style(
+        &mut self, position: (u32, u32), text: String, font_size: u16,
+        max_width: u32, emphasis: TextEmphasis,
+    ) -> Result<()> {
         self.document.push(Annotation::Text {
             x: position.0,
             y: position.1,
@@ -731,9 +739,9 @@ impl AnnotationEditor {
             font_size,
             max_width,
             color: self.color,
-            bold: false,
-            italic: false,
-            font_family: TextFontFamily::SansSerif,
+            bold: emphasis.bold,
+            italic: emphasis.italic,
+            font_family: emphasis.font_family,
         })
     }
     /// Update text content and basic properties while preserving font emphasis.
@@ -886,7 +894,7 @@ mod tests {
         let mut editor = super::AnnotationEditor::new(super::AnnotationDocument::new(RgbaImage::new(160, 100)));
         editor.add_text((8, 8), "styled".to_owned(), 20, 120).unwrap();
         editor.update_text_annotation_with_style(0, "styled text".to_owned(), 22, 110, [20, 80, 220, 255], super::TextEmphasis { bold: true, italic: true, font_family: super::TextFontFamily::Serif }).unwrap();
-        assert!(matches!(editor.document().operations()[0], Annotation::Text { bold: true, italic: true, .. }));
+        assert!(matches!(editor.document().operations()[0], Annotation::Text { bold: true, italic: true, font_family: super::TextFontFamily::Serif, .. }));
 
         editor.move_text_annotation(0, (16, 18)).unwrap();
         let duplicate = editor.duplicate_text_annotation(0).unwrap();
