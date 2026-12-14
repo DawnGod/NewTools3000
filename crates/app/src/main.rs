@@ -3,7 +3,7 @@ use std::{cell::RefCell, ops::Range, path::PathBuf, rc::Rc, sync::{Arc, Mutex, a
 use gpui::{Bounds, Pixels, canvas, div, img, px, rgb, rgba, App, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, KeyDownEvent, Render, Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, AnyWindowHandle, WindowHandle, FocusHandle, InputHandler, ShapedLine, TextRun, UTF16Selection, Point as GpuiPoint};
 use gpui::prelude::*;
 use gpui_platform::application;
-use newtools_capture::annotation::{Annotation, AnnotationCanvasTransform, AnnotationDocument, AnnotationEditor, AnnotationTool, TextEmphasis};
+use newtools_capture::annotation::{Annotation, AnnotationCanvasTransform, AnnotationDocument, AnnotationEditor, AnnotationTool, TextEmphasis, TextFontFamily};
 use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, DesktopPoint, DesktopSelectionSession, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
 use newtools_clipboard::{ClipboardEntry, ClipboardStore, set_clipboard_text, watch_clipboard_with_callback};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
@@ -86,6 +86,7 @@ struct RootView {
     annotation_text_max_width: u32,
     annotation_text_bold: bool,
     annotation_text_italic: bool,
+    annotation_text_font_family: TextFontFamily,
     capturable_windows: Vec<WindowInfo>,
     window_status: String,
     capturable_monitors: Vec<MonitorInfo>,
@@ -586,6 +587,7 @@ impl RootView {
         self.annotation_text_position = None;
         self.annotation_text_bold = false;
         self.annotation_text_italic = false;
+        self.annotation_text_font_family = TextFontFamily::SansSerif;
         let Some(path) = self.latest_capture_path.as_ref().map(|path| path.as_ref().to_path_buf()) else {
             self.annotation_status = "请先完成一张截图，再打开标注编辑器".to_owned();
             return;
@@ -656,17 +658,18 @@ impl RootView {
         let selected = self.annotation_editor.lock().ok().and_then(|state| {
             let editor = state.as_ref()?;
             match editor.document().operations().get(index)? {
-                Annotation::Text { x, y, text, font_size, max_width, color, bold, italic } => {
-                    Some((*x, *y, text.clone(), *font_size, *max_width, *color, *bold, *italic))
+                Annotation::Text { x, y, text, font_size, max_width, color, bold, italic, font_family } => {
+                    Some((*x, *y, text.clone(), *font_size, *max_width, *color, *bold, *italic, *font_family))
                 }
                 _ => None,
             }
         });
-        let Some((x, y, text, font_size, max_width, color, bold, italic)) = selected else {
+        let Some((x, y, text, font_size, max_width, color, bold, italic, font_family)) = selected else {
             self.annotation_selected_text = None;
             self.annotation_text_position = None;
             self.annotation_text_bold = false;
             self.annotation_text_italic = false;
+            self.annotation_text_font_family = TextFontFamily::SansSerif;
             self.annotation_status = "所选文字标注不存在或已被删除".to_owned();
             return;
         };
@@ -679,6 +682,7 @@ impl RootView {
         self.annotation_text_max_width = max_width;
         self.annotation_text_bold = bold;
         self.annotation_text_italic = italic;
+        self.annotation_text_font_family = font_family;
         if let Ok(mut input) = self.annotation_text_input.lock() {
             input.text = text;
             let end = utf16_len(&input.text);
@@ -721,7 +725,7 @@ impl RootView {
                 let color = editor.color();
                 editor.update_text_annotation_with_style(
                     index, text, self.annotation_text_font_size, width, color,
-                    TextEmphasis { bold: self.annotation_text_bold, italic: self.annotation_text_italic },
+                    TextEmphasis { bold: self.annotation_text_bold, italic: self.annotation_text_italic, font_family: self.annotation_text_font_family },
                 )?;
                 Ok(width)
             });
@@ -2171,7 +2175,20 @@ impl Render for RootView {
                                                         .child(div().id("annotation-text-italic").px_3().py_2().rounded_md()
                                                             .bg(if self.annotation_text_italic { accent } else { panel_border })
                                                             .child("I 斜体")
-                                                            .on_click(cx.listener(|this, _, _, cx| { this.toggle_selected_text_style(false); cx.notify(); }))))
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.toggle_selected_text_style(false); cx.notify(); })))
+                                                        .child("字体")
+                                                        .child(div().id("annotation-font-sans").px_2().py_1().rounded_md()
+                                                            .bg(if self.annotation_text_font_family == TextFontFamily::SansSerif { accent } else { panel_border })
+                                                            .child("无衬线")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.annotation_text_font_family = TextFontFamily::SansSerif; this.annotation_status = "字体族已更改，点击“应用修改”写入标注历史".to_owned(); cx.notify(); })))
+                                                        .child(div().id("annotation-font-serif").px_2().py_1().rounded_md()
+                                                            .bg(if self.annotation_text_font_family == TextFontFamily::Serif { accent } else { panel_border })
+                                                            .child("衬线")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.annotation_text_font_family = TextFontFamily::Serif; this.annotation_status = "字体族已更改，点击“应用修改”写入标注历史".to_owned(); cx.notify(); })))
+                                                        .child(div().id("annotation-font-mono").px_2().py_1().rounded_md()
+                                                            .bg(if self.annotation_text_font_family == TextFontFamily::Monospace { accent } else { panel_border })
+                                                            .child("等宽")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.annotation_text_font_family = TextFontFamily::Monospace; this.annotation_status = "字体族已更改，点击“应用修改”写入标注历史".to_owned(); cx.notify(); }))))
                                                     .child("文本宽度")
                                                     .child(div().id("annotation-text-width-minus").px_3().py_2().rounded_md().bg(panel_border).child("−")
                                                         .on_click(cx.listener(|this, _, _, cx| { this.adjust_annotation_text_width(false); cx.notify(); })))
@@ -2557,6 +2574,7 @@ fn main() {
                     annotation_text_max_width: 480,
                     annotation_text_bold: false,
                     annotation_text_italic: false,
+                    annotation_text_font_family: TextFontFamily::SansSerif,
                     capturable_windows: Vec::new(),
                     window_status: "尚未刷新窗口列表".to_owned(),
                     capturable_monitors: Vec::new(),

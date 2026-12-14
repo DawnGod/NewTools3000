@@ -7,6 +7,16 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub struct TextEmphasis {
     pub bold: bool,
     pub italic: bool,
+    pub font_family: TextFontFamily,
+}
+
+/// Font family used by text annotations.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum TextFontFamily {
+    #[default]
+    SansSerif,
+    Serif,
+    Monospace,
 }
 
 /// A serializable-by-caller annotation operation in screenshot pixel coordinates.
@@ -56,6 +66,8 @@ pub enum Annotation {
         bold: bool,
         #[serde(default)]
         italic: bool,
+        #[serde(default)]
+        font_family: TextFontFamily,
     },
 }
 
@@ -234,7 +246,7 @@ pub fn apply_annotations(image: &mut RgbaImage, annotations: &[Annotation]) -> R
             Annotation::Number { center, value, color } => {
                 draw_number(image, *center, *value, Rgba(*color));
             }
-            Annotation::Text { x, y, text, font_size, max_width, color, bold, italic } => {
+            Annotation::Text { x, y, text, font_size, max_width, color, bold, italic, font_family } => {
                 let renderer = TEXT_RENDERER.get_or_init(|| {
                     Mutex::new((cosmic_text::FontSystem::new(), cosmic_text::SwashCache::new()))
                 });
@@ -251,6 +263,7 @@ pub fn apply_annotations(image: &mut RgbaImage, annotations: &[Annotation]) -> R
                         color: *color,
                         bold: *bold,
                         italic: *italic,
+                        font_family: *font_family,
                     },
                     font_system,
                     cache,
@@ -333,6 +346,7 @@ struct TextLayout {
     color: [u8; 4],
     bold: bool,
     italic: bool,
+    font_family: TextFontFamily,
 }
 
 /// Rasterize a text annotation through COSMIC Text. It performs shaping and
@@ -355,7 +369,12 @@ fn draw_text(
     buffer.set_size(Some(layout.max_width as f32), Some(available_height as f32));
     let attrs = cosmic_text::Attrs::new()
         .weight(if layout.bold { cosmic_text::Weight::BOLD } else { cosmic_text::Weight::NORMAL })
-        .style(if layout.italic { cosmic_text::Style::Italic } else { cosmic_text::Style::Normal });
+        .style(if layout.italic { cosmic_text::Style::Italic } else { cosmic_text::Style::Normal })
+        .family(match layout.font_family {
+            TextFontFamily::SansSerif => cosmic_text::Family::SansSerif,
+            TextFontFamily::Serif => cosmic_text::Family::Serif,
+            TextFontFamily::Monospace => cosmic_text::Family::Monospace,
+        });
     buffer.set_text(text, &attrs, cosmic_text::Shaping::Advanced);
 
     let mut rendered_pixels = 0usize;
@@ -714,6 +733,8 @@ impl AnnotationEditor {
             color: self.color,
             bold: false,
             italic: false,
+        font_family: TextFontFamily::SansSerif,
+            font_family: TextFontFamily::SansSerif,
         })
     }
     /// Update text content and basic properties while preserving font emphasis.
@@ -724,7 +745,11 @@ impl AnnotationEditor {
             Some(Annotation::Text { bold, italic, .. }) => (*bold, *italic),
             _ => bail!("选中的标注不是文字，或已不存在"),
         };
-        self.update_text_annotation_with_style(index, text, font_size, max_width, color, TextEmphasis { bold, italic })
+        let font_family = match self.document.operations().get(index) {
+            Some(Annotation::Text { font_family, .. }) => *font_family,
+            _ => TextFontFamily::SansSerif,
+        };
+        self.update_text_annotation_with_style(index, text, font_size, max_width, color, TextEmphasis { bold, italic, font_family })
     }
 
     /// Update content and font emphasis together as one undoable edit.
@@ -737,7 +762,7 @@ impl AnnotationEditor {
         };
         self.document.replace(index, Annotation::Text {
             x: *x, y: *y, text, font_size, max_width, color,
-            bold: emphasis.bold, italic: emphasis.italic,
+            bold: emphasis.bold, italic: emphasis.italic, font_family: emphasis.font_family,
         })
     }
 
@@ -756,7 +781,7 @@ impl AnnotationEditor {
     /// Move an existing text annotation without changing its content or style.
     pub fn move_text_annotation(&mut self, index: usize, position: (u32, u32)) -> Result<()> {
         let (image_width, _) = self.document.dimensions();
-        let Some(Annotation::Text { text, font_size, max_width, color, bold, italic, .. }) =
+        let Some(Annotation::Text { text, font_size, max_width, color, bold, italic, font_family, .. }) =
             self.document.operations().get(index)
         else {
             bail!("选中的标注不是文字，或已不存在");
@@ -764,7 +789,7 @@ impl AnnotationEditor {
         let max_width = (*max_width).min(image_width.saturating_sub(position.0)).max(1);
         self.document.replace(index, Annotation::Text {
             x: position.0, y: position.1, text: text.clone(), font_size: *font_size,
-            max_width, color: *color, bold: *bold, italic: *italic,
+            max_width, color: *color, bold: *bold, italic: *italic, font_family: *font_family,
         })
     }
 
@@ -780,7 +805,7 @@ impl AnnotationEditor {
     /// Duplicate a text annotation with a small offset, keeping it inside the image.
     pub fn duplicate_text_annotation(&mut self, index: usize) -> Result<usize> {
         let (image_width, image_height) = self.document.dimensions();
-        let Some(Annotation::Text { x, y, text, font_size, max_width, color, bold, italic }) =
+        let Some(Annotation::Text { x, y, text, font_size, max_width, color, bold, italic, font_family }) =
             self.document.operations().get(index)
         else {
             bail!("选中的标注不是文字，或已不存在");
@@ -792,7 +817,7 @@ impl AnnotationEditor {
         let next_width = (*max_width).min(image_width.saturating_sub(next_x)).max(1);
         self.document.push(Annotation::Text {
             x: next_x, y: next_y, text: text.clone(), font_size: *font_size,
-            max_width: next_width, color: *color, bold: *bold, italic: *italic,
+            max_width: next_width, color: *color, bold: *bold, italic: *italic, font_family: *font_family,
         })?;
         Ok(self.document.operations().len() - 1)
     }
@@ -861,7 +886,7 @@ mod tests {
     fn text_emphasis_survives_edit_move_duplicate_and_history() {
         let mut editor = super::AnnotationEditor::new(super::AnnotationDocument::new(RgbaImage::new(160, 100)));
         editor.add_text((8, 8), "styled".to_owned(), 20, 120).unwrap();
-        editor.update_text_annotation_with_style(0, "styled text".to_owned(), 22, 110, [20, 80, 220, 255], super::TextEmphasis { bold: true, italic: true }).unwrap();
+        editor.update_text_annotation_with_style(0, "styled text".to_owned(), 22, 110, [20, 80, 220, 255], super::TextEmphasis { bold: true, italic: true, font_family: super::TextFontFamily::Serif }).unwrap();
         assert!(matches!(editor.document().operations()[0], Annotation::Text { bold: true, italic: true, .. }));
 
         editor.move_text_annotation(0, (16, 18)).unwrap();
