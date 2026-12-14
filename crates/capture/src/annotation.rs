@@ -53,7 +53,9 @@ pub enum Annotation {
 #[derive(Debug, Clone)]
 pub struct AnnotationDocument {
     original: Arc<RgbaImage>,
-    operations: Vec<Annotation>,
+    /// Each history entry is a complete, small annotation-operation snapshot.
+    /// Pixel data remains shared and immutable; snapshots make object edits undoable.
+    history: Vec<Vec<Annotation>>,
     cursor: usize,
 }
 
@@ -70,7 +72,7 @@ impl AnnotationDocument {
     pub fn new(original: RgbaImage) -> Self {
         Self {
             original: Arc::new(original),
-            operations: Vec::new(),
+            history: vec![Vec::new()],
             cursor: 0,
         }
     }
@@ -80,7 +82,7 @@ impl AnnotationDocument {
     }
 
     pub fn operations(&self) -> &[Annotation] {
-        &self.operations[..self.cursor]
+        &self.history[self.cursor]
     }
 
     pub fn can_undo(&self) -> bool {
@@ -88,15 +90,32 @@ impl AnnotationDocument {
     }
 
     pub fn can_redo(&self) -> bool {
-        self.cursor < self.operations.len()
+        self.cursor + 1 < self.history.len()
     }
 
     /// Add an operation after validating it against the source image.
     /// Adding after undo discards the redo branch.
     pub fn push(&mut self, annotation: Annotation) -> Result<()> {
         validate_annotation(&self.original, &annotation)?;
-        self.operations.truncate(self.cursor);
-        self.operations.push(annotation);
+        let mut next = self.operations().to_vec();
+        next.push(annotation);
+        self.history.truncate(self.cursor + 1);
+        self.history.push(next);
+        self.cursor += 1;
+        Ok(())
+    }
+
+    /// Replace one operation as a new undoable document state.
+    /// Invalid replacements leave the current state and redo branch untouched.
+    pub fn replace(&mut self, index: usize, annotation: Annotation) -> Result<()> {
+        if index >= self.operations().len() {
+            bail!("待替换的标注不存在");
+        }
+        validate_annotation(&self.original, &annotation)?;
+        let mut next = self.operations().to_vec();
+        next[index] = annotation;
+        self.history.truncate(self.cursor + 1);
+        self.history.push(next);
         self.cursor += 1;
         Ok(())
     }
@@ -645,6 +664,45 @@ impl AnnotationEditor {
             color: self.color,
         })
     }
+    /// Update the content and style of an existing text annotation as one undoable edit.
+    pub fn update_text_annotation(
+        &mut self,
+        index: usize,
+        text: String,
+        font_size: u16,
+        max_width: u32,
+        color: [u8; 4],
+    ) -> Result<()> {
+        let Some(Annotation::Text { x, y, .. }) = self.document.operations().get(index) else {
+            bail!("选中的标注不是文字，或已不存在");
+        };
+        self.document.replace(index, Annotation::Text {
+            x: *x,
+            y: *y,
+            text,
+            font_size,
+            max_width,
+            color,
+        })
+    }
+
+    /// Move an existing text annotation without changing its content or style.
+    pub fn move_text_annotation(&mut self, index: usize, position: (u32, u32)) -> Result<()> {
+        let Some(Annotation::Text { text, font_size, max_width, color, .. }) =
+            self.document.operations().get(index)
+        else {
+            bail!("选中的标注不是文字，或已不存在");
+        };
+        self.document.replace(index, Annotation::Text {
+            x: position.0,
+            y: position.1,
+            text: text.clone(),
+            font_size: *font_size,
+            max_width: *max_width,
+            color: *color,
+        })
+    }
+
     /// Export to a new PNG. Interactive apps should call this from a background worker.
     pub fn save(&self) -> Result<super::CaptureOutput> { self.document.save() }
 }
@@ -969,6 +1027,89 @@ mod tests {
         ));
         let error = super::AnnotationDocument::open(&missing).unwrap_err();
         assert!(error.to_string().contains("无法打开待编辑截图"));
+    }
+
+    #[test]
+    fn annotation_document_replaces_operations_with_undo_redo_and_branch_truncation() {
+        let mut document = super::AnnotationDocument::new(RgbaImage::new(64, 48));
+        document.push(Annotation::Text {
+            x: 4, y: 4, text: "before".to_owned(), font_size: 18, max_width: 40,
+            color: [255, 0, 0, 255],
+        }).unwrap();
+        document.replace(0, Annotation::Text {
+            x: 8, y: 9, text: "after".to_owned(), font_size: 22, max_width: 48,
+            color: [0, 255, 0, 255],
+        }).unwrap();
+        assert!(matches!(
+            document.operations().first(),
+            Some(Annotation::Text { x: 8, y: 9, text, font_size: 22, .. }) if text == "after"
+        ));
+        assert!(document.undo());
+        assert!(matches!(
+            document.operations().first(),
+            Some(Annotation::Text { x: 4, y: 4, text, font_size: 18, .. }) if text == "before"
+        ));
+        assert!(document.redo());
+        assert!(matches!(
+            document.operations().first(),
+            Some(Annotation::Text { text, .. }) if text == "after"
+        ));
+        assert!(document.undo());
+        document.push(Annotation::Number {
+            center: (30, 30), value: 1, color: [255, 0, 0, 255],
+        }).unwrap();
+        assert!(!document.can_redo());
+        assert!(matches!(document.operations().first(), Some(Annotation::Text { text, .. }) if text == "before"));
+        assert!(matches!(document.operations().get(1), Some(Annotation::Number { value: 1, .. })));
+    }
+
+    #[test]
+    fn invalid_annotation_replacement_preserves_state_and_redo_history() {
+        let mut document = super::AnnotationDocument::new(RgbaImage::new(64, 48));
+        document.push(Annotation::Text {
+            x: 4, y: 4, text: "first".to_owned(), font_size: 18, max_width: 40,
+            color: [255, 0, 0, 255],
+        }).unwrap();
+        document.push(Annotation::Number {
+            center: (30, 30), value: 1, color: [255, 0, 0, 255],
+        }).unwrap();
+        assert!(document.undo());
+        let before = document.operations().to_vec();
+        assert!(document.replace(0, Annotation::Text {
+            x: 63, y: 4, text: "invalid".to_owned(), font_size: 18, max_width: 40,
+            color: [255, 0, 0, 255],
+        }).is_err());
+        assert_eq!(document.operations(), before);
+        assert!(document.can_redo());
+        assert!(document.redo());
+        assert_eq!(document.operations().len(), 2);
+    }
+
+    #[test]
+    fn annotation_editor_moves_and_updates_only_text_annotations() {
+        let mut editor = super::AnnotationEditor::new(super::AnnotationDocument::new(RgbaImage::new(100, 80)));
+        editor.add_text((4, 5), "初始文字".to_owned(), 18, 60).unwrap();
+        editor.move_text_annotation(0, (12, 14)).unwrap();
+        assert!(matches!(
+            editor.document().operations().first(),
+            Some(Annotation::Text { x: 12, y: 14, text, font_size: 18, .. }) if text == "初始文字"
+        ));
+        editor.update_text_annotation(0, "修改后的文字".to_owned(), 24, 72, [0, 120, 255, 255]).unwrap();
+        assert!(matches!(
+            editor.document().operations().first(),
+            Some(Annotation::Text { x: 12, y: 14, text, font_size: 24, max_width: 72, color: [0, 120, 255, 255] }) if text == "修改后的文字"
+        ));
+        assert!(editor.undo());
+        assert!(matches!(
+            editor.document().operations().first(),
+            Some(Annotation::Text { text, font_size: 18, .. }) if text == "初始文字"
+        ));
+        assert!(editor.undo());
+        assert!(matches!(
+            editor.document().operations().first(),
+            Some(Annotation::Text { x: 4, y: 5, .. })
+        ));
+        assert!(editor.move_text_annotation(99, (2, 2)).is_err());
     }
 
     #[test]

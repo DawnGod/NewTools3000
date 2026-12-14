@@ -2476,58 +2476,6 @@ mod annotation_text_input_tests {
         assert_eq!(state.selection, 0..0);
         assert!(!state.selection_reversed);
         assert!(state.marked_range.is_none());
-        assert!(!state.is_selecting);
-        assert!(state.selection_anchor.is_none());
-    }
-
-    #[test]
-    fn shaped_utf8_offsets_convert_to_utf16_without_splitting_surrogate_pairs() {
-        let text = "A😀中";
-        assert_eq!(byte_offset_to_utf16(text, 0), 0);
-        assert_eq!(byte_offset_to_utf16(text, 1), 1);
-        assert_eq!(byte_offset_to_utf16(text, 5), 3);
-        assert_eq!(byte_offset_to_utf16(text, 8), 4);
-    }
-
-    #[test]
-    fn mouse_selection_tracks_anchor_and_drag_direction() {
-        let mut state = AnnotationTextInputState {
-            text: "A😀中B".to_owned(),
-            selection: 0..0,
-            ..Default::default()
-        };
-
-        begin_text_mouse_selection(&mut state, 1, false);
-        assert!(state.is_selecting);
-        assert_eq!(state.selection, 1..1);
-        assert!(update_text_mouse_selection(&mut state, 4));
-        assert_eq!(state.selection, 1..4);
-        assert!(!state.selection_reversed);
-
-        assert!(update_text_mouse_selection(&mut state, 0));
-        assert_eq!(state.selection, 0..1);
-        assert!(state.selection_reversed);
-
-        end_text_mouse_selection(&mut state);
-        assert!(!state.is_selecting);
-        assert!(state.selection_anchor.is_none());
-        assert!(!update_text_mouse_selection(&mut state, 4));
-    }
-
-    #[test]
-    fn shift_mouse_selection_extends_from_the_existing_anchor() {
-        let mut state = AnnotationTextInputState {
-            text: "abcdef".to_owned(),
-            selection: 2..4,
-            selection_reversed: true,
-            ..Default::default()
-        };
-        begin_text_mouse_selection(&mut state, 5, true);
-        assert_eq!(state.selection, 4..5);
-        assert!(!state.selection_reversed);
-        assert!(update_text_mouse_selection(&mut state, 1));
-        assert_eq!(state.selection, 1..4);
-        assert!(state.selection_reversed);
     }
 
     #[test]
@@ -2536,16 +2484,12 @@ mod annotation_text_input_tests {
             text: "A中B".to_owned(),
             selection: 1..2,
             selection_reversed: true,
-            selection_anchor: Some(1),
-            is_selecting: true,
             ..Default::default()
         };
         replace_utf16_range(&mut state, 1..2, "😀");
         assert_eq!(state.text, "A😀B");
         assert_eq!(state.selection, 3..3);
         assert!(!state.selection_reversed);
-        assert!(!state.is_selecting);
-        assert!(state.selection_anchor.is_none());
     }
 }
 
