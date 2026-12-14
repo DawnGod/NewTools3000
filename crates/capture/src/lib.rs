@@ -69,6 +69,101 @@ pub struct DisplayCoordinateMap {
     pub physical: MonitorBounds,
 }
 
+/// A GPUI display's logical desktop bounds, captured from one display snapshot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LogicalDisplayBounds {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Pair GPUI displays with XCap monitors using their physical geometry and
+/// per-monitor scale factor. Ambiguous or incomplete matches are rejected;
+/// enumeration order and display names are never used as identity.
+pub fn match_display_coordinate_maps(
+    displays: &[LogicalDisplayBounds],
+    monitors: &[MonitorInfo],
+) -> Result<Vec<DisplayCoordinateMap>> {
+    const GEOMETRY_TOLERANCE_PX: f32 = 1.5;
+
+    if displays.is_empty() || displays.len() != monitors.len() {
+        bail!("GPUI 与 XCap 的显示器数量不一致，无法建立可靠映射");
+    }
+
+    let mut maps = Vec::with_capacity(displays.len());
+    let mut used_monitor_ids = std::collections::HashSet::new();
+
+    for display in displays {
+        if !display.x.is_finite()
+            || !display.y.is_finite()
+            || !display.width.is_finite()
+            || !display.height.is_finite()
+            || display.width <= 0.0
+            || display.height <= 0.0
+        {
+            bail!("GPUI 返回了无效的显示器逻辑边界");
+        }
+
+        let mut matches = monitors.iter().filter(|monitor| {
+            let scale = monitor.scale_factor;
+            if !scale.is_finite()
+                || scale <= 0.0
+                || monitor.width == 0
+                || monitor.height == 0
+            {
+                return false;
+            }
+
+            let expected = [
+                display.x * scale,
+                display.y * scale,
+                display.width * scale,
+                display.height * scale,
+            ];
+            let actual = [
+                monitor.x as f32,
+                monitor.y as f32,
+                monitor.width as f32,
+                monitor.height as f32,
+            ];
+            expected.iter().zip(actual).all(|(expected, actual)| {
+                expected.is_finite()
+                    && (*expected - actual).abs() <= GEOMETRY_TOLERANCE_PX
+            })
+        });
+
+        let monitor = matches.next().context(
+            "无法根据显示器位置、尺寸和缩放比例匹配 GPUI 与 XCap 显示器",
+        )?;
+        if matches.next().is_some() {
+            bail!("多个 XCap 显示器匹配同一个 GPUI 显示器，拒绝猜测映射关系");
+        }
+        if !used_monitor_ids.insert(monitor.id) {
+            bail!("多个 GPUI 显示器匹配到同一个 XCap 显示器");
+        }
+
+        maps.push(DisplayCoordinateMap {
+            logical_x: display.x,
+            logical_y: display.y,
+            logical_width: display.width,
+            logical_height: display.height,
+            physical: MonitorBounds {
+                x: monitor.x,
+                y: monitor.y,
+                width: monitor.width,
+                height: monitor.height,
+            },
+        });
+    }
+
+    if used_monitor_ids.len() != monitors.len() {
+        bail!("存在未匹配的 XCap 显示器，拒绝建立不完整映射");
+    }
+
+    Ok(maps)
+}
+
 fn map_logical_point(point: (f32, f32), maps: &[DisplayCoordinateMap]) -> Result<DesktopPoint> {
     if !point.0.is_finite() || !point.1.is_finite() {
         bail!("拖拽坐标不是有效数字");
@@ -513,6 +608,59 @@ mod tests {
             super::desktop_selection_from_logical_points((-480.0, 100.0), (800.0, 700.0), &maps).unwrap(),
             super::DesktopSelection { x: -960, y: 200, width: 1760, height: 500 }
         );
+    }
+
+
+    #[test]
+    fn matches_displays_by_geometry_and_per_monitor_scale_not_order() {
+        let displays = [
+            super::LogicalDisplayBounds { x: 0.0, y: 0.0, width: 1920.0, height: 1080.0 },
+            super::LogicalDisplayBounds { x: -1280.0, y: 0.0, width: 1280.0, height: 720.0 },
+        ];
+        let monitors = [
+            super::MonitorInfo {
+                id: 20, name: "Secondary".into(), x: -2560, y: 0,
+                width: 2560, height: 1440, scale_factor: 2.0, is_primary: false,
+            },
+            super::MonitorInfo {
+                id: 10, name: "Primary".into(), x: 0, y: 0,
+                width: 1920, height: 1080, scale_factor: 1.0, is_primary: true,
+            },
+        ];
+
+        let maps = super::match_display_coordinate_maps(&displays, &monitors).unwrap();
+        assert_eq!(maps[0].physical.x, 0);
+        assert_eq!(maps[1].physical.x, -2560);
+    }
+
+    #[test]
+    fn rejects_ambiguous_display_geometry_instead_of_using_list_order() {
+        let display = super::LogicalDisplayBounds {
+            x: 0.0, y: 0.0, width: 1920.0, height: 1080.0,
+        };
+        let monitors = [
+            super::MonitorInfo {
+                id: 1, name: "A".into(), x: 0, y: 0,
+                width: 1920, height: 1080, scale_factor: 1.0, is_primary: true,
+            },
+            super::MonitorInfo {
+                id: 2, name: "B".into(), x: 0, y: 0,
+                width: 1920, height: 1080, scale_factor: 1.0, is_primary: false,
+            },
+        ];
+        assert!(super::match_display_coordinate_maps(&[display, display], &monitors).is_err());
+    }
+
+    #[test]
+    fn rejects_incomplete_display_mapping() {
+        let display = super::LogicalDisplayBounds {
+            x: 0.0, y: 0.0, width: 1920.0, height: 1080.0,
+        };
+        let monitor = super::MonitorInfo {
+            id: 1, name: "Primary".into(), x: 10, y: 0,
+            width: 1920, height: 1080, scale_factor: 1.0, is_primary: true,
+        };
+        assert!(super::match_display_coordinate_maps(&[display], &[monitor]).is_err());
     }
 
     #[test]
