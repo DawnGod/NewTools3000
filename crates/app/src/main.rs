@@ -175,7 +175,7 @@ impl Render for SelectionOverlay {
                     .rounded_md()
                     .bg(rgb(0x1e293b))
                     .text_color(rgb(0xffffff))
-                    .child("主屏拖动选区 · 可跨屏截图 · 松开完成 · Esc 取消"),
+                    .child("主屏拖动选区 · 当前仅主屏显示遮罩 · 松开完成 · Esc 取消"),
             )
             .children(selection)
     }
@@ -342,7 +342,7 @@ impl RootView {
         };
         let runtime = self.runtime.clone();
         self.main_window_handle = Some(main_window);
-        self.capture_status = "在主屏拖动选择区域（可跨屏截图），松开完成，Esc 取消".to_owned();
+        self.capture_status = "在主屏拖动选择区域（当前仅主屏显示遮罩），松开完成，Esc 取消".to_owned();
         let task = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Fullscreen(bounds)),
@@ -783,7 +783,7 @@ impl Render for RootView {
                                             div()
                                                 .text_xs()
                                                 .text_color(muted)
-                                                .child("当前版本支持主显示器全屏、坐标区域与拖拽选区截图，也支持枚举并单独捕获任意显示器和应用窗口；跨显示器统一拖拽、标注和滚动长截图仍在开发。"),
+                                                .child("当前版本支持主显示器全屏、坐标区域与主屏拖拽选区截图，也支持枚举并单独捕获任意显示器和应用窗口；多屏同步遮罩、跨屏拖拽事件路由、标注和滚动长截图仍在开发。"),
                                         ),
                                 )
                             })
