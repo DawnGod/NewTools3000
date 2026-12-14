@@ -1343,7 +1343,8 @@ mod tests {
         let error = super::capture_desktop_region(
             super::DesktopPoint { x: 0, y: 0 },
             super::DesktopPoint { x: 50_000, y: 50_000 },
-        ).unwrap_err();
+        ).err()
+        .expect("oversized desktop capture should be rejected");
         assert!(error.to_string().contains("512 MiB"));
     }
 
