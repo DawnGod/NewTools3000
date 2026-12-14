@@ -79,6 +79,7 @@ struct RootView {
     annotation_text_input_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     annotation_text_armed: bool,
     annotation_text_font_size: u16,
+    annotation_text_max_width: u32,
     capturable_windows: Vec<WindowInfo>,
     window_status: String,
     capturable_monitors: Vec<MonitorInfo>,
@@ -668,6 +669,16 @@ impl RootView {
         self.annotation_status = format!("文字字号：{next}");
     }
 
+    fn adjust_annotation_text_width(&mut self, increase: bool) {
+        let next = if increase {
+            self.annotation_text_max_width.saturating_add(64).min(4096)
+        } else {
+            self.annotation_text_max_width.saturating_sub(64).max(80)
+        };
+        self.annotation_text_max_width = next;
+        self.annotation_status = format!("文字换行宽度：{next} px");
+    }
+
     fn set_annotation_color(&mut self, color: [u8; 4]) {
         match self.annotation_editor.lock() {
             Ok(mut state) => match state.as_mut() {
@@ -813,7 +824,8 @@ impl RootView {
             let result = self.annotation_editor.lock().map_err(|_| anyhow::anyhow!("编辑器状态锁不可用"))
                 .and_then(|mut state| {
                     let editor = state.as_mut().ok_or_else(|| anyhow::anyhow!("请先打开截图"))?;
-                    let width = self.annotation_dimensions.map(|size| size.0.saturating_sub(point.0)).unwrap_or(0);
+                    let available_width = self.annotation_dimensions.map(|size| size.0.saturating_sub(point.0)).unwrap_or(0);
+                    let width = self.annotation_text_max_width.min(available_width);
                     editor.add_text(point, text, self.annotation_text_font_size, width)
                 });
             match result {
@@ -1777,6 +1789,12 @@ impl Render for RootView {
                                                     .child(div().id("annotation-text-size-value").child(self.annotation_text_font_size.to_string()))
                                                     .child(div().id("annotation-text-size-plus").px_3().py_2().rounded_md().bg(panel_border).child("+")
                                                         .on_click(cx.listener(|this, _, _, cx| { this.adjust_annotation_text_size(true); cx.notify(); })))
+                                                    .child("文本宽度")
+                                                    .child(div().id("annotation-text-width-minus").px_3().py_2().rounded_md().bg(panel_border).child("−")
+                                                        .on_click(cx.listener(|this, _, _, cx| { this.adjust_annotation_text_width(false); cx.notify(); })))
+                                                    .child(div().id("annotation-text-width-value").child(self.annotation_text_max_width.to_string()))
+                                                    .child(div().id("annotation-text-width-plus").px_3().py_2().rounded_md().bg(panel_border).child("+")
+                                                        .on_click(cx.listener(|this, _, _, cx| { this.adjust_annotation_text_width(true); cx.notify(); })))
                                                     .child(div().id("annotation-place-text").px_3().py_2().rounded_md()
                                                         .bg(if self.annotation_text_armed { accent } else { panel_border })
                                                         .child(if self.annotation_text_armed { "点击画布放置文字…" } else { "放置文字" })
@@ -2071,6 +2089,7 @@ fn main() {
                     annotation_text_input_bounds: Rc::new(RefCell::new(None)),
                     annotation_text_armed: false,
                     annotation_text_font_size: 24,
+                    annotation_text_max_width: 480,
                     capturable_windows: Vec::new(),
                     window_status: "尚未刷新窗口列表".to_owned(),
                     capturable_monitors: Vec::new(),
