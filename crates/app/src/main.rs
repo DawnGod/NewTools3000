@@ -222,8 +222,17 @@ impl RootView {
             }))
     }
 
-    fn setting_button(
-        &self,
+    fn region_adjust_button(
+        &self, label: &'static str, axis: RegionAxis, increase: bool, id: &'static str, cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div().id(id).px_3().py_2().rounded_md().bg(rgb(0x29364a)).child(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.adjust_region(axis, increase);
+                cx.notify();
+            }))
+    }
+
+    fn setting_button(        &self,
         label: String,
         id: &'static str,
         cx: &mut Context<Self>,
@@ -418,12 +427,61 @@ impl Render for RootView {
                                                     cx.notify();
                                                 })),
                                         )
+                                        .child(
+                                            div()
+                                                .mt_3()
+                                                .p_4()
+                                                .rounded_lg()
+                                                .bg(background)
+                                                .border_1()
+                                                .border_color(panel_border)
+                                                .gap_3()
+                                                .child("区域截图")
+                                                .child("通过坐标与尺寸调整捕获矩形；每次点击调整 50 像素。坐标原点位于主显示器左上角。")
+                                                .child(format!("X：{} px", self.region_x))
+                                                .child(
+                                                    div().flex().gap_2()
+                                                        .child(self.region_adjust_button("X −", RegionAxis::X, false, "region-x-minus", cx))
+                                                        .child(self.region_adjust_button("X +", RegionAxis::X, true, "region-x-plus", cx)),
+                                                )
+                                                .child(format!("Y：{} px", self.region_y))
+                                                .child(
+                                                    div().flex().gap_2()
+                                                        .child(self.region_adjust_button("Y −", RegionAxis::Y, false, "region-y-minus", cx))
+                                                        .child(self.region_adjust_button("Y +", RegionAxis::Y, true, "region-y-plus", cx)),
+                                                )
+                                                .child(format!("宽度：{} px", self.region_width))
+                                                .child(
+                                                    div().flex().gap_2()
+                                                        .child(self.region_adjust_button("宽度 −", RegionAxis::Width, false, "region-width-minus", cx))
+                                                        .child(self.region_adjust_button("宽度 +", RegionAxis::Width, true, "region-width-plus", cx)),
+                                                )
+                                                .child(format!("高度：{} px", self.region_height))
+                                                .child(
+                                                    div().flex().gap_2()
+                                                        .child(self.region_adjust_button("高度 −", RegionAxis::Height, false, "region-height-minus", cx))
+                                                        .child(self.region_adjust_button("高度 +", RegionAxis::Height, true, "region-height-plus", cx)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id("capture-region")
+                                                        .px_3()
+                                                        .py_2()
+                                                        .rounded_md()
+                                                        .bg(accent)
+                                                        .child("截取此区域")
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.start_region_capture();
+                                                            cx.notify();
+                                                        })),
+                                                ),
+                                        )
                                         .child(self.capture_status.clone())
                                         .child(
                                             div()
                                                 .text_xs()
                                                 .text_color(muted)
-                                                .child("当前版本只实现全屏捕获；需要系统屏幕录制权限的环境会在失败时显示原因。"),
+                                                .child("当前版本支持主显示器全屏和坐标区域截图；拖拽选区、窗口捕获、标注和滚动长截图仍在开发。"),
                                         ),
                                 )
                             })
