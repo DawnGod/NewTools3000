@@ -8,9 +8,12 @@
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver, RecvError, RecvTimeoutError};
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use image::{DynamicImage, GenericImageView};
+use newtools_core::{CoreRuntime, TaskHandle};
 use ocr_rs::{OcrEngine as PaddleOcrEngine, OcrEngineConfig};
 use serde::{Deserialize, Serialize};
 
@@ -90,6 +93,93 @@ pub struct OcrTextRegion {
     /// Confidence in the inclusive range 0.0..=1.0.
     pub confidence: f32,
     pub bounds: ImageRect,
+}
+
+
+/// A completed OCR result together with the source image dimensions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OcrDocument {
+    pub image_width: u32,
+    pub image_height: u32,
+    pub regions: Vec<OcrTextRegion>,
+}
+
+/// A cancellable background OCR task.
+///
+/// Dropping this handle requests cancellation. The underlying native inference
+/// call cannot be interrupted mid-pass, so cancellation is observed before
+/// model initialization and again after inference returns.
+pub struct OcrTask {
+    task: TaskHandle,
+    result: Receiver<std::result::Result<OcrDocument, String>>,
+}
+
+impl OcrTask {
+    pub fn id(&self) -> u64 {
+        self.task.id()
+    }
+
+    pub fn cancel(&self) {
+        self.task.cancel();
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.task.is_finished()
+    }
+
+    pub fn recv(&self) -> std::result::Result<std::result::Result<OcrDocument, String>, RecvError> {
+        self.result.recv()
+    }
+
+    pub fn recv_timeout(
+        &self,
+        timeout: Duration,
+    ) -> std::result::Result<std::result::Result<OcrDocument, String>, RecvTimeoutError> {
+        self.result.recv_timeout(timeout)
+    }
+}
+
+/// Decode an image, load the model, and recognize text on a CoreRuntime worker.
+///
+/// No image decoding, model initialization, or inference runs on the GPUI
+/// thread. The result is delivered separately from lifecycle/progress events.
+pub fn spawn_ocr_file(
+    runtime: &CoreRuntime,
+    models: OcrModelFiles,
+    image_path: impl Into<PathBuf>,
+) -> OcrTask {
+    let image_path = image_path.into();
+    let (sender, receiver) = mpsc::channel();
+    let task = runtime.spawn("offline-ocr", move |context| {
+        let result = (|| -> Result<OcrDocument> {
+            ensure!(!context.is_cancelled(), "OCR task cancelled");
+            context.report_progress(0.05, "正在读取图片");
+            let image = image::open(&image_path)
+                .with_context(|| format!("无法读取 OCR 图片：{}", image_path.display()))?;
+
+            ensure!(!context.is_cancelled(), "OCR task cancelled");
+            context.report_progress(0.2, "正在加载离线识别模型");
+            let engine = OcrEngine::load(&models)?;
+
+            ensure!(!context.is_cancelled(), "OCR task cancelled");
+            context.report_progress(0.5, "正在识别文字");
+            let (image_width, image_height) = image.dimensions();
+            let regions = engine.recognize(&image)?;
+
+            ensure!(!context.is_cancelled(), "OCR task cancelled");
+            context.report_progress(1.0, "文字识别完成");
+            Ok(OcrDocument {
+                image_width,
+                image_height,
+                regions,
+            })
+        })()
+        .map_err(|error| error.to_string());
+
+        let _ = sender.send(result);
+    });
+
+    OcrTask { task, result: receiver }
 }
 
 /// A loaded PP-OCR engine.
@@ -266,4 +356,21 @@ mod tests {
         std::fs::write(&charset, b"keys").unwrap();
         assert!(files.validate().is_ok());
     }
+    #[test]
+    fn background_task_reports_missing_models_instead_of_fake_success() {
+        let directory = tempfile::tempdir().unwrap();
+        let image_path = directory.path().join("source.png");
+        DynamicImage::new_rgba8(4, 4).save(&image_path).unwrap();
+
+        let runtime = CoreRuntime::new();
+        let task = spawn_ocr_file(
+            &runtime,
+            OcrModelFiles::pp_ocr_v6_small(directory.path().join("models")),
+            image_path,
+        );
+        let result = task.recv_timeout(Duration::from_secs(10)).unwrap();
+        let error = result.unwrap_err();
+        assert!(error.contains("OCR detection model is unavailable"));
+    }
+
 }
