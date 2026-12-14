@@ -982,6 +982,7 @@ impl Render for RootView {
                             .w(px(canvas_width))
                             .h(px(canvas_height)),
                         )
+                        .into_any_element()
                 )
             }
             _ => div().text_color(muted).child("打开当前截图后，此处显示可交互标注画布").into_any_element(),
