@@ -2,7 +2,6 @@ use egui::{Align, Color32, Context, Layout, RichText, Sense, Stroke, Vec2};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle};
 use newtools_clipboard::{ClipboardEntry, ClipboardStore, set_clipboard_text, watch_clipboard};
 use newtools_search::{SearchOptions, SearchResult, SearchSummary, search_files};
-use newtools_quicklook::{PreviewDocument, inspect_file};
 use crossbeam_channel::Receiver;
 use std::sync::mpsc::{self, Receiver as SearchReceiver, TryRecvError};
 use std::path::PathBuf;
@@ -28,11 +27,6 @@ pub struct NewToolsApp {
     clipboard_entries: Vec<ClipboardEntry>,
     clipboard_status: String,
     last_clipboard_refresh: Instant,
-    quicklook_path: String,
-    quicklook_result: Option<PreviewDocument>,
-    quicklook_texture: Option<egui::TextureHandle>,
-    quicklook_receiver: Option<SearchReceiver<Result<PreviewDocument, String>>>,
-    quicklook_status: String,
 }
 
 impl Default for NewToolsApp {
@@ -63,11 +57,6 @@ impl Default for NewToolsApp {
             clipboard_entries: Vec::new(),
             clipboard_status: "剪贴板历史默认关闭".to_owned(),
             last_clipboard_refresh: Instant::now(),
-            quicklook_path: String::new(),
-            quicklook_result: None,
-            quicklook_texture: None,
-            quicklook_receiver: None,
-            quicklook_status: "选择或输入文件路径以查看预览".to_owned(),
         };
         if app.config.clipboard_history_enabled {
             app.start_clipboard_monitor();
@@ -112,26 +101,6 @@ impl eframe::App for NewToolsApp {
             }
         }
         self.tasks.retain(|task| !task.is_finished());
-        let quicklook_completion = self.quicklook_receiver.as_ref().and_then(|receiver| match receiver.try_recv() {
-            Ok(result) => Some(result),
-            Err(TryRecvError::Disconnected) => Some(Err("预览任务通道已关闭".to_owned())),
-            Err(TryRecvError::Empty) => None,
-        });
-        if let Some(result) = quicklook_completion {
-            self.quicklook_receiver = None;
-            match result {
-                Ok(document) => {
-                    self.quicklook_status = format!("预览已加载：{}", document.file_name);
-                    self.quicklook_texture = document.image.as_ref().map(|image| {
-                        let color_image = egui::ColorImage::from_rgba_unmultiplied(
-                            [image.width as usize, image.height as usize], &image.rgba);
-                        ctx.load_texture("quicklook-image", color_image, egui::TextureOptions::LINEAR)
-                    });
-                    self.quicklook_result = Some(document);
-                }
-                Err(error) => self.quicklook_status = format!("预览失败：{error}"),
-            }
-        }
         if self.page == Page::Clipboard
             && self.config.clipboard_history_enabled
             && self.last_clipboard_refresh.elapsed() >= Duration::from_secs(1)
@@ -142,12 +111,6 @@ impl eframe::App for NewToolsApp {
             && self.clipboard_task.as_ref().is_some_and(|task| task.is_finished())
         {
             self.clipboard_status = "剪贴板监控已停止，请查看运行时诊断".to_owned();
-        }
-
-        if let Some(path) = ctx.input(|input| input.raw.dropped_files.iter().find_map(|file| file.path.clone())) {
-            self.quicklook_path = path.display().to_string();
-            self.page = Page::QuickLook;
-            self.start_quicklook_preview();
         }
 
         self.top_bar(ctx);
@@ -235,7 +198,6 @@ impl NewToolsApp {
             Page::Overview => self.overview(ui),
             Page::Search => self.search_page(ui),
             Page::Clipboard => self.clipboard_page(ui),
-            Page::QuickLook => self.quicklook_page(ui),
             Page::Settings => self.settings(ui),
             page => self.module_page(ui, page),
         }
@@ -534,92 +496,6 @@ impl NewToolsApp {
         });
     }
 
-
-    fn start_quicklook_preview(&mut self) {
-        let path = self.quicklook_path.trim().to_owned();
-        if path.is_empty() {
-            self.quicklook_status = "请先输入文件路径".to_owned();
-            return;
-        }
-        for task in &self.tasks { task.cancel(); }
-        let (sender, receiver) = mpsc::channel();
-        self.quicklook_receiver = Some(receiver);
-        self.quicklook_result = None;
-        self.quicklook_status = "正在读取文件信息…".to_owned();
-        self.tasks.push(self.runtime.spawn("QuickLook preview", move |context| {
-            if context.is_cancelled() { return; }
-            let result = inspect_file(PathBuf::from(path)).map_err(|error| error.to_string());
-            let _ = sender.send(result);
-        }));
-    }
-
-    fn quicklook_page(&mut self, ui: &mut egui::Ui) {
-        Self::page_heading(ui, "快速预览", "选择文件或将文件拖入窗口，预览图片、文本、ZIP 与 Office 文档内容。");
-        ui.horizontal(|ui| {
-            if ui.button("选择文件…").clicked() {
-                if let Some(path) = rfd::FileDialog::new().set_title("选择要预览的文件").pick_file() {
-                    self.quicklook_path = path.display().to_string();
-                    self.start_quicklook_preview();
-                }
-            }
-            ui.label("文件路径");
-            ui.add(egui::TextEdit::singleline(&mut self.quicklook_path)
-                .hint_text("例如 C:\\Users\\You\\Documents\\readme.txt")
-                .desired_width(520.0));
-            if ui.button("预览").clicked() { self.start_quicklook_preview(); }
-        });
-        ui.add_space(4.0);
-        ui.label(RichText::new("也可以直接把文件拖到窗口中。").size(10.0).color(theme::MUTED));
-        ui.add_space(8.0);
-        ui.label(RichText::new(&self.quicklook_status).size(11.0).color(theme::MUTED));
-        ui.add_space(12.0);
-        if let Some(document) = &self.quicklook_result {
-            egui::Frame::new().fill(theme::PANEL).corner_radius(10)
-                .stroke(Stroke::new(1.0_f32, theme::BORDER)).inner_margin(16)
-                .show(ui, |ui| {
-                    ui.label(RichText::new(&document.file_name).size(17.0).strong());
-                    ui.label(RichText::new(&document.path).size(10.0).color(theme::MUTED));
-                    ui.add_space(8.0);
-                    ui.label(format!("类型：{}    大小：{}    修改时间：{}", document.kind_label, document.size_label, document.modified_label));
-                    ui.label(RichText::new(&document.detail).size(11.0).color(theme::MUTED));
-                    if document.truncated {
-                        ui.label(RichText::new("内容已截断，仅显示安全预览范围。").color(theme::AMBER));
-                    }
-                    ui.separator();
-                    if let Some(text) = &document.text {
-                        egui::ScrollArea::vertical().max_height(440.0).show(ui, |ui| {
-                            ui.add(egui::Label::new(RichText::new(text).monospace().size(12.0)).wrap());
-                        });
-                    } else if let Some(texture) = &self.quicklook_texture {
-                        let available = ui.available_size();
-                        let image_size = texture.size_vec2();
-                        let scale = (available.x / image_size.x).min(available.y / image_size.y).min(1.0);
-                        ui.centered_and_justified(|ui| {
-                            ui.image((texture.id(), image_size * scale.max(0.05)));
-                        });
-                    } else if !document.archive_entries.is_empty() {
-                        ui.label(RichText::new(format!("压缩包目录（显示 {} 项）", document.archive_entries.len())).strong());
-                        egui::ScrollArea::vertical().max_height(440.0).show(ui, |ui| {
-                            for entry in &document.archive_entries {
-                                ui.horizontal(|ui| {
-                                    ui.label(if entry.is_directory { "▰" } else { "▤" });
-                                    ui.label(&entry.path);
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.label(RichText::new(&entry.size_label).size(10.0).color(theme::MUTED));
-                                    });
-                                });
-                                ui.separator();
-                            }
-                        });
-                    }
-                });
-        } else {
-            egui::Frame::new().fill(theme::PANEL).corner_radius(10).inner_margin(20).show(ui, |ui| {
-                ui.label(RichText::new("尚未加载预览").strong());
-                ui.label(RichText::new("当前版本支持常见位图图片、UTF-8 文本、ZIP 目录，以及 DOCX、XLSX、PPTX 的限量内容预览；PDF 与媒体格式仍待解码器接入。").color(theme::MUTED));
-            });
-        }
-    }
 
     fn module_page(&mut self, ui: &mut egui::Ui, page: Page) {
         if let Some(module) = modules::module_for(page) {

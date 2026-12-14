@@ -21,5 +21,3 @@ newtools-search = { path = "../search" }
 open = "5"
 newtools-clipboard = { path = "../clipboard" }
 
-newtools-quicklook = { path = "../quicklook" }
-rfd = "0.15"
