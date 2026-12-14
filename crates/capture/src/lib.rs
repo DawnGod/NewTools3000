@@ -837,24 +837,7 @@ fn save_capture(image: image::RgbaImage, monitor_name: String) -> Result<Capture
     let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)
         .context("系统时间早于 Unix Epoch")?.as_nanos();
 
-    // Create the destination exclusively so concurrent captures can never
-    // truncate or overwrite another capture if their timestamps collide.
-    let (path, mut file) = (0_u32..)
-        .find_map(|suffix| {
-            let file_name = if suffix == 0 {
-                format!("screenshot-{timestamp}.png")
-            } else {
-                format!("screenshot-{timestamp}-{suffix}.png")
-            };
-            let path = output_dir.join(file_name);
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(file) => Some(Ok((path, file))),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
-                Err(error) => Some(Err(error)),
-            }
-        })
-        .context("无法为截图分配唯一文件名")?
-        .with_context(|| format!("无法创建截图文件：{}", output_dir.display()))?;
+    let (path, mut file) = create_unique_capture_file(&output_dir, timestamp)?;
 
     let write_result = image::DynamicImage::ImageRgba8(image)
         .write_to(&mut file, image::ImageFormat::Png)
@@ -865,6 +848,30 @@ fn save_capture(image: image::RgbaImage, monitor_name: String) -> Result<Capture
         return Err(error);
     }
     Ok(CaptureOutput { path, width, height, monitor_name })
+}
+
+fn create_unique_capture_file(
+    output_dir: &std::path::Path,
+    timestamp: u128,
+) -> Result<(PathBuf, std::fs::File)> {
+    // Exclusive creation prevents concurrent captures from truncating or
+    // overwriting one another if their timestamps happen to collide.
+    for suffix in 0_u32.. {
+        let file_name = if suffix == 0 {
+            format!("screenshot-{timestamp}.png")
+        } else {
+            format!("screenshot-{timestamp}-{suffix}.png")
+        };
+        let path = output_dir.join(file_name);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error).with_context(|| {
+                format!("无法创建截图文件：{}", path.display())
+            }),
+        }
+    }
+    unreachable!("u32 suffix space is finite but practically inexhaustible")
 }
 
 fn overlay_captured_segment(
@@ -942,6 +949,23 @@ fn validate_region(x: u32, y: u32, width: u32, height: u32, screen_width: u32, s
 #[cfg(test)]
 mod tests {
     use super::{selection_rect_from_points, validate_region};
+
+    #[test]
+    fn unique_capture_file_creation_never_overwrites_existing_capture() {
+        let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let directory = std::env::temp_dir().join(format!("newtools-capture-test-{}-{timestamp}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+
+        let first = super::create_unique_capture_file(&directory, timestamp).unwrap();
+        let second = super::create_unique_capture_file(&directory, timestamp).unwrap();
+
+        assert_ne!(first.0, second.0);
+        assert!(first.0.file_name().unwrap().to_string_lossy().ends_with(".png"));
+        assert!(second.0.file_name().unwrap().to_string_lossy().contains(&format!("-{timestamp}-1.png")));
+        drop(first.1);
+        drop(second.1);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn composites_monitor_segments_at_selection_relative_offsets_and_preserves_gaps() {
