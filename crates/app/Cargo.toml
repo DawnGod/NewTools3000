@@ -16,4 +16,6 @@ egui.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 newtools-core = { path = "../core" }
-crossbeam-channel = "0.5"\nnewtools-search = { path = "../search" }\nopen = "5"
+crossbeam-channel = "0.5"
+newtools-search = { path = "../search" }
+open = "5"
