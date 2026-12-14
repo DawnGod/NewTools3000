@@ -125,7 +125,7 @@ impl Render for SelectionOverlay {
                         }
                         cx.notify();
                     }
-                }).ok();
+                });
             }))
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
                 let point = (event.position.x.as_f32(), event.position.y.as_f32());
@@ -154,7 +154,7 @@ impl Render for SelectionOverlay {
                     state.finished = true;
                     cx.notify();
                     Some(result)
-                }).ok().flatten();
+                });
                 let Some(completed) = completed else {
                     return;
                 };
@@ -210,7 +210,7 @@ impl Render for SelectionOverlay {
                         state.session.cancel();
                         state.finished = true;
                         cx.notify();
-                    }).ok();
+                    });
                     for handle in windows {
                         let _ = handle.update(cx, |_, overlay_window, _| overlay_window.remove_window());
                     }
