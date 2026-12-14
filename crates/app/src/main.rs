@@ -2631,12 +2631,16 @@ mod annotation_text_input_tests {
             selection: 2..4,
             selection_reversed: true,
             marked_range: Some(2..4),
+            selection_anchor: Some(2),
+            is_selecting: true,
         };
         clear_text_input(&mut state);
         assert!(state.text.is_empty());
         assert_eq!(state.selection, 0..0);
         assert!(!state.selection_reversed);
         assert!(state.marked_range.is_none());
+        assert!(state.selection_anchor.is_none());
+        assert!(!state.is_selecting);
     }
 
     #[test]
