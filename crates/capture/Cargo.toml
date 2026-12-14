@@ -8,4 +8,4 @@ rust-version.workspace = true
 [dependencies]
 anyhow.workspace = true
 dirs = "6"
-xcap = "=0.9.11"
+xcap = "=0.8.3"
