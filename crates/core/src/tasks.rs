@@ -66,6 +66,13 @@ impl TaskHandle {
     }
 }
 
+impl Drop for TaskHandle {
+    fn drop(&mut self) {
+        // Dropping a task handle requests cancellation without blocking the UI thread.
+        self.cancel();
+    }
+}
+
 pub struct CoreRuntime {
     events: Sender<CoreEvent>,
     receiver: Receiver<CoreEvent>,
