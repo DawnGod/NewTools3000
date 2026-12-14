@@ -1,3 +1,6 @@
+        let capture_preview = self.latest_capture_path.clone()
+            .map(|path| img(path).w(px(560.0)).into_any_element())
+            .unwrap_or_else(|| div().text_color(muted).child("完成截图后将在此显示预览").into_any_element());
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use crossbeam_channel::Receiver;
@@ -279,9 +282,6 @@ impl Render for RootView {
                 gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
             ),
         };
-        let capture_preview = self.latest_capture_path.clone()
-            .map(|path| img(path).w(px(560.0)).into_any_element())
-            .unwrap_or_else(|| div().text_color(muted).child("完成截图后将在此显示预览").into_any_element());
         let (background, panel, border, foreground, muted, secondary, accent, panel_border) =
             if dark {
                 (
