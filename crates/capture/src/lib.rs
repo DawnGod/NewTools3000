@@ -734,15 +734,7 @@ pub fn capture_desktop_region(
             .context("显示器捕获区域高度超出范围")?;
         let part = monitor.capture_region(local_x, local_y, width, height)
             .context("捕获跨屏选区时读取显示器区域失败")?;
-        if part.width() != width || part.height() != height {
-            bail!(
-                "显示器区域截图尺寸与请求不一致：请求 {}×{}，实际 {}×{}",
-                width,
-                height,
-                part.width(),
-                part.height()
-            );
-        }
+        validate_captured_region_dimensions(width, height, part.width(), part.height())?;
         image::imageops::overlay(
             &mut canvas,
             &part,
@@ -845,6 +837,27 @@ fn save_capture(image: image::RgbaImage, monitor_name: String) -> Result<Capture
     let path = output_dir.join(format!("screenshot-{timestamp}.png"));
     image.save(&path).with_context(|| format!("无法保存截图：{}", path.display()))?;
     Ok(CaptureOutput { path, width, height, monitor_name })
+}
+
+fn validate_captured_region_dimensions(
+    requested_width: u32,
+    requested_height: u32,
+    actual_width: u32,
+    actual_height: u32,
+) -> Result<()> {
+    if requested_width == 0 || requested_height == 0
+        || actual_width != requested_width
+        || actual_height != requested_height
+    {
+        bail!(
+            "显示器区域截图尺寸与请求不一致：请求 {}×{}，实际 {}×{}",
+            requested_width,
+            requested_height,
+            actual_width,
+            actual_height
+        );
+    }
+    Ok(())
 }
 
 fn validate_region(x: u32, y: u32, width: u32, height: u32, screen_width: u32, screen_height: u32) -> Result<()> {
@@ -1394,6 +1407,14 @@ mod tests {
             super::DesktopSelection { x: -60, y: 80, width: 40, height: 60 },
         );
         assert!(!session.is_active());
+    }
+
+    #[test]
+    fn validates_captured_monitor_segment_dimensions() {
+        assert!(super::validate_captured_region_dimensions(320, 240, 320, 240).is_ok());
+        assert!(super::validate_captured_region_dimensions(320, 240, 319, 240).is_err());
+        assert!(super::validate_captured_region_dimensions(320, 240, 320, 241).is_err());
+        assert!(super::validate_captured_region_dimensions(0, 240, 0, 240).is_err());
     }
 
     #[test]
