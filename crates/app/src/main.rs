@@ -105,12 +105,12 @@ impl Render for SelectionOverlay {
         div()
             .size_full()
             .bg(rgba(0x990b1220))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, event, _window, cx| {
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _window, cx| {
                 this.start = Some(event.position);
                 this.current = event.position;
                 cx.notify();
             }))
-            .on_mouse_move(cx.listener(|this, event, _window, cx| {
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
                 if event.dragging() {
                     this.current = event.position;
                     cx.notify();
@@ -659,7 +659,7 @@ impl Render for RootView {
                                                         .rounded_md()
                                                         .bg(rgb(0x2563eb))
                                                         .child("拖拽选区截图")
-                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                        .on_click(cx.listener(|this, _, window, cx| {
                                                             this.open_selection_overlay(window.window_handle(), cx);
                                                             cx.notify();
                                                         })),
