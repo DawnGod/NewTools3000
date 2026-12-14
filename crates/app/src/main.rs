@@ -175,7 +175,7 @@ impl Render for SelectionOverlay {
                     .rounded_md()
                     .bg(rgb(0x1e293b))
                     .text_color(rgb(0xffffff))
-                    .child("拖动选择区域 · 可跨显示器 · 松开完成 · Esc 取消"),
+                    .child("主屏拖动选区 · 可跨屏截图 · 松开完成 · Esc 取消"),
             )
             .children(selection)
     }
@@ -300,35 +300,49 @@ impl RootView {
     }
 
     fn open_selection_overlay(&mut self, main_window: AnyWindowHandle, cx: &mut Context<Self>) {
-        let Some(display) = cx.primary_display() else {
+        let Some(primary_display) = cx.primary_display() else {
             self.capture_status = "无法获取主显示器信息".to_owned();
             return;
         };
-        let bounds = display.bounds();
-        let display_id = display.id();
-        let Some(primary_monitor) = self.capturable_monitors.iter().find(|monitor| monitor.is_primary) else {
-            self.capture_status = "无法匹配主显示器的物理坐标，请先刷新显示器列表".to_owned();
+        let bounds = primary_display.bounds();
+        let display_id = primary_display.id();
+        let displays = cx.displays();
+        let logical_displays: Vec<_> = displays
+            .iter()
+            .map(|display| {
+                let bounds = display.bounds();
+                LogicalDisplayBounds {
+                    x: bounds.origin.x.as_f32(),
+                    y: bounds.origin.y.as_f32(),
+                    width: bounds.size.width.as_f32(),
+                    height: bounds.size.height.as_f32(),
+                }
+            })
+            .collect();
+        let Some(primary_display_index) = displays
+            .iter()
+            .position(|display| display.id() == display_id)
+        else {
+            self.capture_status = "主显示器不在 GPUI 显示器快照中".to_owned();
             return;
         };
-        let logical_display = LogicalDisplayBounds {
-            x: bounds.origin.x.as_f32(),
-            y: bounds.origin.y.as_f32(),
-            width: bounds.size.width.as_f32(),
-            height: bounds.size.height.as_f32(),
-        };
-        let coordinate_map = match match_display_coordinate_maps(
-            &[logical_display],
-            std::slice::from_ref(primary_monitor),
+        let coordinate_maps = match match_display_coordinate_maps(
+            &logical_displays,
+            &self.capturable_monitors,
         ) {
-            Ok(mut maps) => maps.remove(0),
+            Ok(maps) => maps,
             Err(error) => {
-                self.capture_status = format!("无法建立主显示器坐标映射：{error}");
+                self.capture_status = format!("无法建立完整的多显示器坐标映射：{error}");
                 return;
             }
         };
+        let Some(coordinate_map) = coordinate_maps.get(primary_display_index).copied() else {
+            self.capture_status = "主显示器坐标映射缺失".to_owned();
+            return;
+        };
         let runtime = self.runtime.clone();
         self.main_window_handle = Some(main_window);
-        self.capture_status = "拖动鼠标选择区域（可跨显示器），松开完成，Esc 取消".to_owned();
+        self.capture_status = "在主屏拖动选择区域（可跨屏截图），松开完成，Esc 取消".to_owned();
         let task = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Fullscreen(bounds)),
