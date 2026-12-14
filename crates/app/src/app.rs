@@ -4,13 +4,12 @@ use crate::{modules::{self, ModuleStatus, Page}, theme};
 
 pub struct NewToolsApp {
     page: Page,
-    search: String,
     show_about: bool,
 }
 
 impl Default for NewToolsApp {
     fn default() -> Self {
-        Self { page: Page::Overview, search: String::new(), show_about: false }
+        Self { page: Page::Overview, show_about: false }
     }
 }
 
@@ -150,7 +149,6 @@ impl NewToolsApp {
                 });
                 ui.add_space(12.0);
                 let (label, color) = match module.status {
-                    ModuleStatus::ShellReady => ("界面已就绪", theme::GREEN),
                     ModuleStatus::EnginePending => ("引擎待接入", theme::AMBER),
                     ModuleStatus::NeedsWindowsBackend => ("待接入 Windows 后端", theme::AMBER),
                 };
@@ -165,8 +163,7 @@ impl NewToolsApp {
             egui::Frame::new().fill(theme::PANEL).corner_radius(12).stroke(Stroke::new(1.0, theme::BORDER))
                 .inner_margin(22).show(ui, |ui| {
                     let (status, color) = match module.status {
-                        ModuleStatus::ShellReady => ("界面框架已就绪", theme::GREEN),
-                        ModuleStatus::EnginePending => ("核心引擎尚未接入", theme::AMBER),
+                            ModuleStatus::EnginePending => ("核心引擎尚未接入", theme::AMBER),
                         ModuleStatus::NeedsWindowsBackend => ("等待 Windows 原生后端", theme::AMBER),
                     };
                     ui.label(RichText::new(status).strong().color(color));
