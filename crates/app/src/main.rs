@@ -1,6 +1,6 @@
-use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}, time::Duration};
+use std::{cell::RefCell, ops::Range, path::PathBuf, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}, time::Duration};
 
-use gpui::{Bounds, Pixels, canvas, div, img, px, rgb, rgba, App, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, KeyDownEvent, Render, Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, AnyWindowHandle, WindowHandle};
+use gpui::{Bounds, Pixels, canvas, div, img, px, rgb, rgba, App, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, KeyDownEvent, Render, Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, AnyWindowHandle, WindowHandle, FocusHandle, InputHandler, UTF16Selection, Point as GpuiPoint};
 use gpui::prelude::*;
 use gpui_platform::application;
 use newtools_capture::annotation::{AnnotationCanvasTransform, AnnotationDocument, AnnotationEditor, AnnotationTool};
@@ -74,6 +74,11 @@ struct RootView {
     annotation_canvas_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     annotation_preview_generation: Arc<AtomicU64>,
     annotation_preview_running: Arc<AtomicBool>,
+    annotation_text_input: Arc<Mutex<AnnotationTextInputState>>,
+    annotation_text_focus: FocusHandle,
+    annotation_text_input_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    annotation_text_armed: bool,
+    annotation_text_font_size: u16,
     capturable_windows: Vec<WindowInfo>,
     window_status: String,
     capturable_monitors: Vec<MonitorInfo>,
@@ -82,6 +87,98 @@ struct RootView {
     region_y: u32,
     region_width: u32,
     region_height: u32,
+}
+
+#[derive(Default)]
+struct AnnotationTextInputState {
+    text: String,
+    selection: Range<usize>,
+    marked_range: Option<Range<usize>>,
+}
+
+struct AnnotationTextInputHandler {
+    state: Arc<Mutex<AnnotationTextInputState>>,
+    bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+}
+
+fn utf16_offset_to_byte(text: &str, offset: usize) -> usize {
+    let mut units = 0usize;
+    for (byte, character) in text.char_indices() {
+        if units >= offset {
+            return byte;
+        }
+        units = units.saturating_add(character.len_utf16());
+        if units >= offset {
+            return byte + character.len_utf8();
+        }
+    }
+    text.len()
+}
+
+fn replace_utf16_range(state: &mut AnnotationTextInputState, range: Range<usize>, replacement: &str) {
+    let length = state.text.encode_utf16().count();
+    let start = range.start.min(length);
+    let end = range.end.max(start).min(length);
+    let start_byte = utf16_offset_to_byte(&state.text, start);
+    let end_byte = utf16_offset_to_byte(&state.text, end);
+    state.text.replace_range(start_byte..end_byte, replacement);
+    let cursor = start.saturating_add(replacement.encode_utf16().count());
+    state.selection = cursor..cursor;
+    state.marked_range = None;
+}
+
+impl InputHandler for AnnotationTextInputHandler {
+    fn selected_text_range(&mut self, _ignore_disabled_input: bool, _window: &mut Window, _cx: &mut App) -> Option<UTF16Selection> {
+        let state = self.state.lock().ok()?;
+        Some(UTF16Selection { range: state.selection.clone(), reversed: false })
+    }
+
+    fn marked_text_range(&mut self, _window: &mut Window, _cx: &mut App) -> Option<Range<usize>> {
+        self.state.lock().ok()?.marked_range.clone()
+    }
+
+    fn text_for_range(&mut self, range: Range<usize>, actual_range: &mut Option<Range<usize>>, _window: &mut Window, _cx: &mut App) -> Option<String> {
+        let state = self.state.lock().ok()?;
+        let length = state.text.encode_utf16().count();
+        let start = range.start.min(length);
+        let end = range.end.max(start).min(length);
+        *actual_range = Some(start..end);
+        let start_byte = utf16_offset_to_byte(&state.text, start);
+        let end_byte = utf16_offset_to_byte(&state.text, end);
+        Some(state.text[start_byte..end_byte].to_owned())
+    }
+
+    fn replace_text_in_range(&mut self, replacement_range: Option<Range<usize>>, text: &str, _window: &mut Window, _cx: &mut App) {
+        if let Ok(mut state) = self.state.lock() {
+            let range = replacement_range.unwrap_or_else(|| state.selection.clone());
+            replace_utf16_range(&mut state, range, text);
+        }
+    }
+
+    fn replace_and_mark_text_in_range(&mut self, range_utf16: Option<Range<usize>>, new_text: &str, new_marked_range: Option<Range<usize>>, _window: &mut Window, _cx: &mut App) {
+        if let Ok(mut state) = self.state.lock() {
+            let range = range_utf16.unwrap_or_else(|| state.selection.clone());
+            let start = range.start.min(state.text.encode_utf16().count());
+            replace_utf16_range(&mut state, range, new_text);
+            state.marked_range = new_marked_range.map(|marked| start.saturating_add(marked.start)..start.saturating_add(marked.end));
+        }
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut App) {
+        if let Ok(mut state) = self.state.lock() {
+            state.marked_range = None;
+        }
+    }
+
+    fn bounds_for_range(&mut self, _range_utf16: Range<usize>, _window: &mut Window, _cx: &mut App) -> Option<Bounds<Pixels>> {
+        self.bounds.borrow().as_ref().copied()
+    }
+
+    fn apple_press_and_hold_enabled(&mut self) -> bool { false }
+
+    fn character_index_for_point(&mut self, _point: GpuiPoint<Pixels>, _window: &mut Window, _cx: &mut App) -> Option<usize> {
+        None
+    }
 }
 
 struct SelectionOverlayCoordinator {
@@ -392,6 +489,16 @@ impl RootView {
         self.render_annotation_preview();
     }
 
+    fn adjust_annotation_text_size(&mut self, increase: bool) {
+        let next = if increase {
+            self.annotation_text_font_size.saturating_add(2).min(256)
+        } else {
+            self.annotation_text_font_size.saturating_sub(2).max(8)
+        };
+        self.annotation_text_font_size = next;
+        self.annotation_status = format!("文字字号：{next}");
+    }
+
     fn set_annotation_color(&mut self, color: [u8; 4]) {
         match self.annotation_editor.lock() {
             Ok(mut state) => match state.as_mut() {
@@ -528,6 +635,28 @@ impl RootView {
 
     fn annotation_pointer_down(&mut self, point: (f32, f32)) {
         let Some(point) = self.annotation_point(point) else { return; };
+        if self.annotation_text_armed {
+            let text = self.annotation_text_input.lock().map(|state| state.text.trim().to_owned()).unwrap_or_default();
+            if text.is_empty() {
+                self.annotation_status = "先在文字输入框中输入内容，再点击截图放置文字".to_owned();
+                return;
+            }
+            let result = self.annotation_editor.lock().map_err(|_| anyhow::anyhow!("编辑器状态锁不可用"))
+                .and_then(|mut state| {
+                    let editor = state.as_mut().ok_or_else(|| anyhow::anyhow!("请先打开截图"))?;
+                    let width = self.annotation_dimensions.map(|size| size.0.saturating_sub(point.0)).unwrap_or(0);
+                    editor.add_text(point, text, self.annotation_text_font_size, width)
+                });
+            match result {
+                Ok(()) => {
+                    self.annotation_text_armed = false;
+                    self.annotation_status = "文字已放置，正在刷新预览…".to_owned();
+                    self.render_annotation_preview();
+                }
+                Err(error) => self.annotation_status = format!("文字放置失败：{error}"),
+            }
+            return;
+        }
         match self.annotation_editor.lock() {
             Ok(mut state) => if let Some(editor) = state.as_mut() {
                 if let Err(error) = editor.pointer_down(point) {
@@ -1077,6 +1206,16 @@ impl RootView {
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let main_window_handle = window.window_handle();
+        window.handle_input(
+            &self.annotation_text_focus,
+            AnnotationTextInputHandler {
+                state: self.annotation_text_input.clone(),
+                bounds: self.annotation_text_input_bounds.clone(),
+            },
+            cx,
+        );
+        let annotation_text = self.annotation_text_input.lock()
+            .map(|state| state.text.clone()).unwrap_or_default();
         let dark = match self.config.theme {
             ThemeMode::Dark => true,
             ThemeMode::Light => false,
@@ -1412,6 +1551,40 @@ impl Render for RootView {
                                                     .child(div().id("annotation-save").px_3().py_2().rounded_md().bg(accent)
                                                         .child("导出 PNG")
                                                         .on_click(cx.listener(|this, _, _, cx| { this.save_annotation(); cx.notify(); }))))
+                                                .child(
+                                                    div().relative().w(px(520.0)).min_h(px(40.0)).px_3().py_2()
+                                                        .rounded_md().bg(panel).border_1().border_color(panel_border)
+                                                        .track_focus(&self.annotation_text_focus)
+                                                        .on_mouse_down(cx.listener(|this, _, window, cx| {
+                                                            window.focus(&this.annotation_text_focus, cx);
+                                                        }))
+                                                        .child(if annotation_text.is_empty() {
+                                                            "文字内容（支持系统输入法）".to_owned()
+                                                        } else {
+                                                            annotation_text.clone()
+                                                        })
+                                                        .child({
+                                                            let bounds = self.annotation_text_input_bounds.clone();
+                                                            canvas(move |rect, _, _| { *bounds.borrow_mut() = Some(rect); }, |_, _, _, _| {})
+                                                                .absolute().top_0().left_0().size_full()
+                                                        })
+                                                )
+                                                .child(div().flex().items_center().gap_2()
+                                                    .child("文字字号")
+                                                    .child(div().id("annotation-text-size-minus").px_3().py_2().rounded_md().bg(panel_border).child("−")
+                                                        .on_click(cx.listener(|this, _, _, cx| { this.adjust_annotation_text_size(false); cx.notify(); })))
+                                                    .child(div().id("annotation-text-size-value").child(self.annotation_text_font_size.to_string()))
+                                                    .child(div().id("annotation-text-size-plus").px_3().py_2().rounded_md().bg(panel_border).child("+")
+                                                        .on_click(cx.listener(|this, _, _, cx| { this.adjust_annotation_text_size(true); cx.notify(); })))
+                                                    .child(div().id("annotation-place-text").px_3().py_2().rounded_md()
+                                                        .bg(if self.annotation_text_armed { accent } else { panel_border })
+                                                        .child(if self.annotation_text_armed { "点击画布放置文字…" } else { "放置文字" })
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            this.annotation_text_armed = true;
+                                                            window.focus(&this.annotation_text_focus, cx);
+                                                            this.annotation_status = "输入文字后，在截图上点击放置位置".to_owned();
+                                                            cx.notify();
+                                                        }))))
                                                 .child(div().flex().gap_2().flex_wrap()
                                                     .child(div().id("annotation-color-red").px_3().py_2().rounded_md().bg(rgb(0xef4444)).border_2().border_color(if annotation_color == [239, 68, 68, 255] { foreground } else { panel_border }).child("红色")
                                                         .on_click(cx.listener(|this, _, _, cx| { this.set_annotation_color([239, 68, 68, 255]); cx.notify(); })))
@@ -1684,6 +1857,11 @@ fn main() {
                     annotation_canvas_bounds: Rc::new(RefCell::new(None)),
                     annotation_preview_generation: Arc::new(AtomicU64::new(0)),
                     annotation_preview_running: Arc::new(AtomicBool::new(false)),
+                    annotation_text_input: Arc::new(Mutex::new(AnnotationTextInputState::default())),
+                    annotation_text_focus: cx.focus_handle(),
+                    annotation_text_input_bounds: Rc::new(RefCell::new(None)),
+                    annotation_text_armed: false,
+                    annotation_text_font_size: 24,
                     capturable_windows: Vec::new(),
                     window_status: "尚未刷新窗口列表".to_owned(),
                     capturable_monitors: Vec::new(),
