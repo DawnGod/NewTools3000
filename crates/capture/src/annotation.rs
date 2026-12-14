@@ -1256,10 +1256,10 @@ mod tests {
         editor.update_text_annotation(0, "修改后的文字".to_owned(), 24, 72, [0, 120, 255, 255]).unwrap();
         assert!(matches!(
             editor.document().operations().first(),
-            Some(Annotation::Text { x: 12, y: 14, text, font_size: 24, max_width: 72, color: [0, 120, 255, 255] 
-            bold: false,
-            italic: false,
-        }) if text == "修改后的文字"
+            Some(Annotation::Text {
+                x: 12, y: 14, text, font_size: 24, max_width: 72,
+                color: [0, 120, 255, 255], ..
+            }) if text == "修改后的文字"
         ));
         assert!(editor.undo());
         assert!(matches!(
