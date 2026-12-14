@@ -448,7 +448,15 @@ impl RootView {
                             for handle in windows {
                                 let _ = handle.update(cx, |_, window, _| window.remove_window());
                             }
-                            let _ = main_for_task.update(cx, |_, main, _| main.activate_window());
+                            if let Some(root) = main_for_task.downcast::<RootView>() {
+                                let _ = root.update(cx, |root, main, cx| {
+                                    root.capture_status = format!("创建多显示器遮罩失败：{error}");
+                                    main.activate_window();
+                                    cx.notify();
+                                });
+                            } else {
+                                let _ = main_for_task.update(cx, |_, main, _| main.activate_window());
+                            }
                         });
                         return Err(error);
                     }
