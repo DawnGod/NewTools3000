@@ -314,6 +314,9 @@ impl RootView {
             return;
         };
         self.annotation_status = "正在后台加载截图…".to_owned();
+        if let Ok(mut state) = self.annotation_editor.lock() {
+            *state = None;
+        }
         let editor_state = self.annotation_editor.clone();
         let task = self.runtime.spawn("annotation-open", move |context| {
             let result = AnnotationDocument::open(&path);
