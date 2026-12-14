@@ -898,12 +898,12 @@ mod tests {
 
         editor.move_text_annotation(0, (16, 18)).unwrap();
         let duplicate = editor.duplicate_text_annotation(0).unwrap();
-        assert!(matches!(editor.document().operations()[0], Annotation::Text { x: 16, y: 18, bold: true, italic: true, .. }));
-        assert!(matches!(editor.document().operations()[duplicate], Annotation::Text { bold: true, italic: true, .. }));
+        assert!(matches!(editor.document().operations()[0], Annotation::Text { x: 16, y: 18, bold: true, italic: true, font_family: super::TextFontFamily::Serif, .. }));
+        assert!(matches!(editor.document().operations()[duplicate], Annotation::Text { bold: true, italic: true, font_family: super::TextFontFamily::Serif, .. }));
 
         assert!(editor.undo());
         assert_eq!(editor.document().operations().len(), 1);
-        assert!(matches!(editor.document().operations()[0], Annotation::Text { bold: true, italic: true, .. }));
+        assert!(matches!(editor.document().operations()[0], Annotation::Text { bold: true, italic: true, font_family: super::TextFontFamily::Serif, .. }));
         editor.update_text_annotation(0, "updated".to_owned(), 22, 110, [20, 80, 220, 255]).unwrap();
         assert!(matches!(editor.document().operations()[0], Annotation::Text { bold: true, italic: true, .. }));
         assert!(editor.undo());
