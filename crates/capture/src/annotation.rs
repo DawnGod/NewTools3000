@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail};
 use image::{Rgba, RgbaImage};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// A serializable-by-caller annotation operation in screenshot pixel coordinates.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -150,9 +150,6 @@ pub fn apply_annotations(image: &mut RgbaImage, annotations: &[Annotation]) -> R
         validate_annotation(image, annotation)?;
     }
 
-    let has_text = annotations.iter().any(|annotation| matches!(annotation, Annotation::Text { .. }));
-    let mut text_renderer = has_text.then(|| (cosmic_text::FontSystem::new(), cosmic_text::SwashCache::new()));
-
     for annotation in annotations {
         match annotation {
             Annotation::Line { start, end, color, thickness } => {
@@ -176,8 +173,23 @@ pub fn apply_annotations(image: &mut RgbaImage, annotations: &[Annotation]) -> R
                 draw_number(image, *center, *value, Rgba(*color));
             }
             Annotation::Text { x, y, text, font_size, max_width, color } => {
-                let (font_system, cache) = text_renderer.as_mut().expect("text renderer initialized");
-                draw_text(image, *x, *y, text, *font_size, *max_width, *color, font_system, cache)?;
+                let renderer = TEXT_RENDERER.get_or_init(|| {
+                    Mutex::new((cosmic_text::FontSystem::new(), cosmic_text::SwashCache::new()))
+                });
+                let mut renderer = renderer.lock().map_err(|_| anyhow::anyhow!("系统字体渲染器锁不可用"))?;
+                draw_text(
+                    image,
+                    text,
+                    TextLayout {
+                        x: *x,
+                        y: *y,
+                        font_size: *font_size,
+                        max_width: *max_width,
+                        color: *color,
+                    },
+                    &mut renderer.0,
+                    &mut renderer.1,
+                )?;
             }
         }
     }
@@ -242,34 +254,47 @@ fn validate_annotation(image: &RgbaImage, annotation: &Annotation) -> Result<()>
 }
 
 
+/// Reuse system font discovery and glyph caches across previews and exports.
+/// Rendering is serialized on a background worker rather than repeated in GPUI render.
+static TEXT_RENDERER: OnceLock<Mutex<(cosmic_text::FontSystem, cosmic_text::SwashCache)>> =
+    OnceLock::new();
+
+#[derive(Clone, Copy)]
+struct TextLayout {
+    x: u32,
+    y: u32,
+    font_size: u16,
+    max_width: u32,
+    color: [u8; 4],
+}
+
 /// Rasterize a text annotation through COSMIC Text. It performs shaping and
 /// system-font fallback, including complex scripts, before compositing glyph
 /// coverage into the screenshot.
 fn draw_text(
     image: &mut RgbaImage,
-    x: u32,
-    y: u32,
     text: &str,
-    font_size: u16,
-    max_width: u32,
-    color: [u8; 4],
+    layout: TextLayout,
     font_system: &mut cosmic_text::FontSystem,
     cache: &mut cosmic_text::SwashCache,
 ) -> Result<()> {
-    let available_height = image.height().saturating_sub(y);
-    let size = f32::from(font_size);
+    let available_height = image.height().saturating_sub(layout.y);
+    let size = f32::from(layout.font_size);
     let mut buffer = cosmic_text::Buffer::new(
         font_system,
         cosmic_text::Metrics::new(size, (size * 1.25).ceil()),
     );
     let mut buffer = buffer.borrow_with(font_system);
-    buffer.set_size(Some(max_width as f32), Some(available_height as f32));
+    buffer.set_size(Some(layout.max_width as f32), Some(available_height as f32));
     buffer.set_text(text, &cosmic_text::Attrs::new(), cosmic_text::Shaping::Advanced);
 
     let mut rendered_pixels = 0usize;
-    buffer.draw(cache, cosmic_text::Color::rgba(255, 255, 255, 255), |px, py, _, _, glyph_color| {
-        let Some(target_x) = i64::from(x).checked_add(i64::from(px)) else { return; };
-        let Some(target_y) = i64::from(y).checked_add(i64::from(py)) else { return; };
+    let foreground = cosmic_text::Color::rgba(
+        layout.color[0], layout.color[1], layout.color[2], layout.color[3],
+    );
+    buffer.draw(cache, foreground, |px, py, _, _, glyph_color| {
+        let Some(target_x) = i64::from(layout.x).checked_add(i64::from(px)) else { return; };
+        let Some(target_y) = i64::from(layout.y).checked_add(i64::from(py)) else { return; };
         if target_x < 0 || target_y < 0
             || target_x >= i64::from(image.width())
             || target_y >= i64::from(image.height())
