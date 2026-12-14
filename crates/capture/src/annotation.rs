@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail};
 use image::{Rgba, RgbaImage};
+use std::sync::Arc;
 
 /// A serializable-by-caller annotation operation in screenshot pixel coordinates.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -42,7 +43,7 @@ pub enum Annotation {
 /// The original pixels are retained and every preview is rendered from that source.
 #[derive(Debug, Clone)]
 pub struct AnnotationDocument {
-    original: RgbaImage,
+    original: Arc<RgbaImage>,
     operations: Vec<Annotation>,
     cursor: usize,
 }
@@ -59,7 +60,7 @@ impl AnnotationDocument {
 
     pub fn new(original: RgbaImage) -> Self {
         Self {
-            original,
+            original: Arc::new(original),
             operations: Vec::new(),
             cursor: 0,
         }
@@ -108,7 +109,7 @@ impl AnnotationDocument {
     }
 
     pub fn render(&self) -> Result<RgbaImage> {
-        let mut image = self.original.clone();
+        let mut image = self.original.as_ref().clone();
         apply_annotations(&mut image, self.operations())?;
         Ok(image)
     }
@@ -657,6 +658,14 @@ mod tests {
         assert_ne!(annotated, original);
         std::fs::remove_file(source).unwrap();
         std::fs::remove_file(output.path).unwrap();
+    }
+
+    #[test]
+    fn cloned_annotation_editors_share_the_immutable_original_image() {
+        let document = super::AnnotationDocument::new(RgbaImage::new(8, 8));
+        let first = super::AnnotationEditor::new(document);
+        let second = first.clone();
+        assert!(Arc::ptr_eq(&first.document.original, &second.document.original));
     }
 
     #[test]
