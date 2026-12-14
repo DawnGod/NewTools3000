@@ -71,7 +71,7 @@ impl eframe::App for NewToolsApp {
                 CoreEvent::TaskProgress { message, fraction, .. } => {
                     self.runtime_status = format!("{message}（{:.0}%）", fraction * 100.0);
                 }
-                CoreEvent::TaskFinished { .. } => self.runtime_status = "后台任务运行时自检通过".to_owned(),
+                CoreEvent::TaskFinished { .. } => self.runtime_status = "后台任务已完成".to_owned(),
                 CoreEvent::TaskCancelled { .. } => self.runtime_status = "后台任务已取消".to_owned(),
                 CoreEvent::TaskFailed { message, .. } => self.runtime_status = format!("后台任务失败：{message}"),
             }
@@ -98,6 +98,11 @@ impl eframe::App for NewToolsApp {
             }
         }
         self.tasks.retain(|task| !task.is_finished());
+        if self.config.clipboard_history_enabled
+            && self.clipboard_task.as_ref().is_some_and(|task| task.is_finished())
+        {
+            self.clipboard_status = "剪贴板监控已停止，请查看运行时诊断".to_owned();
+        }
 
         self.top_bar(ctx);
         self.sidebar(ctx);
