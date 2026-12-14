@@ -1,9 +1,9 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use gpui::{div, img, px, rgb, rgba, App, Context, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, KeyDownEvent, Point, Pixels, Render, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, AnyWindowHandle};
+use gpui::{div, img, px, rgb, rgba, App, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, KeyDownEvent, Point, Pixels, Render, Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, AnyWindowHandle, WindowHandle};
 use gpui::prelude::*;
 use gpui_platform::application;
-use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, desktop_selection_from_capture_window_points, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
+use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, DesktopPoint, DesktopSelectionSession, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
 use newtools_clipboard::{ClipboardEntry, ClipboardStore, set_clipboard_text, watch_clipboard_with_callback};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
 
@@ -76,96 +76,137 @@ struct RootView {
     region_height: u32,
 }
 
+struct SelectionOverlayCoordinator {
+    session: DesktopSelectionSession,
+    windows: Vec<WindowHandle<SelectionOverlay>>,
+    ready: bool,
+    finished: bool,
+}
+
 struct SelectionOverlay {
-    start: Option<Point<Pixels>>,
-    current: Point<Pixels>,
-    coordinate_map: newtools_capture::DisplayCoordinateMap,
+    coordinator: Entity<SelectionOverlayCoordinator>,
+    display_index: usize,
     runtime: Arc<CoreRuntime>,
     main_window: AnyWindowHandle,
+    _subscription: Subscription,
 }
 
 impl Render for SelectionOverlay {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let selection = self.start.map(|start| {
-            let left = start.x.min(self.current.x);
-            let top = start.y.min(self.current.y);
-            let width = (start.x - self.current.x).abs();
-            let height = (start.y - self.current.y).abs();
+        let state = self.coordinator.read(cx);
+        let ready = state.ready && !state.finished;
+        let segment = state.session.display_segments().ok()
+            .and_then(|segments| segments.into_iter().find(|(index, _)| *index == self.display_index))
+            .map(|(_, rect)| rect);
+        let selection = segment.map(|rect| {
             div()
                 .absolute()
-                .left(left)
-                .top(top)
-                .w(width)
-                .h(height)
+                .left(px(rect.x))
+                .top(px(rect.y))
+                .w(px(rect.width))
+                .h(px(rect.height))
                 .border_2()
                 .border_color(rgb(0x60a5fa))
                 .bg(rgba(0x2260a5fa))
         });
-
+        let coordinator = self.coordinator.clone();
+        let display_index = self.display_index;
         div()
             .size_full()
             .bg(rgba(0x990b1220))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _window, cx| {
-                this.start = Some(event.position);
-                this.current = event.position;
-                cx.notify();
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                let point = (event.position.x.as_f32(), event.position.y.as_f32());
+                coordinator.update(cx, |state, cx| {
+                    if state.ready && !state.finished && !state.session.is_active() {
+                        if let Err(error) = state.session.begin(display_index, point) {
+                            this.runtime.report_external(format!("capture-error:{error}"));
+                        }
+                        cx.notify();
+                    }
+                }).ok();
             }))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
-                if event.dragging() {
-                    this.current = event.position;
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
+                let point = (event.position.x.as_f32(), event.position.y.as_f32());
+                coordinator.update(cx, |state, cx| {
+                    if state.ready && !state.finished && state.session.is_active() {
+                        if let Err(error) = state.session.update(display_index, point) {
+                            this.runtime.report_external(format!("capture-error:{error}"));
+                        }
+                        cx.notify();
+                    }
+                }).ok();
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                let point = (event.position.x.as_f32(), event.position.y.as_f32());
+                let completed = this.coordinator.update(cx, |state, cx| {
+                    if !state.ready || state.finished || !state.session.is_active() {
+                        return None;
+                    }
+                    if let Err(error) = state.session.update(this.display_index, point) {
+                        state.session.cancel();
+                        state.finished = true;
+                        cx.notify();
+                        return Some(Err(error));
+                    }
+                    let result = state.session.finish();
+                    state.finished = true;
                     cx.notify();
+                    Some(result)
+                }).ok().flatten();
+                let windows = this.coordinator.read(cx).windows.clone();
+                for handle in windows {
+                    let _ = handle.update(cx, |_, overlay_window, _| overlay_window.remove_window());
                 }
-            }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, window, _cx| {
-                let Some(start) = this.start.take() else {
-                    let main_window = this.main_window;
-                    let _ = main_window.update(_cx, |_, main, _| main.activate_window());
-                    window.remove_window();
-                    return;
-                };
-                this.current = event.position;
-                let coordinate_map = this.coordinate_map;
-                let selection = desktop_selection_from_capture_window_points(
-                    (start.x.as_f32(), start.y.as_f32()),
-                    (event.position.x.as_f32(), event.position.y.as_f32()),
-                    &coordinate_map,
-                );
-                let runtime = this.runtime.clone();
-                match selection {
-                    Ok(selection) => {
-                        std::thread::spawn(move || {
-                            // Let the transparent overlay finish closing before reading the desktop.
-                            std::thread::sleep(Duration::from_millis(150));
-                            let message = match capture_desktop_region(
-                                newtools_capture::DesktopPoint { x: selection.x, y: selection.y },
-                                newtools_capture::DesktopPoint {
-                                    x: selection.x + selection.width as i32,
-                                    y: selection.y + selection.height as i32,
-                                },
-                            ) {
-                                Ok(output) => format!(
-                                    "capture-success:{} · {}×{} · {}",
-                                    output.path.display(), output.width, output.height, output.monitor_name
-                                ),
-                                Err(error) => format!("capture-error:{error}"),
-                            };
-                            runtime.report_external(message);
-                        });
-                    }
-                    Err(error) => {
-                        runtime.report_external(format!("capture-error:{error}"));
-                    }
-                }
+                let main_window = this.main_window;
+                let _ = main_window.update(cx, |_, main, _| main.activate_window());
                 window.remove_window();
+                if let Some(result) = completed {
+                    match result {
+                        Ok(selection) => {
+                            let runtime = this.runtime.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_millis(150));
+                                let end_x = i32::try_from(selection.width)
+                                    .ok().and_then(|width| selection.x.checked_add(width));
+                                let end_y = i32::try_from(selection.height)
+                                    .ok().and_then(|height| selection.y.checked_add(height));
+                                let message = match (end_x, end_y) {
+                                    (Some(x), Some(y)) => match capture_desktop_region(
+                                        DesktopPoint { x: selection.x, y: selection.y },
+                                        DesktopPoint { x, y },
+                                    ) {
+                                        Ok(output) => format!(
+                                            "capture-success:{} · {}×{} · {}",
+                                            output.path.display(), output.width, output.height, output.monitor_name
+                                        ),
+                                        Err(error) => format!("capture-error:{error}"),
+                                    },
+                                    _ => "capture-error:选区坐标溢出".to_owned(),
+                                };
+                                runtime.report_external(message);
+                            });
+                        }
+                        Err(error) => this.runtime.report_external(format!("capture-error:{error}")),
+                    }
+                }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key.eq_ignore_ascii_case("escape") {
+                    let windows = this.coordinator.read(cx).windows.clone();
+                    this.coordinator.update(cx, |state, cx| {
+                        state.session.cancel();
+                        state.finished = true;
+                        cx.notify();
+                    }).ok();
+                    for handle in windows {
+                        let _ = handle.update(cx, |_, overlay_window, _| overlay_window.remove_window());
+                    }
                     let main_window = this.main_window;
                     let _ = main_window.update(cx, |_, main, _| main.activate_window());
                     window.remove_window();
                 }
             }))
-            .child(
+            .when(ready && self.display_index == 0, |element| element.child(
                 div()
                     .absolute()
                     .top(px(20.0))
@@ -175,8 +216,8 @@ impl Render for SelectionOverlay {
                     .rounded_md()
                     .bg(rgb(0x1e293b))
                     .text_color(rgb(0xffffff))
-                    .child("主屏拖动选区 · 当前仅主屏显示遮罩 · 松开完成 · Esc 取消"),
-            )
+                    .child("拖动选择区域 · 可跨显示器 · 松开完成 · Esc 取消"),
+            ))
             .children(selection)
     }
 }
@@ -300,74 +341,117 @@ impl RootView {
     }
 
     fn open_selection_overlay(&mut self, main_window: AnyWindowHandle, cx: &mut Context<Self>) {
-        let Some(primary_display) = cx.primary_display() else {
-            self.capture_status = "无法获取主显示器信息".to_owned();
-            return;
-        };
-        let bounds = primary_display.bounds();
-        let display_id = primary_display.id();
         let displays = cx.displays();
-        let logical_displays: Vec<_> = displays
-            .iter()
-            .map(|display| {
-                let bounds = display.bounds();
-                LogicalDisplayBounds {
-                    x: bounds.origin.x.as_f32(),
-                    y: bounds.origin.y.as_f32(),
-                    width: bounds.size.width.as_f32(),
-                    height: bounds.size.height.as_f32(),
-                }
-            })
-            .collect();
-        let Some(primary_display_index) = displays
-            .iter()
-            .position(|display| display.id() == display_id)
-        else {
+        if displays.is_empty() {
+            self.capture_status = "无法获取显示器信息".to_owned();
+            return;
+        }
+        let logical_displays: Vec<_> = displays.iter().map(|display| {
+            let bounds = display.bounds();
+            LogicalDisplayBounds {
+                x: bounds.origin.x.as_f32(),
+                y: bounds.origin.y.as_f32(),
+                width: bounds.size.width.as_f32(),
+                height: bounds.size.height.as_f32(),
+            }
+        }).collect();
+        let Some(primary_display_index) = displays.iter().position(|display| {
+            cx.primary_display().is_some_and(|primary| primary.id() == display.id())
+        }) else {
             self.capture_status = "主显示器不在 GPUI 显示器快照中".to_owned();
             return;
         };
-        let coordinate_maps = match match_display_coordinate_maps(
-            &logical_displays,
-            &self.capturable_monitors,
-        ) {
+        let coordinate_maps = match match_display_coordinate_maps(&logical_displays, &self.capturable_monitors) {
             Ok(maps) => maps,
             Err(error) => {
                 self.capture_status = format!("无法建立完整的多显示器坐标映射：{error}");
                 return;
             }
         };
-        let Some(coordinate_map) = coordinate_maps.get(primary_display_index).copied() else {
-            self.capture_status = "主显示器坐标映射缺失".to_owned();
-            return;
+        let session = match DesktopSelectionSession::new(coordinate_maps) {
+            Ok(session) => session,
+            Err(error) => {
+                self.capture_status = format!("无法初始化多显示器选区：{error}");
+                return;
+            }
         };
-        let runtime = self.runtime.clone();
+        let coordinator = cx.new(|_| SelectionOverlayCoordinator {
+            session,
+            windows: Vec::new(),
+            ready: false,
+            finished: false,
+        });
         self.main_window_handle = Some(main_window);
-        self.capture_status = "在主屏拖动选择区域（当前仅主屏显示遮罩），松开完成，Esc 取消".to_owned();
-        let task = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Fullscreen(bounds)),
-                display_id: Some(display_id),
-                titlebar: None,
-                focus: true,
-                show: true,
-                kind: WindowKind::PopUp,
-                is_resizable: false,
-                is_minimizable: false,
-                window_background: WindowBackgroundAppearance::Transparent,
-                window_decorations: Some(WindowDecorations::Client),
-                ..Default::default()
-            },
-            move |_window, cx| {
-                let _ = main_window.update(cx, |_, main, _| main.minimize_window());
-                cx.new(|_| SelectionOverlay {
-                    start: None,
-                    current: Point::default(),
-                    coordinate_map,
-                    runtime,
-                    main_window,
-                })
-            },
-        );
+        self.capture_status = "正在准备所有显示器的选区遮罩…".to_owned();
+
+        let mut open_tasks = Vec::with_capacity(displays.len());
+        for (display_index, display) in displays.iter().enumerate() {
+            let bounds = display.bounds();
+            let display_id = display.id();
+            let coordinator_for_window = coordinator.clone();
+            let runtime = self.runtime.clone();
+            let primary = display_index == primary_display_index;
+            let task = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Fullscreen(bounds)),
+                    display_id: Some(display_id),
+                    titlebar: None,
+                    focus: primary,
+                    show: true,
+                    kind: WindowKind::PopUp,
+                    is_resizable: false,
+                    is_minimizable: false,
+                    window_background: WindowBackgroundAppearance::Transparent,
+                    window_decorations: Some(WindowDecorations::Client),
+                    ..Default::default()
+                },
+                move |_window, cx| {
+                    if primary {
+                        let _ = main_window.update(cx, |_, main, _| main.minimize_window());
+                    }
+                    let observed = coordinator_for_window.clone();
+                    cx.new(|cx| {
+                        let subscription = cx.observe(&observed, |_, _, cx| cx.notify());
+                        SelectionOverlay {
+                            coordinator: coordinator_for_window,
+                            display_index,
+                            runtime,
+                            main_window,
+                            _subscription: subscription,
+                        }
+                    })
+                },
+            );
+            open_tasks.push(task);
+        }
+
+        let coordinator_for_task = coordinator.clone();
+        let main_for_task = main_window;
+        let task = cx.spawn(async move |cx| {
+            let mut windows = Vec::with_capacity(open_tasks.len());
+            for open_task in open_tasks {
+                match open_task.await {
+                    Ok(handle) => windows.push(handle),
+                    Err(error) => {
+                        cx.update(|cx| {
+                            for handle in windows {
+                                let _ = handle.update(cx, |_, window, _| window.remove_window());
+                            }
+                            let _ = main_for_task.update(cx, |_, main, _| main.activate_window());
+                        });
+                        return Err(error);
+                    }
+                }
+            }
+            cx.update(|cx| {
+                coordinator_for_task.update(cx, |state, cx| {
+                    state.windows = windows;
+                    state.ready = true;
+                    cx.notify();
+                });
+            });
+            Ok(())
+        });
         self.overlay_open_task = Some(Box::new(task));
     }
 
