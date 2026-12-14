@@ -208,13 +208,33 @@ impl RootView {
 }
 
 impl Render for RootView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dark = match self.config.theme {
+            ThemeMode::Dark => true,
+            ThemeMode::Light => false,
+            ThemeMode::System => matches!(
+                window.appearance(),
+                gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+            ),
+        };
+        let (background, panel, border, foreground, muted, secondary, accent, panel_border) =
+            if dark {
+                (
+                    background, panel, border, foreground,
+                    muted, secondary, accent, panel_border,
+                )
+            } else {
+                (
+                    rgb(0xf4f6f9), rgb(0xffffff), rgb(0xd9dee7), rgb(0x202733),
+                    rgb(0x667085), rgb(0x475467), rgb(0xe6ebf2), rgb(0xe1e6ee),
+                )
+            };
         div()
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(0x11151c))
-            .text_color(rgb(0xe6eaf0))
+            .bg(background)
+            .text_color(foreground)
             .child(
                 div()
                     .flex()
@@ -223,7 +243,7 @@ impl Render for RootView {
                     .px_6()
                     .py_4()
                     .border_b_1()
-                    .border_color(rgb(0x29313d))
+                    .border_color(border)
                     .child(
                         div()
                             .flex()
@@ -232,14 +252,14 @@ impl Render for RootView {
                             .child("NewTools3000")
                             .child(
                                 div()
-                                    .text_color(rgb(0x8290a3))
+                                    .text_color(muted)
                                     .child("GPUI"),
                             ),
                     )
                     .child(
                         div()
                             .text_sm()
-                            .text_color(rgb(0x8290a3))
+                            .text_color(muted)
                             .child("Rust · GPUI"),
                     ),
             )
@@ -256,13 +276,13 @@ impl Render for RootView {
                             .p_4()
                             .gap_2()
                             .border_r_1()
-                            .border_color(rgb(0x29313d))
+                            .border_color(border)
                             .child(
                                 div()
                                     .px_3()
                                     .py_2()
                                     .text_xs()
-                                    .text_color(rgb(0x8290a3))
+                                    .text_color(muted)
                                     .child("工作空间"),
                             )
                             .child(self.navigation_button("总览", AppPage::Overview, "nav-overview", cx))
@@ -273,7 +293,7 @@ impl Render for RootView {
                                     .pt_4()
                                     .pb_2()
                                     .text_xs()
-                                    .text_color(rgb(0x8290a3))
+                                    .text_color(muted)
                                     .child("工具"),
                             )
                             .child(self.navigation_button("截图与录屏", AppPage::Capture, "nav-capture", cx))
@@ -300,7 +320,7 @@ impl Render for RootView {
                             )
                             .child(
                                 div()
-                                    .text_color(rgb(0xaab5c4))
+                                    .text_color(secondary)
                                     .child(self.page.description()),
                             )
                             .when(self.page == AppPage::Overview, |content| {
@@ -309,14 +329,14 @@ impl Render for RootView {
                                         .mt_4()
                                         .p_5()
                                         .rounded_lg()
-                                        .bg(rgb(0x1b2430))
+                                        .bg(panel)
                                         .border_1()
-                                        .border_color(rgb(0x303d4e))
+                                        .border_color(panel_border)
                                         .gap_2()
                                         .child("GPUI 迁移第一阶段")
                                         .child(
                                             div()
-                                                .text_color(rgb(0xaab5c4))
+                                                .text_color(secondary)
                                                 .child("桌面窗口、基础布局和交互式导航已经建立。接下来将逐步迁移已有 Core 能力，而不是先堆叠未接通的功能入口。"),
                                         ),
                                 )
@@ -330,17 +350,17 @@ impl Render for RootView {
                                             div()
                                                 .p_4()
                                                 .rounded_lg()
-                                                .bg(rgb(0x1b2430))
+                                                .bg(panel)
                                                 .border_1()
-                                                .border_color(rgb(0x303d4e))
-                                                .text_color(rgb(0xaab5c4))
+                                                .border_color(panel_border)
+                                                .text_color(secondary)
                                                 .child(format!("{}  ·  {}", self.clipboard_status, self.watch_status)),
                                         )
                                         .when(self.clipboard_entries.is_empty(), |list| {
                                             list.child(
                                                 div()
                                                     .p_5()
-                                                    .text_color(rgb(0x8290a3))
+                                                    .text_color(muted)
                                                     .child("暂无已保存的文本记录"),
                                             )
                                         })
@@ -348,12 +368,12 @@ impl Render for RootView {
                                             div()
                                                 .p_4()
                                                 .rounded_lg()
-                                                .bg(rgb(0x1b2430))
+                                                .bg(panel)
                                                 .border_1()
-                                                .border_color(rgb(0x303d4e))
+                                                .border_color(panel_border)
                                                 .gap_2()
                                                 .child(entry.preview.clone())
-                                                .child(div().text_xs().text_color(rgb(0x8290a3)).child(format!(
+                                                .child(div().text_xs().text_color(muted).child(format!(
                                                     "{} 字符 · {}",
                                                     entry.text_length,
                                                     if entry.pinned { "已固定" } else { "普通记录" }
@@ -382,9 +402,9 @@ impl Render for RootView {
                                         .mt_4()
                                         .p_5()
                                         .rounded_lg()
-                                        .bg(rgb(0x1b2430))
+                                        .bg(panel)
                                         .border_1()
-                                        .border_color(rgb(0x303d4e))
+                                        .border_color(panel_border)
                                         .gap_3()
                                         .child(format!("配置状态：{}", self.config_status))
                                         .child(format!("配置文件：{}", self.config_path))
@@ -423,7 +443,7 @@ impl Render for RootView {
                                                 .px_3()
                                                 .py_2()
                                                 .rounded_md()
-                                                .bg(rgb(0x29364a))
+                                                .bg(accent)
                                                 .child(if self.config.clipboard_history_enabled { "关闭剪贴板监听" } else { "启用剪贴板监听" })
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.config.clipboard_history_enabled = !this.config.clipboard_history_enabled;
@@ -440,13 +460,13 @@ impl Render for RootView {
                                         .child(
                                             div()
                                                 .text_xs()
-                                                .text_color(rgb(0x8290a3))
+                                                .text_color(muted)
                                                 .child("启用后仅记录文本内容；关闭时会取消后台监听。设置会立即保存。"),
                                         )
                                         .child(
                                             div()
                                                 .text_xs()
-                                                .text_color(rgb(0x8290a3))
+                                                .text_color(muted)
                                                 .child("主题和语言目前保存为偏好值；开机启动、托盘及系统通知的操作系统集成尚未接入。"),
                                         ),
                                 )
@@ -457,14 +477,14 @@ impl Render for RootView {
                                         .mt_4()
                                         .p_5()
                                         .rounded_lg()
-                                        .bg(rgb(0x1b2430))
+                                        .bg(panel)
                                         .border_1()
-                                        .border_color(rgb(0x303d4e))
+                                        .border_color(panel_border)
                                         .gap_2()
                                         .child("尚未接入")
                                         .child(
                                             div()
-                                                .text_color(rgb(0xaab5c4))
+                                                .text_color(secondary)
                                                 .child("当前页面仅展示开发状态，不提供虚假的操作入口。功能完成并通过验收后才会开放交互。"),
                                         ),
                                 )
