@@ -9,7 +9,8 @@ use rusqlite::{Connection, params};
 #[derive(Debug, Clone)]
 pub struct ClipboardEntry {
     pub id: i64,
-    pub text: String,
+    pub preview: String,
+    pub text_length: usize,
     pub captured_at: i64,
     pub pinned: bool,
 }
@@ -72,7 +73,7 @@ impl ClipboardStore {
 
     pub fn list(&self, limit: usize) -> Result<Vec<ClipboardEntry>> {
         let mut statement = self.connection.prepare(
-            "SELECT id, text, captured_at, pinned
+            "SELECT id, substr(text, 1, 256), length(text), captured_at, pinned
              FROM clipboard_entries
              ORDER BY pinned DESC, captured_at DESC
              LIMIT ?1"
@@ -80,12 +81,22 @@ impl ClipboardStore {
         let rows = statement.query_map([limit.min(500) as i64], |row| {
             Ok(ClipboardEntry {
                 id: row.get(0)?,
-                text: row.get(1)?,
-                captured_at: row.get(2)?,
-                pinned: row.get::<_, i64>(3)? != 0,
+                preview: row.get(1)?,
+                text_length: row.get::<_, i64>(2)? as usize,
+                captured_at: row.get(3)?,
+                pinned: row.get::<_, i64>(4)? != 0,
             })
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>().context("Unable to read clipboard history")
+    }
+
+
+    pub fn get_text(&self, id: i64) -> Result<String> {
+        self.connection.query_row(
+            "SELECT text FROM clipboard_entries WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        ).context("Clipboard entry no longer exists")
     }
 
     pub fn set_pinned(&self, id: i64, pinned: bool) -> Result<()> {
@@ -144,7 +155,9 @@ mod tests {
         let store = ClipboardStore::open(directory.path().join("history.db")).unwrap();
         assert!(store.add_text("hello").unwrap());
         assert!(store.add_text("hello").unwrap());
-        assert_eq!(store.list(20).unwrap().len(), 1);
+        let entries = store.list(20).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(store.get_text(entries[0].id).unwrap(), "hello");
     }
 
     #[test]
