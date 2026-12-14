@@ -1,7 +1,7 @@
 use egui::{Align, Color32, Context, Layout, RichText, Sense, Stroke, Vec2};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle};
-use crossbeam_channel::Receiver;
 use newtools_search::{SearchOptions, SearchResult, SearchSummary, search_files};
+use crossbeam_channel::Receiver;
 use std::sync::mpsc::{self, Receiver as SearchReceiver, TryRecvError};
 
 use crate::{modules::{self, ModuleStatus, Page}, theme};
@@ -15,6 +15,10 @@ pub struct NewToolsApp {
     events: Receiver<CoreEvent>,
     tasks: Vec<TaskHandle>,
     runtime_status: String,
+    search_query: String,
+    search_results: Vec<SearchResult>,
+    search_receiver: Option<SearchReceiver<Result<SearchSummary, String>>>,
+    search_status: String,
 }
 
 impl Default for NewToolsApp {
@@ -34,6 +38,10 @@ impl Default for NewToolsApp {
             events,
             tasks: Vec::new(),
             runtime_status: "后台任务运行时已就绪".to_owned(),
+            search_query: String::new(),
+            search_results: Vec::new(),
+            search_receiver: None,
+            search_status: "输入关键词后开始搜索用户目录".to_owned(),
         }
     }
 }
@@ -51,12 +59,35 @@ impl eframe::App for NewToolsApp {
                 CoreEvent::TaskFailed { message, .. } => self.runtime_status = format!("后台任务失败：{message}"),
             }
         }
-        let completion = self.search_receiver.as_ref().and_then(|receiver| match receiver.try_recv() {\n            Ok(result) => Some(result),\n            Err(TryRecvError::Disconnected) => Some(Err("搜索任务通道已关闭".to_owned())),\n            Err(TryRecvError::Empty) => None,\n        });\n        if let Some(result) = completion {\n            self.search_receiver = None;\n            match result {\n                Ok(summary) => {\n                    self.search_status = format!("扫描 {} 个条目，找到 {} 个匹配项{}", summary.scanned_entries, summary.results.len(), if summary.truncated { "（已截取前 100 项）" } else { "" });\n                    self.search_results = summary.results;\n                }\n                Err(error) => self.search_status = format!("搜索失败：{error}"),\n            }\n        }\n        self.tasks.retain(|task| !task.is_finished());
+
+        let completion = self.search_receiver.as_ref().and_then(|receiver| match receiver.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Disconnected) => Some(Err("搜索任务通道已关闭".to_owned())),
+            Err(TryRecvError::Empty) => None,
+        });
+        if let Some(result) = completion {
+            self.search_receiver = None;
+            match result {
+                Ok(summary) => {
+                    self.search_status = format!(
+                        "扫描 {} 个条目，找到 {} 个匹配项{}",
+                        summary.scanned_entries,
+                        summary.results.len(),
+                        if summary.truncated { "（已截取前 100 项）" } else { "" }
+                    );
+                    self.search_results = summary.results;
+                }
+                Err(error) => self.search_status = format!("搜索失败：{error}"),
+            }
+        }
+        self.tasks.retain(|task| !task.is_finished());
+
         self.top_bar(ctx);
         self.sidebar(ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::same(28)))
             .show(ctx, |ui| self.content(ui));
+
         if self.show_about {
             egui::Window::new("关于 NewTools3000")
                 .collapsible(false)
@@ -66,7 +97,7 @@ impl eframe::App for NewToolsApp {
                     ui.label(RichText::new("NewTools3000").size(20.0).strong());
                     ui.label("Rust + egui 重构版本");
                     ui.label("独立实现，不修改原 Tools3000 仓库。");
-                    ui.label(RichText::new("当前阶段：基础 UI 与 Rust Core").color(theme::MUTED));
+                    ui.label(RichText::new("当前阶段：egui、Rust Core 与文件搜索").color(theme::MUTED));
                 });
         }
     }
@@ -93,7 +124,9 @@ impl NewToolsApp {
         egui::SidePanel::left("navigation")
             .exact_width(232.0)
             .resizable(false)
-            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin { left: 14, right: 14, top: 22, bottom: 18 }))
+            .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin {
+                left: 14, right: 14, top: 22, bottom: 18,
+            }))
             .show(ctx, |ui| {
                 ui.label(RichText::new("工作台").size(11.0).strong().color(theme::MUTED));
                 ui.add_space(10.0);
@@ -118,9 +151,13 @@ impl NewToolsApp {
         let fill = if selected { Color32::from_rgb(39, 66, 103) } else { Color32::TRANSPARENT };
         let response = ui.add_sized(
             Vec2::new(ui.available_width(), 38.0),
-            egui::Button::new(RichText::new(format!("{icon}    {title}")).size(13.0)
-                .color(if selected { Color32::WHITE } else { theme::MUTED }))
-                .fill(fill).stroke(Stroke::NONE),
+            egui::Button::new(
+                RichText::new(format!("{icon}    {title}"))
+                    .size(13.0)
+                    .color(if selected { Color32::WHITE } else { theme::MUTED }),
+            )
+            .fill(fill)
+            .stroke(Stroke::NONE),
         );
         if response.clicked() { self.page = page; }
     }
@@ -128,7 +165,8 @@ impl NewToolsApp {
     fn content(&mut self, ui: &mut egui::Ui) {
         match self.page {
             Page::Overview => self.overview(ui),
-            Page::Settings => self.settings(ui),\n            Page::Search => self.search_page(ui),
+            Page::Search => self.search_page(ui),
+            Page::Settings => self.settings(ui),
             page => self.module_page(ui, page),
         }
     }
@@ -142,16 +180,18 @@ impl NewToolsApp {
 
     fn overview(&mut self, ui: &mut egui::Ui) {
         Self::page_heading(ui, "欢迎使用 NewTools3000", "把日常桌面效率工具整合到一个轻量、原生的工作空间。");
-        egui::Frame::new().fill(theme::PANEL_ALT).corner_radius(12).inner_margin(22)
-            .stroke(Stroke::new(1.0, theme::BORDER)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("Tools3000，重新构建").size(22.0).strong());
-                        ui.add_space(8.0);
-                        ui.label(RichText::new("以 Rust 为核心，以 egui 为界面。保留成熟的原生能力，逐步替换旧架构。").color(theme::MUTED));
-                        ui.add_space(12.0);
-                        if ui.button("查看功能模块  →").clicked() { self.page = Page::Search; }
-                    });
+        egui::Frame::new()
+            .fill(theme::PANEL_ALT)
+            .corner_radius(12)
+            .inner_margin(22)
+            .stroke(Stroke::new(1.0, theme::BORDER))
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("Tools3000，重新构建").size(22.0).strong());
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("以 Rust 为核心，以 egui 为界面。保留成熟的原生能力，逐步替换旧架构。").color(theme::MUTED));
+                    ui.add_space(12.0);
+                    if ui.button("查看功能模块  →").clicked() { self.page = Page::Search; }
                 });
             });
         ui.add_space(24.0);
@@ -172,8 +212,11 @@ impl NewToolsApp {
 
     fn module_card(&mut self, ui: &mut egui::Ui, module: &modules::ModuleInfo) {
         let width = (ui.available_width() - 28.0) / 3.0;
-        let response = egui::Frame::new().fill(theme::PANEL).corner_radius(10)
-            .stroke(Stroke::new(1.0, theme::BORDER)).inner_margin(15)
+        let response = egui::Frame::new()
+            .fill(theme::PANEL)
+            .corner_radius(10)
+            .stroke(Stroke::new(1.0, theme::BORDER))
+            .inner_margin(15)
             .show(ui, |ui| {
                 ui.set_min_size(Vec2::new(width.max(150.0), 105.0));
                 ui.horizontal(|ui| {
@@ -193,14 +236,12 @@ impl NewToolsApp {
         if response.response.interact(Sense::click()).clicked() { self.page = module.page; }
     }
 
-
     fn start_search(&mut self) {
         let query = self.search_query.trim().to_owned();
         if query.is_empty() {
             self.search_status = "请输入要查找的文件名或路径片段".to_owned();
             return;
         }
-
         for task in &self.tasks {
             task.cancel();
         }
@@ -225,20 +266,15 @@ impl NewToolsApp {
                     .desired_width(480.0),
             );
             let enter = response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            if ui.button("搜索").clicked() || enter {
-                self.start_search();
-            }
+            if ui.button("搜索").clicked() || enter { self.start_search(); }
             if ui.button("取消").clicked() {
-                for task in &self.tasks {
-                    task.cancel();
-                }
+                for task in &self.tasks { task.cancel(); }
                 self.search_status = "正在取消搜索…".to_owned();
             }
         });
         ui.add_space(10.0);
         ui.label(RichText::new(&self.search_status).size(12.0).color(theme::MUTED));
         ui.add_space(12.0);
-
         egui::Frame::new()
             .fill(theme::PANEL)
             .corner_radius(10)
@@ -275,11 +311,16 @@ impl NewToolsApp {
                 }
             });
     }
-\n    fn module_page(&mut self, ui: &mut egui::Ui, page: Page) {
+
+    fn module_page(&mut self, ui: &mut egui::Ui, page: Page) {
         if let Some(module) = modules::module_for(page) {
             Self::page_heading(ui, module.title, module.subtitle);
-            egui::Frame::new().fill(theme::PANEL).corner_radius(12).stroke(Stroke::new(1.0, theme::BORDER))
-                .inner_margin(22).show(ui, |ui| {
+            egui::Frame::new()
+                .fill(theme::PANEL)
+                .corner_radius(12)
+                .stroke(Stroke::new(1.0, theme::BORDER))
+                .inner_margin(22)
+                .show(ui, |ui| {
                     let (status, color) = match module.status {
                         ModuleStatus::EnginePending => ("核心引擎尚未接入", theme::AMBER),
                         ModuleStatus::NeedsWindowsBackend => ("等待 Windows 原生后端", theme::AMBER),
@@ -293,8 +334,12 @@ impl NewToolsApp {
 
     fn settings(&mut self, ui: &mut egui::Ui) {
         Self::page_heading(ui, "设置", "应用配置与运行时诊断。");
-        egui::Frame::new().fill(theme::PANEL).corner_radius(12).stroke(Stroke::new(1.0, theme::BORDER))
-            .inner_margin(20).show(ui, |ui| {
+        egui::Frame::new()
+            .fill(theme::PANEL)
+            .corner_radius(12)
+            .stroke(Stroke::new(1.0, theme::BORDER))
+            .inner_margin(20)
+            .show(ui, |ui| {
                 ui.label(RichText::new("配置存储").strong());
                 if let Some(store) = &self.config_store {
                     ui.label(RichText::new(store.path().display().to_string()).size(11.0).color(theme::MUTED));
