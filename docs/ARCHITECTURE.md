@@ -44,10 +44,11 @@ C++ may be retained only when a mature or performance-sensitive subsystem makes 
 ## Current implementation
 
 - GPUI application entry point, main window and interactive page navigation.
+- Settings view reads the persisted Core configuration at startup and presents the actual saved values; editing and live application are not yet connected.
 - Rust Core configuration persistence with schema versioning and atomic file replacement.
 - Background task runtime with progress events, cancellation and panic isolation.
 - Basic fuzzy filename/folder search with cancellation. Its product scope is frozen.
-- Local text clipboard history backed by SQLite, including deduplication, pinning and deletion. Recording is opt-in and disabled by default.
+- Local text clipboard history backed by SQLite, including deduplication, pinning and deletion. The GPUI clipboard page can read and display an existing local history database; automatic system clipboard monitoring is not yet connected. Recording remains opt-in and disabled by default.
 - Basic CLI search command and read-only stdio MCP search tool.
 
 A feature is not considered integrated merely because its crate exists or a navigation item is visible. UI pages must clearly distinguish implemented behavior from planned work and must not expose fake operations.
