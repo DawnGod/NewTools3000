@@ -13,7 +13,7 @@ pub enum ThemeMode {
     System,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub schema_version: u32,
@@ -121,13 +121,3 @@ mod tests {
     }
 }
 
-impl PartialEq for AppConfig {
-    fn eq(&self, other: &Self) -> bool {
-        self.schema_version == other.schema_version
-            && self.theme == other.theme
-            && self.launch_at_login == other.launch_at_login
-            && self.minimize_to_tray == other.minimize_to_tray
-            && self.show_system_notifications == other.show_system_notifications
-            && self.language == other.language
-    }
-}
