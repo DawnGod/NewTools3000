@@ -26,6 +26,7 @@ pub struct NewToolsApp {
     clipboard_task: Option<TaskHandle>,
     clipboard_entries: Vec<ClipboardEntry>,
     clipboard_status: String,
+    last_clipboard_refresh: Instant,
 }
 
 impl Default for NewToolsApp {
@@ -55,6 +56,7 @@ impl Default for NewToolsApp {
             clipboard_task: None,
             clipboard_entries: Vec::new(),
             clipboard_status: "剪贴板历史默认关闭".to_owned(),
+            last_clipboard_refresh: Instant::now(),
         };
         if app.config.clipboard_history_enabled {
             app.start_clipboard_monitor();
