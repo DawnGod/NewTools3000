@@ -2,6 +2,13 @@ use anyhow::{Context, Result, bail};
 use image::{Rgba, RgbaImage};
 use std::sync::{Arc, Mutex, OnceLock};
 
+/// Font emphasis options shared by text annotation editing operations.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TextEmphasis {
+    pub bold: bool,
+    pub italic: bool,
+}
+
 /// A serializable-by-caller annotation operation in screenshot pixel coordinates.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Annotation {
@@ -717,19 +724,20 @@ impl AnnotationEditor {
             Some(Annotation::Text { bold, italic, .. }) => (*bold, *italic),
             _ => bail!("选中的标注不是文字，或已不存在"),
         };
-        self.update_text_annotation_with_style(index, text, font_size, max_width, color, bold, italic)
+        self.update_text_annotation_with_style(index, text, font_size, max_width, color, TextEmphasis { bold, italic })
     }
 
     /// Update content and font emphasis together as one undoable edit.
     pub fn update_text_annotation_with_style(
         &mut self, index: usize, text: String, font_size: u16, max_width: u32,
-        color: [u8; 4], bold: bool, italic: bool,
+        color: [u8; 4], emphasis: TextEmphasis,
     ) -> Result<()> {
         let Some(Annotation::Text { x, y, .. }) = self.document.operations().get(index) else {
             bail!("选中的标注不是文字，或已不存在");
         };
         self.document.replace(index, Annotation::Text {
-            x: *x, y: *y, text, font_size, max_width, color, bold, italic,
+            x: *x, y: *y, text, font_size, max_width, color,
+            bold: emphasis.bold, italic: emphasis.italic,
         })
     }
 
@@ -853,7 +861,7 @@ mod tests {
     fn text_emphasis_survives_edit_move_duplicate_and_history() {
         let mut editor = super::AnnotationEditor::new(super::AnnotationDocument::new(RgbaImage::new(160, 100)));
         editor.add_text((8, 8), "styled".to_owned(), 20, 120).unwrap();
-        editor.update_text_annotation_with_style(0, "styled text".to_owned(), 22, 110, [20, 80, 220, 255], true, true).unwrap();
+        editor.update_text_annotation_with_style(0, "styled text".to_owned(), 22, 110, [20, 80, 220, 255], super::TextEmphasis { bold: true, italic: true }).unwrap();
         assert!(matches!(editor.document().operations()[0], Annotation::Text { bold: true, italic: true, .. }));
 
         editor.move_text_annotation(0, (16, 18)).unwrap();

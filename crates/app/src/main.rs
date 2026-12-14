@@ -3,7 +3,7 @@ use std::{cell::RefCell, ops::Range, path::PathBuf, rc::Rc, sync::{Arc, Mutex, a
 use gpui::{Bounds, Pixels, canvas, div, img, px, rgb, rgba, App, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, KeyDownEvent, Render, Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, AnyWindowHandle, WindowHandle, FocusHandle, InputHandler, ShapedLine, TextRun, UTF16Selection, Point as GpuiPoint};
 use gpui::prelude::*;
 use gpui_platform::application;
-use newtools_capture::annotation::{Annotation, AnnotationCanvasTransform, AnnotationDocument, AnnotationEditor, AnnotationTool};
+use newtools_capture::annotation::{Annotation, AnnotationCanvasTransform, AnnotationDocument, AnnotationEditor, AnnotationTool, TextEmphasis};
 use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, DesktopPoint, DesktopSelectionSession, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
 use newtools_clipboard::{ClipboardEntry, ClipboardStore, set_clipboard_text, watch_clipboard_with_callback};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
@@ -721,7 +721,7 @@ impl RootView {
                 let color = editor.color();
                 editor.update_text_annotation_with_style(
                     index, text, self.annotation_text_font_size, width, color,
-                    self.annotation_text_bold, self.annotation_text_italic,
+                    TextEmphasis { bold: self.annotation_text_bold, italic: self.annotation_text_italic },
                 )?;
                 Ok(width)
             });
