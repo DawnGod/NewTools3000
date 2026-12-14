@@ -952,7 +952,8 @@ mod tests {
 
     #[test]
     fn unique_capture_file_creation_never_overwrites_existing_capture() {
-        let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let directory = std::env::temp_dir().join(format!("newtools-capture-test-{}-{timestamp}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
 
