@@ -637,7 +637,7 @@ impl Render for RootView {
                                                             this.start_region_capture();
                                                             cx.notify();
                                                         })),
-                                                ),
+                                                )
                                                 .child(
                                                     div()
                                                         .id("capture-drag-selection")
