@@ -4,7 +4,16 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use xcap::Monitor;
+use xcap::{Monitor, Window};
+
+#[derive(Debug, Clone)]
+pub struct WindowInfo {
+    pub id: u32,
+    pub title: String,
+    pub app_name: String,
+    pub width: u32,
+    pub height: u32,
+}
 
 #[derive(Debug, Clone)]
 pub struct CaptureOutput {
@@ -12,6 +21,46 @@ pub struct CaptureOutput {
     pub width: u32,
     pub height: u32,
     pub monitor_name: String,
+}
+
+pub fn list_capturable_windows() -> Result<Vec<WindowInfo>> {
+    let mut result = Vec::new();
+    for window in Window::all().context("无法枚举应用窗口")? {
+        if window.is_minimized().unwrap_or(true) {
+            continue;
+        }
+        let width = window.width().unwrap_or(0);
+        let height = window.height().unwrap_or(0);
+        if width == 0 || height == 0 {
+            continue;
+        }
+        let title = window.title().unwrap_or_default().trim().to_owned();
+        if title.is_empty() {
+            continue;
+        }
+        result.push(WindowInfo {
+            id: window.id().context("无法读取窗口标识")?,
+            title,
+            app_name: window.app_name().unwrap_or_default(),
+            width,
+            height,
+        });
+    }
+    Ok(result)
+}
+
+pub fn capture_window_by_id(window_id: u32) -> Result<CaptureOutput> {
+    let window = Window::all()
+        .context("无法枚举应用窗口")?
+        .into_iter()
+        .find(|window| window.id().ok() == Some(window_id))
+        .context("目标窗口已关闭或不再可用，请刷新窗口列表")?;
+    if window.is_minimized().unwrap_or(true) {
+        bail!("目标窗口已最小化，无法截图");
+    }
+    let title = window.title().unwrap_or_else(|_| "Application Window".to_owned());
+    let image = window.capture_image().context("窗口截图失败。窗口可能已关闭或系统拒绝捕获")?;
+    save_capture(image, title)
 }
 
 pub fn capture_primary_screen() -> Result<CaptureOutput> {
