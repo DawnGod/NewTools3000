@@ -84,6 +84,8 @@ struct RootView {
     annotation_text_position: Option<(u32, u32)>,
     annotation_text_font_size: u16,
     annotation_text_max_width: u32,
+    annotation_text_bold: bool,
+    annotation_text_italic: bool,
     capturable_windows: Vec<WindowInfo>,
     window_status: String,
     capturable_monitors: Vec<MonitorInfo>,
@@ -652,13 +654,13 @@ impl RootView {
         let selected = self.annotation_editor.lock().ok().and_then(|state| {
             let editor = state.as_ref()?;
             match editor.document().operations().get(index)? {
-                Annotation::Text { x, y, text, font_size, max_width, color } => {
-                    Some((*x, *y, text.clone(), *font_size, *max_width, *color))
+                Annotation::Text { x, y, text, font_size, max_width, color, bold, italic } => {
+                    Some((*x, *y, text.clone(), *font_size, *max_width, *color, *bold, *italic))
                 }
                 _ => None,
             }
         });
-        let Some((x, y, text, font_size, max_width, color)) = selected else {
+        let Some((x, y, text, font_size, max_width, color, bold, italic)) = selected else {
             self.annotation_selected_text = None;
             self.annotation_text_position = None;
             self.annotation_status = "所选文字标注不存在或已被删除".to_owned();
@@ -671,6 +673,8 @@ impl RootView {
         self.annotation_text_move_armed = false;
         self.annotation_text_font_size = font_size;
         self.annotation_text_max_width = max_width;
+        self.annotation_text_bold = bold;
+        self.annotation_text_italic = italic;
         if let Ok(mut input) = self.annotation_text_input.lock() {
             input.text = text;
             let end = utf16_len(&input.text);
@@ -711,7 +715,10 @@ impl RootView {
                 };
                 let width = self.annotation_text_max_width.min(image_width.saturating_sub(current_x)).max(1);
                 let color = editor.color();
-                editor.update_text_annotation(index, text, self.annotation_text_font_size, width, color)?;
+                editor.update_text_annotation_with_style(
+                    index, text, self.annotation_text_font_size, width, color,
+                    self.annotation_text_bold, self.annotation_text_italic,
+                )?;
                 Ok(width)
             });
         match result {
@@ -791,6 +798,16 @@ impl RootView {
             }
             Err(error) => self.annotation_status = format!("调整文字图层失败：{error}"),
         }
+    }
+
+    fn toggle_selected_text_style(&mut self, bold: bool) {
+        if self.annotation_selected_text.is_none() {
+            self.annotation_status = "请先选择文字标注，再调整字体样式".to_owned();
+            return;
+        }
+        if bold { self.annotation_text_bold = !self.annotation_text_bold; }
+        else { self.annotation_text_italic = !self.annotation_text_italic; }
+        self.annotation_status = "字体样式已更改，点击“应用修改”写入标注历史".to_owned();
     }
 
     fn delete_selected_text(&mut self) {
@@ -2138,6 +2155,15 @@ impl Render for RootView {
                                                     .child(div().id("annotation-text-size-value").child(self.annotation_text_font_size.to_string()))
                                                     .child(div().id("annotation-text-size-plus").px_3().py_2().rounded_md().bg(panel_border).child("+")
                                                         .on_click(cx.listener(|this, _, _, cx| { this.adjust_annotation_text_size(true); cx.notify(); })))
+                                                    .child(div().flex().items_center().gap_2()
+                                                        .child(div().id("annotation-text-bold").px_3().py_2().rounded_md()
+                                                            .bg(if self.annotation_text_bold { accent } else { panel_border })
+                                                            .child("B 粗体")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.toggle_selected_text_style(true); cx.notify(); })))
+                                                        .child(div().id("annotation-text-italic").px_3().py_2().rounded_md()
+                                                            .bg(if self.annotation_text_italic { accent } else { panel_border })
+                                                            .child("I 斜体")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.toggle_selected_text_style(false); cx.notify(); }))))
                                                     .child("文本宽度")
                                                     .child(div().id("annotation-text-width-minus").px_3().py_2().rounded_md().bg(panel_border).child("−")
                                                         .on_click(cx.listener(|this, _, _, cx| { this.adjust_annotation_text_width(false); cx.notify(); })))
@@ -2521,6 +2547,8 @@ fn main() {
                     annotation_text_position: None,
                     annotation_text_font_size: 24,
                     annotation_text_max_width: 480,
+                    annotation_text_bold: false,
+                    annotation_text_italic: false,
                     capturable_windows: Vec::new(),
                     window_status: "尚未刷新窗口列表".to_owned(),
                     capturable_monitors: Vec::new(),

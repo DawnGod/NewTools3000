@@ -45,6 +45,10 @@ pub enum Annotation {
         font_size: u16,
         max_width: u32,
         color: [u8; 4],
+        #[serde(default)]
+        bold: bool,
+        #[serde(default)]
+        italic: bool,
     },
 }
 
@@ -223,7 +227,7 @@ pub fn apply_annotations(image: &mut RgbaImage, annotations: &[Annotation]) -> R
             Annotation::Number { center, value, color } => {
                 draw_number(image, *center, *value, Rgba(*color));
             }
-            Annotation::Text { x, y, text, font_size, max_width, color } => {
+            Annotation::Text { x, y, text, font_size, max_width, color, bold, italic } => {
                 let renderer = TEXT_RENDERER.get_or_init(|| {
                     Mutex::new((cosmic_text::FontSystem::new(), cosmic_text::SwashCache::new()))
                 });
@@ -238,6 +242,8 @@ pub fn apply_annotations(image: &mut RgbaImage, annotations: &[Annotation]) -> R
                         font_size: *font_size,
                         max_width: *max_width,
                         color: *color,
+                        bold: *bold,
+                        italic: *italic,
                     },
                     font_system,
                     cache,
@@ -285,7 +291,7 @@ fn validate_annotation(image: &RgbaImage, annotation: &Annotation) -> Result<()>
                 bail!("序号标注必须为 1–99，且标记完整位于截图范围内");
             }
         }
-        Annotation::Text { x, y, text, font_size, max_width, color } => {
+        Annotation::Text { x, y, text, font_size, max_width, color, .. } => {
             let line_count = text.lines().count();
             if *x >= image_width || *y >= image_height
                 || text.trim().is_empty()
@@ -318,6 +324,8 @@ struct TextLayout {
     font_size: u16,
     max_width: u32,
     color: [u8; 4],
+    bold: bool,
+    italic: bool,
 }
 
 /// Rasterize a text annotation through COSMIC Text. It performs shaping and
@@ -338,7 +346,10 @@ fn draw_text(
     );
     let mut buffer = buffer.borrow_with(font_system);
     buffer.set_size(Some(layout.max_width as f32), Some(available_height as f32));
-    buffer.set_text(text, &cosmic_text::Attrs::new(), cosmic_text::Shaping::Advanced);
+    let attrs = cosmic_text::Attrs::new()
+        .weight(if layout.bold { cosmic_text::Weight::BOLD } else { cosmic_text::Weight::NORMAL })
+        .style(if layout.italic { cosmic_text::Style::Italic } else { cosmic_text::Style::Normal });
+    buffer.set_text(text, &attrs, cosmic_text::Shaping::Advanced);
 
     let mut rendered_pixels = 0usize;
     let foreground = cosmic_text::Color::rgba(
@@ -694,27 +705,30 @@ impl AnnotationEditor {
             font_size,
             max_width,
             color: self.color,
+            bold: false,
+            italic: false,
         })
     }
-    /// Update the content and style of an existing text annotation as one undoable edit.
+    /// Update text content and basic properties while preserving font emphasis.
     pub fn update_text_annotation(
-        &mut self,
-        index: usize,
-        text: String,
-        font_size: u16,
-        max_width: u32,
-        color: [u8; 4],
+        &mut self, index: usize, text: String, font_size: u16, max_width: u32, color: [u8; 4],
+    ) -> Result<()> {
+        let Some(Annotation::Text { bold, italic, .. }) = self.document.operations().get(index) else {
+            bail!("选中的标注不是文字，或已不存在");
+        };
+        self.update_text_annotation_with_style(index, text, font_size, max_width, color, *bold, *italic)
+    }
+
+    /// Update content and font emphasis together as one undoable edit.
+    pub fn update_text_annotation_with_style(
+        &mut self, index: usize, text: String, font_size: u16, max_width: u32,
+        color: [u8; 4], bold: bool, italic: bool,
     ) -> Result<()> {
         let Some(Annotation::Text { x, y, .. }) = self.document.operations().get(index) else {
             bail!("选中的标注不是文字，或已不存在");
         };
         self.document.replace(index, Annotation::Text {
-            x: *x,
-            y: *y,
-            text,
-            font_size,
-            max_width,
-            color,
+            x: *x, y: *y, text, font_size, max_width, color, bold, italic,
         })
     }
 
@@ -733,19 +747,15 @@ impl AnnotationEditor {
     /// Move an existing text annotation without changing its content or style.
     pub fn move_text_annotation(&mut self, index: usize, position: (u32, u32)) -> Result<()> {
         let (image_width, _) = self.document.dimensions();
-        let Some(Annotation::Text { text, font_size, max_width, color, .. }) =
+        let Some(Annotation::Text { text, font_size, max_width, color, bold, italic, .. }) =
             self.document.operations().get(index)
         else {
             bail!("选中的标注不是文字，或已不存在");
         };
         let max_width = (*max_width).min(image_width.saturating_sub(position.0)).max(1);
         self.document.replace(index, Annotation::Text {
-            x: position.0,
-            y: position.1,
-            text: text.clone(),
-            font_size: *font_size,
-            max_width,
-            color: *color,
+            x: position.0, y: position.1, text: text.clone(), font_size: *font_size,
+            max_width, color: *color, bold: *bold, italic: *italic,
         })
     }
 
@@ -761,7 +771,7 @@ impl AnnotationEditor {
     /// Duplicate a text annotation with a small offset, keeping it inside the image.
     pub fn duplicate_text_annotation(&mut self, index: usize) -> Result<usize> {
         let (image_width, image_height) = self.document.dimensions();
-        let Some(Annotation::Text { x, y, text, font_size, max_width, color }) =
+        let Some(Annotation::Text { x, y, text, font_size, max_width, color, bold, italic }) =
             self.document.operations().get(index)
         else {
             bail!("选中的标注不是文字，或已不存在");
@@ -771,15 +781,10 @@ impl AnnotationEditor {
         if next_x >= image_width { next_x = x.saturating_sub(16); }
         if next_y >= image_height { next_y = y.saturating_sub(16); }
         let next_width = (*max_width).min(image_width.saturating_sub(next_x)).max(1);
-        let duplicate = Annotation::Text {
-            x: next_x,
-            y: next_y,
-            text: text.clone(),
-            font_size: *font_size,
-            max_width: next_width,
-            color: *color,
-        };
-        self.document.push(duplicate)?;
+        self.document.push(Annotation::Text {
+            x: next_x, y: next_y, text: text.clone(), font_size: *font_size,
+            max_width: next_width, color: *color, bold: *bold, italic: *italic,
+        })?;
         Ok(self.document.operations().len() - 1)
     }
 
@@ -952,6 +957,9 @@ mod tests {
             font_size: 28,
             max_width: 280,
             color: [255, 40, 20, 255],
+        
+            bold: false,
+            italic: false,
         }]).unwrap();
         let changed = image.pixels().filter(|pixel| **pixel != Rgba([0, 0, 0, 255])).count();
         assert!(changed > 10, "text rasterization should change visible pixels");
@@ -968,6 +976,9 @@ mod tests {
             font_size: 28,
             max_width: 280,
             color: [18, 210, 92, 255],
+        
+            bold: false,
+            italic: false,
         }]).unwrap();
         assert!(image.pixels().any(|pixel| {
             pixel[1] > 120 && pixel[1] > pixel[0] * 2 && pixel[1] > pixel[2]
@@ -980,12 +991,21 @@ mod tests {
         let before = image.clone();
         assert!(apply_annotations(&mut image, &[Annotation::Text {
             x: 10, y: 10, text: "   ".to_owned(), font_size: 20, max_width: 40, color: [255, 255, 255, 255],
+        
+            bold: false,
+            italic: false,
         }]).is_err());
         assert!(apply_annotations(&mut image, &[Annotation::Text {
             x: 70, y: 10, text: "outside".to_owned(), font_size: 20, max_width: 20, color: [255, 255, 255, 255],
+        
+            bold: false,
+            italic: false,
         }]).is_err());
         assert!(apply_annotations(&mut image, &[Annotation::Text {
             x: 10, y: 10, text: "bad size".to_owned(), font_size: 7, max_width: 40, color: [255, 255, 255, 255],
+        
+            bold: false,
+            italic: false,
         }]).is_err());
         assert_eq!(image, before);
     }
@@ -1140,10 +1160,16 @@ mod tests {
         document.push(Annotation::Text {
             x: 4, y: 4, text: "before".to_owned(), font_size: 18, max_width: 40,
             color: [255, 0, 0, 255],
+        
+            bold: false,
+            italic: false,
         }).unwrap();
         document.replace(0, Annotation::Text {
             x: 8, y: 9, text: "after".to_owned(), font_size: 22, max_width: 48,
             color: [0, 255, 0, 255],
+        
+            bold: false,
+            italic: false,
         }).unwrap();
         assert!(matches!(
             document.operations().first(),
@@ -1174,6 +1200,9 @@ mod tests {
         document.push(Annotation::Text {
             x: 4, y: 4, text: "first".to_owned(), font_size: 18, max_width: 40,
             color: [255, 0, 0, 255],
+        
+            bold: false,
+            italic: false,
         }).unwrap();
         document.push(Annotation::Number {
             center: (30, 30), value: 1, color: [255, 0, 0, 255],
@@ -1183,6 +1212,9 @@ mod tests {
         assert!(document.replace(0, Annotation::Text {
             x: 63, y: 4, text: "invalid".to_owned(), font_size: 18, max_width: 40,
             color: [255, 0, 0, 255],
+        
+            bold: false,
+            italic: false,
         }).is_err());
         assert_eq!(document.operations(), before);
         assert!(document.can_redo());
@@ -1202,7 +1234,10 @@ mod tests {
         editor.update_text_annotation(0, "修改后的文字".to_owned(), 24, 72, [0, 120, 255, 255]).unwrap();
         assert!(matches!(
             editor.document().operations().first(),
-            Some(Annotation::Text { x: 12, y: 14, text, font_size: 24, max_width: 72, color: [0, 120, 255, 255] }) if text == "修改后的文字"
+            Some(Annotation::Text { x: 12, y: 14, text, font_size: 24, max_width: 72, color: [0, 120, 255, 255] 
+            bold: false,
+            italic: false,
+        }) if text == "修改后的文字"
         ));
         assert!(editor.undo());
         assert!(matches!(
