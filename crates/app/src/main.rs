@@ -4,6 +4,7 @@ use crossbeam_channel::Receiver;
 use gpui::{div, rgb, App, Context, IntoElement, Render, Window, WindowOptions};
 use gpui::prelude::*;
 use gpui_platform::application;
+use newtools_capture::capture_primary_screen;
 use newtools_clipboard::{ClipboardEntry, ClipboardStore, set_clipboard_text, watch_clipboard_with_callback};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
 
@@ -35,7 +36,7 @@ impl AppPage {
         match self {
             Self::Overview => "统一管理日常效率工具。选择左侧功能进入对应工作区。",
             Self::Clipboard => "管理本机文本历史：复制、固定或删除记录。监听默认关闭，可在设置中主动启用。",
-            Self::Capture => "区域截图、窗口截图、标注和滚动长截图尚未实现。",
+            Self::Capture => "首版支持主显示器全屏截图。区域选择、窗口截图、标注和滚动长截图仍在开发。",
             Self::Ocr => "离线文字识别、文本提取与翻译尚未实现。",
             Self::Input => "文本扩展、鼠标手势和键盘映射尚未实现。",
             Self::Downloads => "下载引擎仍在评估阶段，尚未接入 FluxDown。",
@@ -44,7 +45,7 @@ impl AppPage {
     }
 
     fn is_implemented(self) -> bool {
-        matches!(self, Self::Overview | Self::Clipboard | Self::Settings)
+        matches!(self, Self::Overview | Self::Clipboard | Self::Capture | Self::Settings)
     }
 }
 
@@ -63,6 +64,7 @@ struct RootView {
     watch_task_id: Option<u64>,
     action_tasks: Vec<TaskHandle>,
     watch_status: String,
+    capture_status: String,
 }
 
 #[derive(Clone, Copy)]
@@ -107,6 +109,25 @@ impl RootView {
         }
         self.watch_task_id = None;
         self.watch_status = "监听已关闭".to_owned();
+    }
+
+    fn start_screen_capture(&mut self) {
+        self.action_tasks.retain(|task| !task.is_finished());
+        self.capture_status = "正在截取主显示器…".to_owned();
+        let task = self.runtime.spawn("screen-capture", move |context| {
+            let message = match capture_primary_screen() {
+                Ok(output) => format!(
+                    "capture-success:{} · {}×{} · {}",
+                    output.path.display(),
+                    output.width,
+                    output.height,
+                    output.monitor_name
+                ),
+                Err(error) => format!("capture-error:{error}"),
+            };
+            context.report_progress(1.0, message);
+        });
+        self.action_tasks.push(task);
     }
 
     fn run_clipboard_action(&mut self, action: ClipboardAction) {
@@ -341,6 +362,40 @@ impl Render for RootView {
                                         ),
                                 )
                             })
+                            .when(self.page == AppPage::Capture, |content| {
+                                content.child(
+                                    div()
+                                        .mt_4()
+                                        .p_5()
+                                        .rounded_lg()
+                                        .bg(panel)
+                                        .border_1()
+                                        .border_color(panel_border)
+                                        .gap_3()
+                                        .child("主显示器全屏截图")
+                                        .child("截图会保存到系统图片目录下的 NewTools3000/Captures 文件夹。")
+                                        .child(
+                                            div()
+                                                .id("capture-primary-screen")
+                                                .px_3()
+                                                .py_2()
+                                                .rounded_md()
+                                                .bg(accent)
+                                                .child("立即截图")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.start_screen_capture();
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .child(self.capture_status.clone())
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(muted)
+                                                .child("当前版本只实现全屏捕获；需要系统屏幕录制权限的环境会在失败时显示原因。"),
+                                        ),
+                                )
+                            })
                             .when(self.page == AppPage::Clipboard, |content| {
                                 content.child(
                                     div()
@@ -559,6 +614,7 @@ fn main() {
                     watch_task_id: None,
                     action_tasks: Vec::new(),
                     watch_status: "监听已关闭".to_owned(),
+                    capture_status: "尚未截图".to_owned(),
                 };
                 if view.config.clipboard_history_enabled {
                     view.start_clipboard_watch();
@@ -588,6 +644,12 @@ fn main() {
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("clipboard-error:") => {
                                         view.watch_status = format!("监听启动失败：{}", message.trim_start_matches("clipboard-error:"));
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("capture-success:") => {
+                                        view.capture_status = format!("截图已保存：{}", message.trim_start_matches("capture-success:"));
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("capture-error:") => {
+                                        view.capture_status = format!("截图失败：{}", message.trim_start_matches("capture-error:"));
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("clipboard-action:") => {
                                         let status = message.trim_start_matches("clipboard-action:");
