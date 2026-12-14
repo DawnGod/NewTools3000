@@ -92,7 +92,7 @@ fn read_office_part(
     name: &str,
     total_read: &mut u64,
 ) -> Result<Option<String>> {
-    let Ok(mut entry) = archive.by_name(name) else {
+    let Ok(entry) = archive.by_name(name) else {
         return Ok(None);
     };
     if entry.size() > MAX_OFFICE_XML_BYTES {
