@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use xcap::{Monitor, Window};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WindowInfo {
     pub id: u32,
     pub title: String,
