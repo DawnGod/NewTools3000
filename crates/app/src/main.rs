@@ -164,13 +164,12 @@ impl Render for SelectionOverlay {
                 }
                 let main_window = this.main_window;
                 if let Some(root) = main_window.downcast::<RootView>() {
-                    let _ = root.update(cx, |root, main, cx| {
+                    let _ = root.update(cx, |root, _, cx| {
+                        // Keep the main window minimized until capture finishes,
+                        // otherwise it could appear in the screenshot itself.
                         root.capture_status = "正在生成跨显示器截图…".to_owned();
-                        main.activate_window();
                         cx.notify();
                     });
-                } else {
-                    let _ = main_window.update(cx, |_, main, _| main.activate_window());
                 }
                 match completed {
                     Ok(selection) => {
