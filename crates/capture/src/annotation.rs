@@ -837,9 +837,10 @@ mod tests {
         assert_eq!(editor.move_text_annotation_layer(1, true).unwrap(), 2);
         let history_before_boundary_move = editor.document().can_undo();
         assert_eq!(editor.move_text_annotation_layer(2, true).unwrap(), 2);
+        assert_eq!(editor.move_text_annotation_layer(1, false).unwrap(), 0);
         assert_eq!(editor.move_text_annotation_layer(0, false).unwrap(), 0);
         assert_eq!(editor.document().can_undo(), history_before_boundary_move);
-        assert!(editor.move_text_annotation_layer(0, true).is_err());
+        assert!(editor.move_text_annotation_layer(1, true).is_err());
     }
 
     #[test]
