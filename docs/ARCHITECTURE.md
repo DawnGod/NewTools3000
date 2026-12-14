@@ -31,7 +31,8 @@ Rust Application Core
 Feature Engines
   ├── Existing filename search crate (scope frozen)
   ├── Opt-in local text clipboard history
-  ├── Future capture / OCR / input engines
+  ├── Primary-screen capture engine (XCap)
+  ├── Future OCR / input engines
   └── Future download engine integration
 ```
 
@@ -50,6 +51,7 @@ C++ may be retained only when a mature or performance-sensitive subsystem makes 
 - Basic fuzzy filename/folder search with cancellation. Its product scope is frozen.
 - Local text clipboard history backed by SQLite, including deduplication, pinning, deletion, copy-back to the system clipboard and clearing unpinned entries. The GPUI page runs these operations through CoreRuntime background tasks.
 - Opt-in system text clipboard monitoring. It starts only when the persisted preference is enabled, emits Core events on capture, and refreshes the GPUI history view. Recording remains disabled by default.
+- Primary-monitor full-screen screenshots through the XCap backend, saved as PNG under the user's Pictures/NewTools3000/Captures directory. Capture runs through CoreRuntime rather than blocking GPUI. Region selection, window capture, annotation and scrolling capture remain unimplemented.
 - Basic CLI search command and read-only stdio MCP search tool.
 
 A feature is not considered integrated merely because its crate exists or a navigation item is visible. UI pages must clearly distinguish implemented behavior from planned work and must not expose fake operations.
