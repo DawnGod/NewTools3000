@@ -1,0 +1,275 @@
+use anyhow::{Result, bail};
+use image::{Rgba, RgbaImage};
+
+/// A serializable-by-caller annotation operation in screenshot pixel coordinates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Annotation {
+    Line {
+        start: (u32, u32),
+        end: (u32, u32),
+        color: [u8; 4],
+        thickness: u32,
+    },
+    Rectangle {
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        color: [u8; 4],
+        thickness: u32,
+    },
+    Arrow {
+        start: (u32, u32),
+        end: (u32, u32),
+        color: [u8; 4],
+        thickness: u32,
+    },
+    Mosaic {
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        block_size: u32,
+    },
+    Number {
+        center: (u32, u32),
+        value: u8,
+        color: [u8; 4],
+    },
+}
+
+/// Validate the complete annotation batch before mutating the screenshot.
+pub fn apply_annotations(image: &mut RgbaImage, annotations: &[Annotation]) -> Result<()> {
+    for annotation in annotations {
+        validate_annotation(image, annotation)?;
+    }
+    for annotation in annotations {
+        match *annotation {
+            Annotation::Line { start, end, color, thickness } => {
+                draw_line(image, start, end, Rgba(color), thickness);
+            }
+            Annotation::Rectangle { x, y, width, height, color, thickness } => {
+                let right = x + width - 1;
+                let bottom = y + height - 1;
+                draw_line(image, (x, y), (right, y), Rgba(color), thickness);
+                draw_line(image, (right, y), (right, bottom), Rgba(color), thickness);
+                draw_line(image, (right, bottom), (x, bottom), Rgba(color), thickness);
+                draw_line(image, (x, bottom), (x, y), Rgba(color), thickness);
+            }
+            Annotation::Arrow { start, end, color, thickness } => {
+                draw_arrow(image, start, end, Rgba(color), thickness);
+            }
+            Annotation::Mosaic { x, y, width, height, block_size } => {
+                apply_mosaic(image, x, y, width, height, block_size);
+            }
+            Annotation::Number { center, value, color } => {
+                draw_number(image, center, value, Rgba(color));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_annotation(image: &RgbaImage, annotation: &Annotation) -> Result<()> {
+    let (image_width, image_height) = image.dimensions();
+    let point_valid = |(x, y): (u32, u32)| x < image_width && y < image_height;
+    let rect_valid = |x: u32, y: u32, width: u32, height: u32| {
+        width > 0 && height > 0
+            && x.checked_add(width).is_some_and(|right| right <= image_width)
+            && y.checked_add(height).is_some_and(|bottom| bottom <= image_height)
+    };
+    let stroke_valid = |thickness: u32| (1..=64).contains(&thickness);
+
+    match *annotation {
+        Annotation::Line { start, end, thickness, .. }
+        | Annotation::Arrow { start, end, thickness, .. } => {
+            if !point_valid(start) || !point_valid(end) || !stroke_valid(thickness) {
+                bail!("标注线条坐标或笔画宽度无效");
+            }
+        }
+        Annotation::Rectangle { x, y, width, height, thickness, .. } => {
+            if !rect_valid(x, y, width, height) || !stroke_valid(thickness) {
+                bail!("矩形标注范围或笔画宽度无效");
+            }
+        }
+        Annotation::Mosaic { x, y, width, height, block_size } => {
+            if !rect_valid(x, y, width, height) || !(2..=256).contains(&block_size) {
+                bail!("马赛克区域或像素块尺寸无效");
+            }
+        }
+        Annotation::Number { center, value, .. } => {
+            const RADIUS: u32 = 10;
+            if value == 0 || value > 99
+                || center.0 < RADIUS || center.1 < RADIUS
+                || center.0.checked_add(RADIUS).is_none_or(|right| right >= image_width)
+                || center.1.checked_add(RADIUS).is_none_or(|bottom| bottom >= image_height)
+            {
+                bail!("序号标注必须为 1–99，且标记完整位于截图范围内");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn draw_line(image: &mut RgbaImage, start: (u32, u32), end: (u32, u32), color: Rgba<u8>, thickness: u32) {
+    let (mut x0, mut y0) = (i64::from(start.0), i64::from(start.1));
+    let (x1, y1) = (i64::from(end.0), i64::from(end.1));
+    let dx = (x1 - x0).abs();
+    let sx = if x0 < x1 { 1 } else { -1 };
+    let dy = -(y1 - y0).abs();
+    let sy = if y0 < y1 { 1 } else { -1 };
+    let mut error = dx + dy;
+    let radius = i64::from(thickness.saturating_sub(1)) / 2;
+    loop {
+        for oy in -radius..=radius {
+            for ox in -radius..=radius {
+                let px = x0 + ox;
+                let py = y0 + oy;
+                if px >= 0 && py >= 0 && px < i64::from(image.width()) && py < i64::from(image.height()) {
+                    image.put_pixel(px as u32, py as u32, color);
+                }
+            }
+        }
+        if x0 == x1 && y0 == y1 { break; }
+        let twice_error = 2 * error;
+        if twice_error >= dy { error += dy; x0 += sx; }
+        if twice_error <= dx { error += dx; y0 += sy; }
+    }
+}
+
+fn draw_arrow(image: &mut RgbaImage, start: (u32, u32), end: (u32, u32), color: Rgba<u8>, thickness: u32) {
+    draw_line(image, start, end, color, thickness);
+    let dx = f64::from(end.0) - f64::from(start.0);
+    let dy = f64::from(end.1) - f64::from(start.1);
+    let length = dx.hypot(dy);
+    if length < 1.0 { return; }
+    let head = (length * 0.22).clamp(8.0, 20.0);
+    let angle = dy.atan2(dx);
+    let spread = std::f64::consts::PI / 6.0;
+    for direction in [-1.0_f64, 1.0] {
+        let angle = angle + std::f64::consts::PI + direction * spread;
+        let point = (
+            (f64::from(end.0) + head * angle.cos()).round() as u32,
+            (f64::from(end.1) + head * angle.sin()).round() as u32,
+        );
+        draw_line(image, end, point, color, thickness);
+    }
+}
+
+fn apply_mosaic(image: &mut RgbaImage, x: u32, y: u32, width: u32, height: u32, block_size: u32) {
+    let right = x + width;
+    let bottom = y + height;
+    let mut block_y = y;
+    while block_y < bottom {
+        let block_bottom = (block_y + block_size).min(bottom);
+        let mut block_x = x;
+        while block_x < right {
+            let block_right = (block_x + block_size).min(right);
+            let mut sum = [0_u64; 4];
+            let mut count = 0_u64;
+            for py in block_y..block_bottom {
+                for px in block_x..block_right {
+                    let pixel = image.get_pixel(px, py);
+                    for channel in 0..4 { sum[channel] += u64::from(pixel[channel]); }
+                    count += 1;
+                }
+            }
+            let average = Rgba(std::array::from_fn(|channel| (sum[channel] / count) as u8));
+            for py in block_y..block_bottom {
+                for px in block_x..block_right { image.put_pixel(px, py, average); }
+            }
+            block_x = block_right;
+        }
+        block_y = block_bottom;
+    }
+}
+
+fn draw_number(image: &mut RgbaImage, center: (u32, u32), value: u8, color: Rgba<u8>) {
+    const RADIUS: i64 = 10;
+    let (cx, cy) = (i64::from(center.0), i64::from(center.1));
+    for y in -RADIUS..=RADIUS {
+        for x in -RADIUS..=RADIUS {
+            if x * x + y * y <= RADIUS * RADIUS {
+                image.put_pixel((cx + x) as u32, (cy + y) as u32, color);
+            }
+        }
+    }
+    let digits = if value >= 10 { [value / 10, value % 10] } else { [0, value] };
+    let count = if value >= 10 { 2_i64 } else { 1_i64 };
+    let start_x = cx - count * 2;
+    for digit_index in 0..count {
+        let digit = digits[digit_index as usize];
+        let glyph = DIGITS[digit as usize];
+        for (row, bits) in glyph.iter().enumerate() {
+            for column in 0..3 {
+                if bits & (1 << (2 - column)) != 0 {
+                    image.put_pixel((start_x + digit_index * 4 + column) as u32, (cy - 2 + row as i64) as u32, Rgba([255, 255, 255, 255]));
+                }
+            }
+        }
+    }
+}
+
+const DIGITS: [[u8; 5]; 10] = [
+    [0b111, 0b101, 0b101, 0b101, 0b111],
+    [0b010, 0b110, 0b010, 0b010, 0b111],
+    [0b111, 0b001, 0b111, 0b100, 0b111],
+    [0b111, 0b001, 0b111, 0b001, 0b111],
+    [0b101, 0b101, 0b111, 0b001, 0b001],
+    [0b111, 0b100, 0b111, 0b001, 0b111],
+    [0b111, 0b100, 0b111, 0b101, 0b111],
+    [0b111, 0b001, 0b010, 0b010, 0b010],
+    [0b111, 0b101, 0b111, 0b101, 0b111],
+    [0b111, 0b101, 0b111, 0b001, 0b111],
+];
+
+#[cfg(test)]
+mod tests {
+    use super::{Annotation, apply_annotations};
+    use image::{Rgba, RgbaImage};
+
+    #[test]
+    fn draws_line_rectangle_arrow_and_number_markers() {
+        let mut image = RgbaImage::from_pixel(64, 48, Rgba([0, 0, 0, 255]));
+        apply_annotations(&mut image, &[
+            Annotation::Line { start: (1, 1), end: (12, 1), color: [255, 0, 0, 255], thickness: 1 },
+            Annotation::Rectangle { x: 2, y: 4, width: 12, height: 10, color: [0, 255, 0, 255], thickness: 2 },
+            Annotation::Arrow { start: (20, 20), end: (42, 20), color: [0, 0, 255, 255], thickness: 2 },
+            Annotation::Number { center: (52, 30), value: 12, color: [255, 128, 0, 255] },
+        ]).unwrap();
+
+        assert_eq!(image.get_pixel(5, 1), &Rgba([255, 0, 0, 255]));
+        assert_eq!(image.get_pixel(2, 8), &Rgba([0, 255, 0, 255]));
+        assert_eq!(image.get_pixel(42, 20), &Rgba([0, 0, 255, 255]));
+        assert_eq!(image.get_pixel(52, 30), &Rgba([255, 128, 0, 255]));
+    }
+
+    #[test]
+    fn mosaic_pixelates_only_its_selected_rectangle() {
+        let mut image = RgbaImage::from_fn(8, 8, |x, y| Rgba([x as u8 * 20, y as u8 * 20, 0, 255]));
+        let outside = *image.get_pixel(7, 7);
+        apply_annotations(&mut image, &[Annotation::Mosaic { x: 1, y: 1, width: 5, height: 5, block_size: 2 }]).unwrap();
+        assert_eq!(image.get_pixel(1, 1), image.get_pixel(2, 2));
+        assert_eq!(*image.get_pixel(7, 7), outside);
+    }
+
+    #[test]
+    fn rejects_invalid_batch_before_changing_any_pixels() {
+        let mut image = RgbaImage::from_pixel(16, 16, Rgba([10, 20, 30, 255]));
+        let before = image.clone();
+        let result = apply_annotations(&mut image, &[
+            Annotation::Line { start: (1, 1), end: (8, 8), color: [255, 0, 0, 255], thickness: 2 },
+            Annotation::Mosaic { x: 15, y: 15, width: 2, height: 2, block_size: 4 },
+        ]);
+        assert!(result.is_err());
+        assert_eq!(image, before);
+    }
+
+    #[test]
+    fn rejects_zero_size_and_excessive_strokes_and_invalid_numbers() {
+        let mut image = RgbaImage::from_pixel(32, 32, Rgba([0, 0, 0, 255]));
+        assert!(apply_annotations(&mut image, &[Annotation::Rectangle { x: 1, y: 1, width: 0, height: 4, color: [1, 2, 3, 255], thickness: 1 }]).is_err());
+        assert!(apply_annotations(&mut image, &[Annotation::Line { start: (1, 1), end: (2, 2), color: [1, 2, 3, 255], thickness: 65 }]).is_err());
+        assert!(apply_annotations(&mut image, &[Annotation::Number { center: (16, 16), value: 0, color: [1, 2, 3, 255] }]).is_err());
+    }
+}
