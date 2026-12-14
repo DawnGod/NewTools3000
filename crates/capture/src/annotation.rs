@@ -428,6 +428,7 @@ impl AnnotationEditor {
     }
     pub fn document(&self) -> &AnnotationDocument { &self.document }
     pub fn tool(&self) -> AnnotationTool { self.tool }
+    pub fn color(&self) -> [u8; 4] { self.color }
     pub fn thickness(&self) -> u32 { self.thickness }
     pub fn mosaic_block_size(&self) -> u32 { self.mosaic_block_size }
     pub fn next_number(&self) -> u8 { self.next_number }
