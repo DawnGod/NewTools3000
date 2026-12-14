@@ -343,7 +343,7 @@ impl RootView {
                 window_decorations: Some(WindowDecorations::Client),
                 ..Default::default()
             },
-            move |window, cx| {
+            move |_window, cx| {
                 let _ = main_window.update(cx, |_, main, _| main.minimize_window());
                 cx.new(|_| SelectionOverlay {
                     start: None,
