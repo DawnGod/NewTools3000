@@ -159,7 +159,7 @@ fn draw_arrow(image: &mut RgbaImage, start: (u32, u32), end: (u32, u32), color: 
     let dy = f64::from(end.1) - f64::from(start.1);
     let length = dx.hypot(dy);
     if length < 1.0 { return; }
-    let head = (length * 0.22).clamp(8.0, 20.0);
+    let head = (length * 0.25).clamp(3.0, 20.0).min(length * 0.8);
     let angle = dy.atan2(dx);
     let spread = std::f64::consts::PI / 6.0;
     for direction in [-1.0_f64, 1.0] {
