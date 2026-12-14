@@ -38,6 +38,21 @@ pub enum Annotation {
     },
 }
 
+/// Apply annotations to an existing capture and save a new PNG without
+/// modifying the original screenshot.
+pub fn annotate_capture(
+    source: impl AsRef<std::path::Path>,
+    annotations: &[Annotation],
+) -> Result<super::CaptureOutput> {
+    let source = source.as_ref();
+    let mut image = image::open(source)
+        .map_err(anyhow::Error::from)
+        .map_err(|error| error.context(format!("无法读取待标注截图：{}", source.display())))?
+        .to_rgba8();
+    apply_annotations(&mut image, annotations)?;
+    super::save_capture(image, "标注截图".to_owned())
+}
+
 /// Validate the complete annotation batch before mutating the screenshot.
 pub fn apply_annotations(image: &mut RgbaImage, annotations: &[Annotation]) -> Result<()> {
     for annotation in annotations {
