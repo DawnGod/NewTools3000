@@ -333,7 +333,7 @@ impl RootView {
             return;
         };
         self.annotation_status = "正在后台加载截图…".to_owned();
-        self.annotation_preview_generation.fetch_add(1, Ordering::AcqRel);
+        let generation = self.annotation_preview_generation.fetch_add(1, Ordering::AcqRel) + 1;
         if let Ok(mut state) = self.annotation_editor.lock() {
             *state = None;
         }
@@ -343,22 +343,28 @@ impl RootView {
                 let _ = std::fs::remove_file(previous_preview.as_ref());
             });
         }
-        self.annotation_preview_generation.fetch_add(1, Ordering::AcqRel);
         let editor_state = self.annotation_editor.clone();
+        let current_generation = self.annotation_preview_generation.clone();
         let task = self.runtime.spawn("annotation-open", move |context| {
             let result = AnnotationDocument::open(&path);
+            if current_generation.load(Ordering::Acquire) != generation {
+                return;
+            }
             match result {
                 Ok(document) => {
                     let dimensions = document.dimensions();
                     match editor_state.lock() {
                         Ok(mut state) => {
+                            if current_generation.load(Ordering::Acquire) != generation {
+                                return;
+                            }
                             *state = Some(AnnotationEditor::new(document));
-                            context.report_progress(1.0, format!("annotation-open-success:{}×{}", dimensions.0, dimensions.1));
+                            context.report_progress(1.0, format!("annotation-open-success:{generation}:{}×{}", dimensions.0, dimensions.1));
                         }
-                        Err(_) => context.report_progress(1.0, "annotation-open-error:编辑器状态锁不可用"),
+                        Err(_) => context.report_progress(1.0, format!("annotation-open-error:{generation}:编辑器状态锁不可用")),
                     }
                 }
-                Err(error) => context.report_progress(1.0, format!("annotation-open-error:{error}")),
+                Err(error) => context.report_progress(1.0, format!("annotation-open-error:{generation}:{error}")),
             }
         });
         self.action_tasks.retain(|task| !task.is_finished());
@@ -1743,22 +1749,35 @@ fn main() {
                                         view.capture_status = format!("截图失败：{}", message.trim_start_matches("capture-error:"));
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("annotation-open-success:") => {
-                                        let dimensions = message.trim_start_matches("annotation-open-success:");
-                                        if let Some((width, height)) = dimensions.split_once('×') {
-                                            view.annotation_dimensions = width.parse().ok().zip(height.parse().ok());
+                                        let payload = message.trim_start_matches("annotation-open-success:");
+                                        if let Some((generation, dimensions)) = payload.split_once(':') {
+                                            if generation.parse::<u64>().ok() == Some(view.annotation_preview_generation.load(Ordering::Acquire)) {
+                                                if let Some((width, height)) = dimensions.split_once('×') {
+                                                    view.annotation_dimensions = width.parse().ok().zip(height.parse().ok());
+                                                }
+                                                view.annotation_status = format!("截图已载入：{dimensions}");
+                                                view.render_annotation_preview();
+                                            }
                                         }
-                                        view.annotation_status = format!("截图已载入：{dimensions}");
-                                        view.render_annotation_preview();
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("annotation-preview-success:") => {
                                         let path = message.trim_start_matches("annotation-preview-success:");
-                                        view.annotation_preview_path = Some(PathBuf::from(path).into());
+                                        if let Some(previous) = view.annotation_preview_path.replace(PathBuf::from(path).into()) {
+                                            let _ = view.runtime.spawn("annotation-preview-cleanup", move |_| {
+                                                let _ = std::fs::remove_file(previous.as_ref());
+                                            });
+                                        }
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("annotation-preview-error:") => {
                                         view.annotation_status = format!("预览刷新失败：{}", message.trim_start_matches("annotation-preview-error:"));
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("annotation-open-error:") => {
-                                        view.annotation_status = format!("打开标注编辑器失败：{}", message.trim_start_matches("annotation-open-error:"));
+                                        let payload = message.trim_start_matches("annotation-open-error:");
+                                        if let Some((generation, error)) = payload.split_once(':') {
+                                            if generation.parse::<u64>().ok() == Some(view.annotation_preview_generation.load(Ordering::Acquire)) {
+                                                view.annotation_status = format!("打开标注编辑器失败：{error}");
+                                            }
+                                        }
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("annotation-save-success:") => {
                                         let details = message.trim_start_matches("annotation-save-success:");
