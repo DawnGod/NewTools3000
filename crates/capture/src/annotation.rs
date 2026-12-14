@@ -38,6 +38,58 @@ pub enum Annotation {
     },
 }
 
+/// An editable, non-destructive annotation document with undo/redo history.
+/// The original pixels are retained and every preview is rendered from that source.
+pub struct AnnotationDocument {
+    original: RgbaImage,
+    operations: Vec<Annotation>,
+    cursor: usize,
+}
+
+impl AnnotationDocument {
+    pub fn new(original: RgbaImage) -> Self {
+        Self { original, operations: Vec::new(), cursor: 0 }
+    }
+
+    pub fn dimensions(&self) -> (u32, u32) { self.original.dimensions() }
+    pub fn operations(&self) -> &[Annotation] { &self.operations[..self.cursor] }
+    pub fn can_undo(&self) -> bool { self.cursor > 0 }
+    pub fn can_redo(&self) -> bool { self.cursor < self.operations.len() }
+
+    /// Add an operation after validating it against the source image.
+    /// Adding after undo discards the redo branch.
+    pub fn push(&mut self, annotation: Annotation) -> Result<()> {
+        validate_annotation(&self.original, &annotation)?;
+        self.operations.truncate(self.cursor);
+        self.operations.push(annotation);
+        self.cursor += 1;
+        Ok(())
+    }
+
+    pub fn undo(&mut self) -> bool {
+        if !self.can_undo() { return false; }
+        self.cursor -= 1;
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        if !self.can_redo() { return false; }
+        self.cursor += 1;
+        true
+    }
+
+    pub fn render(&self) -> Result<RgbaImage> {
+        let mut image = self.original.clone();
+        apply_annotations(&mut image, self.operations())?;
+        Ok(image)
+    }
+
+    /// Export the current history state to a new PNG; the source is never changed.
+    pub fn save(&self) -> Result<super::CaptureOutput> {
+        super::save_capture(self.render()?, "标注截图".to_owned())
+    }
+}
+
 /// Apply annotations to an existing capture and save a new PNG without
 /// modifying the original screenshot.
 pub fn annotate_capture(
@@ -305,6 +357,36 @@ mod tests {
         assert_ne!(annotated, original);
         std::fs::remove_file(source).unwrap();
         std::fs::remove_file(output.path).unwrap();
+    }
+
+    #[test]
+    fn annotation_document_supports_undo_redo_and_discards_redo_branch() {
+        let original = RgbaImage::from_pixel(32, 32, Rgba([0, 0, 0, 255]));
+        let mut document = super::AnnotationDocument::new(original.clone());
+        let red = Annotation::Line { start: (2, 2), end: (12, 2), color: [255, 0, 0, 255], thickness: 1 };
+        let green = Annotation::Line { start: (2, 4), end: (12, 4), color: [0, 255, 0, 255], thickness: 1 };
+        document.push(red).unwrap();
+        document.push(green).unwrap();
+        assert!(document.can_undo());
+        assert!(!document.can_redo());
+        assert!(document.undo());
+        assert!(document.can_redo());
+        let undone = document.render().unwrap();
+        assert_eq!(undone.get_pixel(5, 2), &Rgba([255, 0, 0, 255]));
+        assert_eq!(undone.get_pixel(5, 4), &Rgba([0, 0, 0, 255]));
+        document.push(Annotation::Rectangle { x: 2, y: 8, width: 8, height: 8, color: [0, 0, 255, 255], thickness: 1 }).unwrap();
+        assert!(!document.can_redo());
+        assert_eq!(document.operations().len(), 2);
+        assert!(document.undo());
+        assert_eq!(document.render().unwrap(), original);
+    }
+
+    #[test]
+    fn annotation_document_rejects_invalid_operations_without_changing_history() {
+        let mut document = super::AnnotationDocument::new(RgbaImage::from_pixel(16, 16, Rgba([0, 0, 0, 255])));
+        assert!(document.push(Annotation::Rectangle { x: 1, y: 1, width: 0, height: 3, color: [1, 2, 3, 255], thickness: 1 }).is_err());
+        assert!(document.operations().is_empty());
+        assert!(!document.can_undo());
     }
 
     #[test]
