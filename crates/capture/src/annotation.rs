@@ -1115,6 +1115,22 @@ mod tests {
     }
 
     #[test]
+    fn moving_text_annotation_clamps_width_to_the_remaining_image_area() {
+        let mut editor = super::AnnotationEditor::new(super::AnnotationDocument::new(RgbaImage::new(100, 80)));
+        editor.add_text((4, 5), "edge label".to_owned(), 18, 80).unwrap();
+        editor.move_text_annotation(0, (90, 12)).unwrap();
+        assert!(matches!(
+            editor.document().operations().first(),
+            Some(Annotation::Text { x: 90, y: 12, max_width: 10, text, .. }) if text == "edge label"
+        ));
+        assert!(editor.undo());
+        assert!(matches!(
+            editor.document().operations().first(),
+            Some(Annotation::Text { x: 4, y: 5, max_width: 80, .. })
+        ));
+    }
+
+    #[test]
     fn annotation_document_rejects_invalid_operations_without_changing_history() {
         let mut document = super::AnnotationDocument::new(RgbaImage::from_pixel(16, 16, Rgba([0, 0, 0, 255])));
         assert!(document.push(Annotation::Rectangle { x: 1, y: 1, width: 0, height: 3, color: [1, 2, 3, 255], thickness: 1 }).is_err());
