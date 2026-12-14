@@ -220,8 +220,8 @@ impl Render for RootView {
         let (background, panel, border, foreground, muted, secondary, accent, panel_border) =
             if dark {
                 (
-                    background, panel, border, foreground,
-                    muted, secondary, accent, panel_border,
+                    rgb(0x11151c), rgb(0x1b2430), rgb(0x29313d), rgb(0xe6eaf0),
+                    rgb(0x8290a3), rgb(0xaab5c4), rgb(0x29364a), rgb(0x303d4e),
                 )
             } else {
                 (
