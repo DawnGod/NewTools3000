@@ -1,6 +1,6 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use gpui::{div, img, px, rgb, rgba, App, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, KeyDownEvent, Point, Pixels, Render, Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, AnyWindowHandle, WindowHandle};
+use gpui::{div, img, px, rgb, rgba, App, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, KeyDownEvent, Render, Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, AnyWindowHandle, WindowHandle};
 use gpui::prelude::*;
 use gpui_platform::application;
 use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, DesktopPoint, DesktopSelectionSession, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
@@ -448,7 +448,7 @@ impl RootView {
 
         let coordinator_for_task = coordinator.clone();
         let main_for_task = main_window;
-        let task = cx.spawn(async move |cx| {
+        let task = cx.spawn(async move |_weak, cx| {
             let mut windows = Vec::with_capacity(open_tasks.len());
             for open_task in open_tasks {
                 match open_task.await {
