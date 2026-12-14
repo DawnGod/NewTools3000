@@ -58,13 +58,28 @@ impl AnnotationDocument {
     }
 
     pub fn new(original: RgbaImage) -> Self {
-        Self { original, operations: Vec::new(), cursor: 0 }
+        Self {
+            original,
+            operations: Vec::new(),
+            cursor: 0,
+        }
     }
 
-    pub fn dimensions(&self) -> (u32, u32) { self.original.dimensions() }
-    pub fn operations(&self) -> &[Annotation] { &self.operations[..self.cursor] }
-    pub fn can_undo(&self) -> bool { self.cursor > 0 }
-    pub fn can_redo(&self) -> bool { self.cursor < self.operations.len() }
+    pub fn dimensions(&self) -> (u32, u32) {
+        self.original.dimensions()
+    }
+
+    pub fn operations(&self) -> &[Annotation] {
+        &self.operations[..self.cursor]
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.cursor > 0
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.cursor < self.operations.len()
+    }
 
     /// Add an operation after validating it against the source image.
     /// Adding after undo discards the redo branch.
@@ -77,13 +92,17 @@ impl AnnotationDocument {
     }
 
     pub fn undo(&mut self) -> bool {
-        if !self.can_undo() { return false; }
+        if !self.can_undo() {
+            return false;
+        }
         self.cursor -= 1;
         true
     }
 
     pub fn redo(&mut self) -> bool {
-        if !self.can_redo() { return false; }
+        if !self.can_redo() {
+            return false;
+        }
         self.cursor += 1;
         true
     }
