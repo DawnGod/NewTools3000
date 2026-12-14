@@ -1339,6 +1339,15 @@ mod tests {
     }
 
     #[test]
+    fn rejects_desktop_capture_that_exceeds_temporary_buffer_limit() {
+        let error = super::capture_desktop_region(
+            super::DesktopPoint { x: 0, y: 0 },
+            super::DesktopPoint { x: 50_000, y: 50_000 },
+        ).unwrap_err();
+        assert!(error.to_string().contains("512 MiB"));
+    }
+
+    #[test]
     fn desktop_session_cancel_resets_state_and_allows_a_new_drag() {
         let maps = vec![super::DisplayCoordinateMap {
             logical_x: 0.0,
