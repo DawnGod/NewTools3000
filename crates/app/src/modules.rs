@@ -5,10 +5,8 @@ pub enum Page {
     Clipboard,
     Capture,
     Ocr,
-    WindowManager,
     Input,
     TextExpander,
-    FileLocksmith,
     Settings,
 }
 
@@ -34,11 +32,9 @@ pub const MODULES: &[ModuleInfo] = &[
     ModuleInfo { page: Page::Clipboard, icon: "▤", title: "剪贴板历史", subtitle: "本地文本历史、固定与快速复制", status: ModuleStatus::Partial },
     ModuleInfo { page: Page::Capture, icon: "▣", title: "截图与录屏", subtitle: "区域捕获、标注、录制与工作室", status: ModuleStatus::NeedsWindowsBackend },
     ModuleInfo { page: Page::Ocr, icon: "文", title: "OCR 与翻译", subtitle: "离线识别、文本提取与原位翻译", status: ModuleStatus::EnginePending },
-    ModuleInfo { page: Page::WindowManager, icon: "▦", title: "窗口管理", subtitle: "分区布局、工作区与窗口切换", status: ModuleStatus::NeedsWindowsBackend },
-    ModuleInfo { page: Page::Input, icon: "⌨", title: "输入增强", subtitle: "键盘映射、鼠标手势与快捷键", status: ModuleStatus::NeedsWindowsBackend },
+     ModuleInfo { page: Page::Input, icon: "⌨", title: "输入增强", subtitle: "键盘映射、鼠标手势与快捷键", status: ModuleStatus::NeedsWindowsBackend },
     ModuleInfo { page: Page::TextExpander, icon: "↗", title: "文本扩展", subtitle: "短语、动态宏与输入增强", status: ModuleStatus::NeedsWindowsBackend },
-    ModuleInfo { page: Page::FileLocksmith, icon: "⌑", title: "文件解锁", subtitle: "定位占用文件的进程", status: ModuleStatus::NeedsWindowsBackend },
-];
+ ];
 
 pub fn module_for(page: Page) -> Option<&'static ModuleInfo> {
     MODULES.iter().find(|module| module.page == page)
