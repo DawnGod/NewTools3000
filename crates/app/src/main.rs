@@ -79,7 +79,6 @@ struct RootView {
 struct SelectionOverlay {
     start: Option<Point<Pixels>>,
     current: Point<Pixels>,
-    scale_factor: f32,
     coordinate_map: newtools_capture::DisplayCoordinateMap,
     runtime: Arc<CoreRuntime>,
     main_window: AnyWindowHandle,
@@ -346,11 +345,9 @@ impl RootView {
             },
             move |window, cx| {
                 let _ = main_window.update(cx, |_, main, _| main.minimize_window());
-                let scale_factor = window.scale_factor();
                 cx.new(|_| SelectionOverlay {
                     start: None,
                     current: Point::default(),
-                    scale_factor,
                     coordinate_map,
                     runtime,
                     main_window,
