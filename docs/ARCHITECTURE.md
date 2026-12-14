@@ -32,7 +32,8 @@ Feature Engines
   ├── Existing filename search crate (scope frozen)
   ├── Opt-in local text clipboard history
   ├── Primary-screen capture engine (XCap)
-  ├── Future OCR / input engines
+  ├── OCR engine (planned: ocr-rs + MNN; model-managed, background-only)
+  ├── Future input engines
   └── Future download engine integration
 ```
 
