@@ -20,7 +20,8 @@ pub struct AppConfig {
     pub theme: ThemeMode,
     pub launch_at_login: bool,
     pub minimize_to_tray: bool,
-    pub show_system_notifications: bool,\n    pub clipboard_history_enabled: bool,
+    pub show_system_notifications: bool,
+    pub clipboard_history_enabled: bool,
     pub language: String,
 }
 
@@ -31,7 +32,8 @@ impl Default for AppConfig {
             theme: ThemeMode::Dark,
             launch_at_login: false,
             minimize_to_tray: true,
-            show_system_notifications: true,\n            clipboard_history_enabled: false,
+            show_system_notifications: true,
+            clipboard_history_enabled: false,
             language: "system".to_owned(),
         }
     }
