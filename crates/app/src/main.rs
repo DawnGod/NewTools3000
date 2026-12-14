@@ -466,15 +466,25 @@ impl RootView {
 
     fn annotation_pointer_move(&mut self, point: (f32, f32)) {
         let Some(point) = self.annotation_point(point) else { return; };
-        match self.annotation_editor.lock() {
-            Ok(mut state) => if let Some(editor) = state.as_mut() {
-                if editor.is_gesture_active() {
+        let changed = match self.annotation_editor.lock() {
+            Ok(mut state) => match state.as_mut() {
+                Some(editor) if editor.is_gesture_active() => {
                     if let Err(error) = editor.pointer_move(point) {
                         tracing::debug!(%error, "Ignoring annotation pointer movement outside image");
+                        false
+                    } else {
+                        true
                     }
                 }
+                _ => false,
             },
-            Err(_) => self.annotation_status = "编辑器状态锁不可用".to_owned(),
+            Err(_) => {
+                self.annotation_status = "编辑器状态锁不可用".to_owned();
+                false
+            }
+        };
+        if changed {
+            self.render_annotation_preview();
         }
     }
 
