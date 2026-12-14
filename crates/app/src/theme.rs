@@ -7,7 +7,6 @@ pub const BORDER: Color32 = Color32::from_rgb(48, 56, 70);
 pub const TEXT: Color32 = Color32::from_rgb(235, 239, 246);
 pub const MUTED: Color32 = Color32::from_rgb(145, 157, 176);
 pub const ACCENT: Color32 = Color32::from_rgb(91, 156, 245);
-pub const GREEN: Color32 = Color32::from_rgb(75, 190, 145);
 pub const AMBER: Color32 = Color32::from_rgb(224, 171, 86);
 
 pub fn configure(ctx: &Context) {
@@ -19,7 +18,7 @@ pub fn configure(ctx: &Context) {
     visuals.faint_bg_color = PANEL_ALT;
     visuals.override_text_color = Some(TEXT);
     visuals.selection.bg_fill = Color32::from_rgb(48, 91, 151);
-    visuals.selection.stroke = Stroke::new(1.0, ACCENT);
+    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
     visuals.widgets.noninteractive.bg_fill = PANEL;
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
     visuals.widgets.inactive.bg_fill = PANEL_ALT;
