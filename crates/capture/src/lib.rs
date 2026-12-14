@@ -836,8 +836,34 @@ fn save_capture(image: image::RgbaImage, monitor_name: String) -> Result<Capture
         .with_context(|| format!("无法创建截图目录：{}", output_dir.display()))?;
     let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)
         .context("系统时间早于 Unix Epoch")?.as_nanos();
-    let path = output_dir.join(format!("screenshot-{timestamp}.png"));
-    image.save(&path).with_context(|| format!("无法保存截图：{}", path.display()))?;
+
+    // Create the destination exclusively so concurrent captures can never
+    // truncate or overwrite another capture if their timestamps collide.
+    let (path, mut file) = (0_u32..)
+        .find_map(|suffix| {
+            let file_name = if suffix == 0 {
+                format!("screenshot-{timestamp}.png")
+            } else {
+                format!("screenshot-{timestamp}-{suffix}.png")
+            };
+            let path = output_dir.join(file_name);
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(file) => Some(Ok((path, file))),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
+                Err(error) => Some(Err(error)),
+            }
+        })
+        .context("无法为截图分配唯一文件名")?
+        .with_context(|| format!("无法创建截图文件：{}", output_dir.display()))?;
+
+    let write_result = image::DynamicImage::ImageRgba8(image)
+        .write_to(&mut file, image::ImageFormat::Png)
+        .with_context(|| format!("无法编码截图：{}", path.display()));
+    if let Err(error) = write_result {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(error);
+    }
     Ok(CaptureOutput { path, width, height, monitor_name })
 }
 
