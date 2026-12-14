@@ -313,6 +313,20 @@ fn theme_label(theme: ThemeMode) -> &'static str {
 
 impl RootView {
 
+    fn reset_annotation_for_new_capture(&mut self) {
+        if let Ok(mut state) = self.annotation_editor.lock() {
+            *state = None;
+        }
+        self.annotation_dimensions = None;
+        self.annotation_preview_generation.fetch_add(1, Ordering::AcqRel);
+        if let Some(previous_preview) = self.annotation_preview_path.take() {
+            let _ = self.runtime.spawn("annotation-preview-cleanup", move |_| {
+                let _ = std::fs::remove_file(previous_preview.as_ref());
+            });
+        }
+        self.annotation_status = "新截图已就绪，打开当前截图即可开始标注".to_owned();
+    }
+
     fn open_annotation_editor(&mut self) {
         let Some(path) = self.latest_capture_path.as_ref().map(|path| path.as_ref().to_path_buf()) else {
             self.annotation_status = "请先完成一张截图，再打开标注编辑器".to_owned();
@@ -1067,14 +1081,6 @@ impl Render for RootView {
                             this.annotation_pointer_down((event.position.x.as_f32(), event.position.y.as_f32()));
                             cx.notify();
                         }))
-                        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
-                            this.annotation_pointer_move((event.position.x.as_f32(), event.position.y.as_f32()));
-                            cx.notify();
-                        }))
-                        .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _window, cx| {
-                            this.annotation_pointer_up((event.position.x.as_f32(), event.position.y.as_f32()));
-                            cx.notify();
-                        }))
                         .child(img(path).w(px(canvas_width)).h(px(canvas_height)))
                         .child(
                             canvas(
@@ -1098,6 +1104,18 @@ impl Render for RootView {
             .size_full()
             .bg(background)
             .text_color(foreground)
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
+                this.annotation_pointer_move((event.position.x.as_f32(), event.position.y.as_f32()));
+                cx.notify();
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _window, cx| {
+                this.annotation_pointer_up((event.position.x.as_f32(), event.position.y.as_f32()));
+                cx.notify();
+            }))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _window, cx| {
+                this.annotation_pointer_up((event.position.x.as_f32(), event.position.y.as_f32()));
+                cx.notify();
+            }))
             .child(
                 div()
                     .flex()
@@ -1695,6 +1713,7 @@ fn main() {
                                         }
                                         let details = message.trim_start_matches("selection-capture-success:");
                                         if let Some((path, _)) = details.split_once(" · ") {
+                                            view.reset_annotation_for_new_capture();
                                             view.latest_capture_path = Some(PathBuf::from(path).into());
                                         }
                                         view.capture_status = format!("截图已保存：{details}");
@@ -1708,6 +1727,7 @@ fn main() {
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("capture-success:") => {
                                         let details = message.trim_start_matches("capture-success:");
                                         if let Some((path, _)) = details.split_once(" · ") {
+                                            view.reset_annotation_for_new_capture();
                                             view.latest_capture_path = Some(PathBuf::from(path).into());
                                         }
                                         view.capture_status = format!("截图已保存：{details}");
