@@ -93,8 +93,95 @@ struct RootView {
 struct AnnotationTextInputState {
     text: String,
     selection: Range<usize>,
+    selection_reversed: bool,
     marked_range: Option<Range<usize>>,
 }
+
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+fn utf16_range_to_bytes(text: &str, range: Range<usize>) -> Range<usize> {
+    let length = utf16_len(text);
+    let start = utf16_offset_to_byte(text, range.start.min(length));
+    let end = utf16_offset_to_byte(text, range.end.max(range.start).min(length));
+    start..end
+}
+
+fn previous_utf16_boundary(text: &str, offset: usize) -> usize {
+    let mut previous = 0;
+    let mut units = 0;
+    for character in text.chars() {
+        let next = units + character.len_utf16();
+        if next >= offset {
+            return previous;
+        }
+        previous = next;
+        units = next;
+    }
+    previous
+}
+
+fn next_utf16_boundary(text: &str, offset: usize) -> usize {
+    let mut units = 0;
+    for character in text.chars() {
+        units += character.len_utf16();
+        if units > offset {
+            return units;
+        }
+    }
+    units
+}
+
+fn move_text_selection(state: &mut AnnotationTextInputState, direction: Option<bool>, extend: bool) {
+    let (anchor, cursor) = if state.selection_reversed {
+        (state.selection.end, state.selection.start)
+    } else {
+        (state.selection.start, state.selection.end)
+    };
+    let target = match direction {
+        Some(false) => {
+            if !extend && state.selection.start != state.selection.end {
+                state.selection.start
+            } else {
+                previous_utf16_boundary(&state.text, cursor)
+            }
+        }
+        Some(true) => {
+            if !extend && state.selection.start != state.selection.end {
+                state.selection.end
+            } else {
+                next_utf16_boundary(&state.text, cursor)
+            }
+        }
+        None => 0,
+    };
+    let target = if direction.is_none() { 0 } else { target };
+    if extend {
+        state.selection = anchor.min(target)..anchor.max(target);
+        state.selection_reversed = target < anchor;
+    } else {
+        state.selection = target..target;
+        state.selection_reversed = false;
+    }
+    state.marked_range = None;
+}
+
+fn delete_text_selection(state: &mut AnnotationTextInputState, backward: bool) {
+    let length = utf16_len(&state.text);
+    let (start, end) = if state.selection.start != state.selection.end {
+        (state.selection.start, state.selection.end)
+    } else if backward && state.selection.start > 0 {
+        (previous_utf16_boundary(&state.text, state.selection.start), state.selection.end)
+    } else if !backward && state.selection.end < length {
+        (state.selection.start, next_utf16_boundary(&state.text, state.selection.end))
+    } else {
+        return;
+    };
+    replace_utf16_range(state, start..end, "");
+}
+
+
 
 struct AnnotationTextInputHandler {
     state: Arc<Mutex<AnnotationTextInputState>>,
@@ -124,13 +211,14 @@ fn replace_utf16_range(state: &mut AnnotationTextInputState, range: Range<usize>
     state.text.replace_range(start_byte..end_byte, replacement);
     let cursor = start.saturating_add(replacement.encode_utf16().count());
     state.selection = cursor..cursor;
+    state.selection_reversed = false;
     state.marked_range = None;
 }
 
 impl InputHandler for AnnotationTextInputHandler {
     fn selected_text_range(&mut self, _ignore_disabled_input: bool, _window: &mut Window, _cx: &mut App) -> Option<UTF16Selection> {
         let state = self.state.lock().ok()?;
-        Some(UTF16Selection { range: state.selection.clone(), reversed: false })
+        Some(UTF16Selection { range: state.selection.clone(), reversed: state.selection_reversed })
     }
 
     fn marked_text_range(&mut self, _window: &mut Window, _cx: &mut App) -> Option<Range<usize>> {
@@ -487,6 +575,63 @@ impl RootView {
         }
     
         self.render_annotation_preview();
+    }
+
+    fn annotation_text_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        let modifiers = event.keystroke.modifiers;
+        let shift = modifiers.shift;
+        let command = modifiers.control || modifiers.platform;
+        let handled = if let Ok(mut state) = self.annotation_text_input.lock() {
+            match key {
+                "left" if !command => {
+                    move_text_selection(&mut state, Some(false), shift);
+                    true
+                }
+                "right" if !command => {
+                    move_text_selection(&mut state, Some(true), shift);
+                    true
+                }
+                "home" => {
+                    move_text_selection(&mut state, None, shift);
+                    true
+                }
+                "end" => {
+                    let end = utf16_len(&state.text);
+                    let anchor = if state.selection_reversed { state.selection.end } else { state.selection.start };
+                    if shift {
+                        state.selection = anchor.min(end)..anchor.max(end);
+                        state.selection_reversed = false;
+                    } else {
+                        state.selection = end..end;
+                        state.selection_reversed = false;
+                    }
+                    state.marked_range = None;
+                    true
+                }
+                "backspace" => {
+                    delete_text_selection(&mut state, true);
+                    true
+                }
+                "delete" => {
+                    delete_text_selection(&mut state, false);
+                    true
+                }
+                "a" if command => {
+                    state.selection = 0..utf16_len(&state.text);
+                    state.selection_reversed = false;
+                    state.marked_range = None;
+                    true
+                }
+                _ => false,
+            }
+        } else {
+            false
+        };
+        if handled {
+            cx.notify();
+            cx.stop_propagation();
+        }
     }
 
     fn adjust_annotation_text_size(&mut self, increase: bool) {
@@ -1557,6 +1702,16 @@ impl Render for RootView {
                                                         .track_focus(&self.annotation_text_focus)
                                                         .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
                                                             window.focus(&this.annotation_text_focus, cx);
+                                                            if let Ok(mut state) = this.annotation_text_input.lock() {
+                                                                let end = utf16_len(&state.text);
+                                                                state.selection = end..end;
+                                                                state.selection_reversed = false;
+                                                                state.marked_range = None;
+                                                            }
+                                                            cx.notify();
+                                                        }))
+                                                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                                                            this.annotation_text_key_down(event, cx);
                                                         }))
                                                         .child(if annotation_text.is_empty() {
                                                             "文字内容（支持系统输入法）".to_owned()
@@ -2079,3 +2234,74 @@ fn main() {
         cx.activate(true);
     });
 }
+
+#[cfg(test)]
+mod annotation_text_input_tests {
+    use super::*;
+
+    #[test]
+    fn utf16_ranges_and_boundaries_preserve_surrogate_pairs() {
+        let text = "A😀中";
+        assert_eq!(utf16_len(text), 4);
+        assert_eq!(utf16_offset_to_byte(text, 0), 0);
+        assert_eq!(utf16_offset_to_byte(text, 1), 1);
+        assert_eq!(utf16_offset_to_byte(text, 2), 5);
+        assert_eq!(utf16_offset_to_byte(text, 3), 5);
+        assert_eq!(utf16_offset_to_byte(text, 4), text.len());
+        assert_eq!(previous_utf16_boundary(text, 3), 1);
+        assert_eq!(next_utf16_boundary(text, 1), 3);
+        assert_eq!(utf16_range_to_bytes(text, 1..3), 1..5);
+    }
+
+    #[test]
+    fn text_selection_moves_and_extends_in_both_directions() {
+        let mut state = AnnotationTextInputState {
+            text: "abc".to_owned(),
+            selection: 1..1,
+            ..Default::default()
+        };
+        move_text_selection(&mut state, Some(true), true);
+        assert_eq!(state.selection, 1..2);
+        assert!(!state.selection_reversed);
+        move_text_selection(&mut state, Some(false), true);
+        assert_eq!(state.selection, 1..1);
+        move_text_selection(&mut state, Some(false), true);
+        assert_eq!(state.selection, 0..1);
+        assert!(state.selection_reversed);
+        move_text_selection(&mut state, Some(true), false);
+        assert_eq!(state.selection, 1..1);
+        assert!(!state.selection_reversed);
+    }
+
+    #[test]
+    fn backspace_and_delete_remove_unicode_scalars_or_selection() {
+        let mut state = AnnotationTextInputState {
+            text: "A😀中".to_owned(),
+            selection: 3..3,
+            ..Default::default()
+        };
+        delete_text_selection(&mut state, true);
+        assert_eq!(state.text, "A中");
+        assert_eq!(state.selection, 1..1);
+        delete_text_selection(&mut state, false);
+        assert_eq!(state.text, "A");
+        state.selection = 0..1;
+        delete_text_selection(&mut state, false);
+        assert!(state.text.is_empty());
+    }
+
+    #[test]
+    fn text_replacement_collapses_selection_after_inserted_text() {
+        let mut state = AnnotationTextInputState {
+            text: "A中B".to_owned(),
+            selection: 1..2,
+            selection_reversed: true,
+            ..Default::default()
+        };
+        replace_utf16_range(&mut state, 1..2, "😀");
+        assert_eq!(state.text, "A😀B");
+        assert_eq!(state.selection, 3..3);
+        assert!(!state.selection_reversed);
+    }
+}
+
