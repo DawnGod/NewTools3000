@@ -1359,8 +1359,32 @@ impl Render for RootView {
             },
             cx,
         );
-        let annotation_text = self.annotation_text_input.lock()
-            .map(|state| state.text.clone()).unwrap_or_default();
+        let (annotation_text, annotation_text_selection, annotation_text_reversed) = self.annotation_text_input.lock()
+            .map(|state| (state.text.clone(), state.selection.clone(), state.selection_reversed))
+            .unwrap_or_default();
+        let annotation_text_display = if annotation_text.is_empty() {
+            div().child("文字内容（支持系统输入法）")
+        } else {
+            let byte_range = utf16_range_to_bytes(&annotation_text, annotation_text_selection.clone());
+            let before = annotation_text[..byte_range.start].to_owned();
+            let selected = annotation_text[byte_range.clone()].to_owned();
+            let after = annotation_text[byte_range.end..].to_owned();
+            let caret = div().w(px(1.0)).h(px(18.0)).bg(accent);
+            let selection = div().bg(accent).text_color(rgb(0xffffff)).child(selected);
+            if annotation_text_reversed {
+                div().flex().items_center()
+                    .child(before)
+                    .child(caret)
+                    .child(selection)
+                    .child(after)
+            } else {
+                div().flex().items_center()
+                    .child(before)
+                    .child(selection)
+                    .child(caret)
+                    .child(after)
+            }
+        };
         let dark = match self.config.theme {
             ThemeMode::Dark => true,
             ThemeMode::Light => false,
@@ -1713,11 +1737,7 @@ impl Render for RootView {
                                                         .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                                                             this.annotation_text_key_down(event, cx);
                                                         }))
-                                                        .child(if annotation_text.is_empty() {
-                                                            "文字内容（支持系统输入法）".to_owned()
-                                                        } else {
-                                                            annotation_text.clone()
-                                                        })
+                                                        .child(annotation_text_display)
                                                         .child({
                                                             let bounds = self.annotation_text_input_bounds.clone();
                                                             canvas(move |rect, _, _| { *bounds.borrow_mut() = Some(rect); }, |_, _, _, _| {})
