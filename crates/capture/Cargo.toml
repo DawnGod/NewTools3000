@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+serde.workspace = true
 dirs = "6"
 image = { version = "0.25", default-features = false, features = ["png"] }
 xcap = "=0.8.3"
