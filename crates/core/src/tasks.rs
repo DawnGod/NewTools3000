@@ -100,11 +100,12 @@ impl CoreRuntime {
         };
         let events = self.events.clone();
         let _ = events.send(CoreEvent::TaskStarted { id, name });
+        let worker_cancelled = cancelled.clone();
         let thread = thread::Builder::new()
             .name(format!("newtools-task-{id}"))
             .spawn(move || {
                 match catch_unwind(AssertUnwindSafe(|| operation(context))) {
-                    Ok(()) if cancelled.load(Ordering::Acquire) => {
+                    Ok(()) if worker_cancelled.load(Ordering::Acquire) => {
                         let _ = events.send(CoreEvent::TaskCancelled { id });
                     }
                     Ok(()) => { let _ = events.send(CoreEvent::TaskFinished { id }); }
