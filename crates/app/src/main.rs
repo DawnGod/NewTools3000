@@ -443,6 +443,7 @@ impl RootView {
 
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let main_window_handle = window.window_handle();
         let dark = match self.config.theme {
             ThemeMode::Dark => true,
             ThemeMode::Light => false,
@@ -660,7 +661,7 @@ impl Render for RootView {
                                                         .bg(rgb(0x2563eb))
                                                         .child("拖拽选区截图")
                                                         .on_click(cx.listener(|this, _, window, cx| {
-                                                            this.open_selection_overlay(window.window_handle(), cx);
+                                                            this.open_selection_overlay(main_window_handle, cx);
                                                             cx.notify();
                                                         })),
                                                 ),
