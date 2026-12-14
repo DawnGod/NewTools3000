@@ -398,7 +398,11 @@ impl Render for RootView {
                                         }))
                                         .child(format!("界面语言：{}", self.config.language))
                                         .child(self.setting_button("切换界面语言".to_owned(), "setting-language", cx, |config| {
-                                            config.language = if config.language == "zh-CN" { "en-US".to_owned() } else { "zh-CN".to_owned() };
+                                            config.language = match config.language.as_str() {
+                                                "system" => "zh-CN".to_owned(),
+                                                "zh-CN" => "en-US".to_owned(),
+                                                _ => "system".to_owned(),
+                                            };
                                         }))
                                         .child(format!("开机启动：{}", if self.config.launch_at_login { "开启" } else { "关闭" }))
                                         .child(self.setting_button("切换开机启动".to_owned(), "setting-launch-at-login", cx, |config| {
@@ -438,6 +442,12 @@ impl Render for RootView {
                                                 .text_xs()
                                                 .text_color(rgb(0x8290a3))
                                                 .child("启用后仅记录文本内容；关闭时会取消后台监听。设置会立即保存。"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(0x8290a3))
+                                                .child("主题和语言目前保存为偏好值；开机启动、托盘及系统通知的操作系统集成尚未接入。"),
                                         ),
                                 )
                             })
