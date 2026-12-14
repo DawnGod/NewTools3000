@@ -376,7 +376,13 @@ impl RootView {
             Ok(mut state) => match state.as_mut() {
                 Some(editor) => {
                     editor.set_tool(tool);
-                    self.annotation_status = format!("当前工具：{tool:?}");
+                    self.annotation_status = if tool == AnnotationTool::Number && !editor.can_add_number() {
+                        "当前编辑会话的 99 个序号标注已用完".to_owned()
+                    } else if tool == AnnotationTool::Number {
+                        format!("当前工具：序号（下一个：{}）", editor.next_number())
+                    } else {
+                        format!("当前工具：{tool:?}")
+                    };
                 }
                 None => self.annotation_status = "请先打开一张截图进行标注".to_owned(),
             },
@@ -582,7 +588,15 @@ impl RootView {
         };
         match result {
             Ok(true) => {
-                self.annotation_status = "标注已添加，正在刷新预览…".to_owned();
+                let number_status = self.annotation_editor.lock().ok().and_then(|state| {
+                    state.as_ref().filter(|editor| editor.tool() == AnnotationTool::Number)
+                        .map(|editor| if editor.can_add_number() {
+                            format!("序号标注已添加，下一个：{}", editor.next_number())
+                        } else {
+                            "序号标注已添加，已达到 99 个序号上限".to_owned()
+                        })
+                });
+                self.annotation_status = number_status.unwrap_or_else(|| "标注已添加，正在刷新预览…".to_owned());
                 self.render_annotation_preview();
             }
             Ok(false) => {}

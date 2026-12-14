@@ -431,6 +431,8 @@ impl AnnotationEditor {
     pub fn thickness(&self) -> u32 { self.thickness }
     pub fn mosaic_block_size(&self) -> u32 { self.mosaic_block_size }
     pub fn next_number(&self) -> u8 { self.next_number }
+    /// Whether another numbered marker can be created in this editing session.
+    pub fn can_add_number(&self) -> bool { self.next_number != 0 }
     pub fn is_gesture_active(&self) -> bool { self.gesture_start.is_some() }
     pub fn set_tool(&mut self, tool: AnnotationTool) { self.cancel_gesture(); self.tool = tool; }
     pub fn set_color(&mut self, color: [u8; 4]) { self.color = color; }
@@ -444,6 +446,9 @@ impl AnnotationEditor {
     }
     pub fn pointer_down(&mut self, point: (u32, u32)) -> Result<()> {
         if self.gesture_start.is_some() { bail!("已有标注手势正在进行"); }
+        if self.tool == AnnotationTool::Number && !self.can_add_number() {
+            bail!("当前编辑会话已达到 99 个序号标注上限");
+        }
         let (width, height) = self.document.dimensions();
         if point.0 >= width || point.1 >= height { bail!("标注起点超出截图范围"); }
         self.gesture_start = Some(point); self.gesture_current = Some(point); Ok(())
@@ -463,7 +468,9 @@ impl AnnotationEditor {
         let start = self.gesture_start.take().context("标注起点丢失")?;
         let end = self.gesture_current.take().context("标注终点丢失")?;
         self.document.push(self.annotation_for_gesture(start, end)?)?;
-        if self.tool == AnnotationTool::Number { self.next_number = self.next_number.saturating_add(1).min(99); }
+        if self.tool == AnnotationTool::Number {
+            self.next_number = if self.next_number >= 99 { 0 } else { self.next_number + 1 };
+        }
         Ok(true)
     }
     fn annotation_for_gesture(&self, start: (u32, u32), end: (u32, u32)) -> Result<Annotation> {
@@ -570,6 +577,38 @@ mod tests {
         assert_eq!(editor.next_number(), 2);
         assert!(matches!(editor.document().operations()[0], Annotation::Number { value: 1, .. }));
         assert!(editor.undo()); assert_eq!(editor.next_number(), 2);
+    }
+
+    #[test]
+    fn annotation_editor_stops_after_99_numbered_markers_instead_of_repeating_99() {
+        let mut editor = super::AnnotationEditor::new(super::AnnotationDocument::new(RgbaImage::new(64, 64)));
+        editor.set_tool(super::AnnotationTool::Number);
+        for expected in 1..=99 {
+            editor.pointer_down((20, 20)).unwrap();
+            editor.pointer_up((20, 20)).unwrap();
+            assert!(matches!(
+                editor.document().operations().last(),
+                Some(Annotation::Number { value, .. }) if *value == expected
+            ));
+        }
+        assert!(!editor.can_add_number());
+        assert_eq!(editor.next_number(), 0);
+        assert!(editor.pointer_down((20, 20)).unwrap_err().to_string().contains("99 个序号"));
+        assert_eq!(editor.document().operations().len(), 99);
+    }
+
+    #[test]
+    fn failed_pointer_up_keeps_last_valid_point_and_can_be_retried() {
+        let mut editor = super::AnnotationEditor::new(super::AnnotationDocument::new(RgbaImage::new(32, 32)));
+        editor.set_tool(super::AnnotationTool::Line);
+        editor.pointer_down((2, 2)).unwrap();
+        editor.pointer_move((12, 12)).unwrap();
+        assert!(editor.pointer_up((32, 12)).is_err());
+        assert!(editor.is_gesture_active());
+        assert!(matches!(editor.preview_annotation(), Some(Annotation::Line { end: (12, 12), .. })));
+        editor.pointer_up((20, 20)).unwrap();
+        assert!(!editor.is_gesture_active());
+        assert_eq!(editor.document().operations().len(), 1);
     }
 
     #[test]
