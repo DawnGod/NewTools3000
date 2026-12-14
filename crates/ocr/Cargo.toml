@@ -15,7 +15,7 @@ serde.workspace = true
 tempfile = "3"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-ocr-rs = { version = "=2.4.1", default-features = false, features = ["mnn-static"] }
+ocr-rs = { version = "=2.4.1", default-features = false, features = ["mnn-dynamic"] }
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]
 ocr-rs = "=2.4.1"
