@@ -720,6 +720,50 @@ impl RootView {
         }
     }
 
+    fn delete_selected_text(&mut self) {
+        let Some(index) = self.annotation_selected_text else {
+            self.annotation_status = "请先选择要删除的文字标注".to_owned();
+            return;
+        };
+        let result = self.annotation_editor.lock()
+            .map_err(|_| anyhow::anyhow!("编辑器状态锁不可用"))
+            .and_then(|mut state| {
+                state.as_mut().ok_or_else(|| anyhow::anyhow!("请先打开截图"))?
+                    .delete_text_annotation(index)
+            });
+        match result {
+            Ok(()) => {
+                self.annotation_selected_text = None;
+                self.annotation_text_armed = false;
+                self.annotation_text_move_armed = false;
+                self.annotation_status = "文字标注已删除，正在刷新预览…".to_owned();
+                self.render_annotation_preview();
+            }
+            Err(error) => self.annotation_status = format!("删除文字失败：{error}"),
+        }
+    }
+
+    fn duplicate_selected_text(&mut self) {
+        let Some(index) = self.annotation_selected_text else {
+            self.annotation_status = "请先选择要复制的文字标注".to_owned();
+            return;
+        };
+        let result = self.annotation_editor.lock()
+            .map_err(|_| anyhow::anyhow!("编辑器状态锁不可用"))
+            .and_then(|mut state| {
+                state.as_mut().ok_or_else(|| anyhow::anyhow!("请先打开截图"))?
+                    .duplicate_text_annotation(index)
+            });
+        match result {
+            Ok(new_index) => {
+                self.select_annotation_text(new_index);
+                self.annotation_status = "文字标注已复制，可继续编辑副本".to_owned();
+                self.render_annotation_preview();
+            }
+            Err(error) => self.annotation_status = format!("复制文字失败：{error}"),
+        }
+    }
+
     fn arm_selected_text_move(&mut self) {
         if self.annotation_selected_text.is_none() {
             self.annotation_status = "请先从文字标注列表中选择一项".to_owned();
@@ -2046,6 +2090,20 @@ impl Render for RootView {
                                                         .child(if self.annotation_text_move_armed { "点击画布移动…" } else { "移动所选文字" })
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.arm_selected_text_move();
+                                                            cx.notify();
+                                                        })))
+                                                    .child(div().id("annotation-text-duplicate-selected").px_3().py_2().rounded_md()
+                                                        .bg(if self.annotation_selected_text.is_some() { panel_border } else { panel })
+                                                        .child("复制所选文字")
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.duplicate_selected_text();
+                                                            cx.notify();
+                                                        })))
+                                                    .child(div().id("annotation-text-delete-selected").px_3().py_2().rounded_md()
+                                                        .bg(if self.annotation_selected_text.is_some() { rgb(0x7f1d1d) } else { panel })
+                                                        .child("删除所选文字")
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.delete_selected_text();
                                                             cx.notify();
                                                         }))))
                                                 .child(div().flex().items_center().gap_2().flex_wrap()

@@ -120,6 +120,19 @@ impl AnnotationDocument {
         Ok(())
     }
 
+    /// Remove one operation as a new undoable document state.
+    pub fn remove(&mut self, index: usize) -> Result<Annotation> {
+        if index >= self.operations().len() {
+            bail!("待删除的标注不存在");
+        }
+        let mut next = self.operations().to_vec();
+        let removed = next.remove(index);
+        self.history.truncate(self.cursor + 1);
+        self.history.push(next);
+        self.cursor += 1;
+        Ok(removed)
+    }
+
     pub fn undo(&mut self) -> bool {
         if !self.can_undo() {
             return false;
@@ -705,6 +718,40 @@ impl AnnotationEditor {
         })
     }
 
+    /// Remove a text annotation as one undoable edit.
+    pub fn delete_text_annotation(&mut self, index: usize) -> Result<()> {
+        if !matches!(self.document.operations().get(index), Some(Annotation::Text { .. })) {
+            bail!("选中的标注不是文字，或已不存在");
+        }
+        self.document.remove(index)?;
+        Ok(())
+    }
+
+    /// Duplicate a text annotation with a small offset, keeping it inside the image.
+    pub fn duplicate_text_annotation(&mut self, index: usize) -> Result<usize> {
+        let (image_width, image_height) = self.document.dimensions();
+        let Some(Annotation::Text { x, y, text, font_size, max_width, color }) =
+            self.document.operations().get(index)
+        else {
+            bail!("选中的标注不是文字，或已不存在");
+        };
+        let mut next_x = x.saturating_add(16);
+        let mut next_y = y.saturating_add(16);
+        if next_x >= image_width { next_x = x.saturating_sub(16); }
+        if next_y >= image_height { next_y = y.saturating_sub(16); }
+        let next_width = (*max_width).min(image_width.saturating_sub(next_x)).max(1);
+        let duplicate = Annotation::Text {
+            x: next_x,
+            y: next_y,
+            text: text.clone(),
+            font_size: *font_size,
+            max_width: next_width,
+            color: *color,
+        };
+        self.document.push(duplicate)?;
+        Ok(self.document.operations().len() - 1)
+    }
+
     /// Export to a new PNG. Interactive apps should call this from a background worker.
     pub fn save(&self) -> Result<super::CaptureOutput> { self.document.save() }
 }
@@ -1112,6 +1159,28 @@ mod tests {
             Some(Annotation::Text { x: 4, y: 5, .. })
         ));
         assert!(editor.move_text_annotation(99, (2, 2)).is_err());
+    }
+
+    #[test]
+    fn text_annotation_delete_and_duplicate_are_undoable() {
+        let mut editor = super::AnnotationEditor::new(super::AnnotationDocument::new(RgbaImage::new(100, 80)));
+        editor.add_text((90, 70), "caption".to_owned(), 18, 10).unwrap();
+        let duplicate_index = editor.duplicate_text_annotation(0).unwrap();
+        assert_eq!(duplicate_index, 1);
+        assert!(matches!(
+            editor.document().operations().get(1),
+            Some(Annotation::Text { x: 74, y: 54, max_width: 26, text, .. }) if text == "caption"
+        ));
+        assert!(editor.undo());
+        assert_eq!(editor.document().operations().len(), 1);
+        assert!(editor.redo());
+        assert_eq!(editor.document().operations().len(), 2);
+        editor.delete_text_annotation(0).unwrap();
+        assert_eq!(editor.document().operations().len(), 1);
+        assert!(editor.undo());
+        assert_eq!(editor.document().operations().len(), 2);
+        assert!(editor.delete_text_annotation(9).is_err());
+        assert_eq!(editor.document().operations().len(), 2);
     }
 
     #[test]
