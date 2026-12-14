@@ -805,6 +805,33 @@ mod tests {
     }
 
     #[test]
+    fn drag_from_secondary_display_maps_mixed_dpi_and_negative_origin() {
+        let secondary = super::DisplayCoordinateMap {
+            logical_x: -1280.0,
+            logical_y: -200.0,
+            logical_width: 1280.0,
+            logical_height: 800.0,
+            physical: super::MonitorBounds {
+                x: -2560, y: -400, width: 2560, height: 1600,
+            },
+        };
+        assert_eq!(
+            super::desktop_point_from_capture_window_local((320.0, 150.0), &secondary).unwrap(),
+            super::DesktopPoint { x: -1920, y: -100 }
+        );
+        assert_eq!(
+            super::desktop_selection_from_capture_window_points(
+                (320.0, 150.0),
+                (1320.0, 650.0),
+                &secondary,
+            ).unwrap(),
+            super::DesktopSelection {
+                x: -1920, y: -100, width: 2000, height: 1000,
+            }
+        );
+    }
+
+    #[test]
     fn capture_window_drag_can_extend_beyond_originating_display() {
         let map = super::DisplayCoordinateMap {
             logical_x: 0.0,
