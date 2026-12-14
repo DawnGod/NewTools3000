@@ -690,9 +690,16 @@ pub fn capture_desktop_region(
         let monitor_y = monitor.y().context("无法读取显示器纵坐标")?;
         let monitor_width = monitor.width().context("无法读取显示器宽度")?;
         let monitor_height = monitor.height().context("无法读取显示器高度")?;
-        let monitor_right = monitor_x.checked_add(monitor_width as i32)
+        let monitor_width_i32 = i32::try_from(monitor_width)
+            .context("显示器宽度超出桌面坐标范围")?;
+        let monitor_height_i32 = i32::try_from(monitor_height)
+            .context("显示器高度超出桌面坐标范围")?;
+        if monitor_width_i32 <= 0 || monitor_height_i32 <= 0 {
+            bail!("显示器返回了无效尺寸");
+        }
+        let monitor_right = monitor_x.checked_add(monitor_width_i32)
             .context("显示器横向坐标溢出")?;
-        let monitor_bottom = monitor_y.checked_add(monitor_height as i32)
+        let monitor_bottom = monitor_y.checked_add(monitor_height_i32)
             .context("显示器纵向坐标溢出")?;
 
         let left = selection.x.max(monitor_x);
@@ -703,10 +710,14 @@ pub fn capture_desktop_region(
             continue;
         }
 
-        let local_x = (left - monitor_x) as u32;
-        let local_y = (top - monitor_y) as u32;
-        let width = (right - left) as u32;
-        let height = (bottom - top) as u32;
+        let local_x = u32::try_from(left - monitor_x)
+            .context("显示器局部横坐标超出范围")?;
+        let local_y = u32::try_from(top - monitor_y)
+            .context("显示器局部纵坐标超出范围")?;
+        let width = u32::try_from(right - left)
+            .context("显示器捕获区域宽度超出范围")?;
+        let height = u32::try_from(bottom - top)
+            .context("显示器捕获区域高度超出范围")?;
         let part = monitor.capture_region(local_x, local_y, width, height)
             .context("捕获跨屏选区时读取显示器区域失败")?;
         image::imageops::overlay(
