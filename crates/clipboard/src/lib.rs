@@ -98,6 +98,11 @@ impl ClipboardStore {
     }
 }
 
+pub fn set_clipboard_text(text: &str) -> Result<()> {
+    let mut clipboard = Clipboard::new().context("Unable to connect to the system clipboard")?;
+    clipboard.set_text(text.to_owned()).context("Unable to write to the system clipboard")
+}
+
 pub fn watch_clipboard(
     database_path: PathBuf,
     mut is_cancelled: impl FnMut() -> bool,
