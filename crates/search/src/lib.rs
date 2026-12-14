@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Result, bail};
 use fuzzy_matcher::{FuzzyMatcher, skim::SkimMatcherV2};
