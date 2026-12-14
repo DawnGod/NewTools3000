@@ -189,7 +189,7 @@ impl Render for SelectionOverlay {
                                 };
                                 runtime.report_external(message);
                             });
-                        }
+                    }
                     Err(error) => this.runtime.report_external(format!("capture-error:{error}")),
                 }
             }))
