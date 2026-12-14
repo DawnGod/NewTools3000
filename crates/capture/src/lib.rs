@@ -490,6 +490,24 @@ mod tests {
     }
 
     #[test]
+    fn rejects_non_finite_logical_display_bounds() {
+        let invalid = super::DisplayCoordinateMap {
+            logical_x: f32::NAN, logical_y: 0.0, logical_width: 100.0, logical_height: 100.0,
+            physical: super::MonitorBounds { x: 0, y: 0, width: 100, height: 100 },
+        };
+        assert!(super::desktop_selection_from_logical_points((10.0, 10.0), (90.0, 90.0), &[invalid]).is_err());
+    }
+
+    #[test]
+    fn rejects_physical_display_bounds_that_overflow() {
+        let invalid = super::DisplayCoordinateMap {
+            logical_x: 0.0, logical_y: 0.0, logical_width: 100.0, logical_height: 100.0,
+            physical: super::MonitorBounds { x: i32::MAX - 10, y: 0, width: 100, height: 100 },
+        };
+        assert!(super::desktop_selection_from_logical_points((10.0, 10.0), (90.0, 90.0), &[invalid]).is_err());
+    }
+
+    #[test]
     fn rejects_overlapping_logical_display_maps() {
         let map = super::DisplayCoordinateMap {
             logical_x: 0.0, logical_y: 0.0, logical_width: 100.0, logical_height: 100.0,
