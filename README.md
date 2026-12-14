@@ -51,7 +51,7 @@ cargo check --workspace
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo run -p newtools3000
-cargo build --release -p newtools3000
+cargo build --release -p newtools3000 -p newtools-cli
 ```
 
 ## 功能迁移原则

@@ -27,10 +27,12 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Build Windows release
-        run: cargo build --release -p newtools3000
+        run: cargo build --release -p newtools3000 -p newtools-cli
       - name: Upload Windows executable
         uses: actions/upload-artifact@v4
         with:
           name: NewTools3000-windows-x64
-          path: target/release/NewTools3000.exe
+          path: |
+            target/release/NewTools3000.exe
+            target/release/newtools3000-cli.exe
           if-no-files-found: error
