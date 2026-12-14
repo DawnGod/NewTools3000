@@ -1,7 +1,7 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use crossbeam_channel::Receiver;
-use gpui::{div, img, px, rgb, rgba, App, Context, IntoElement, MouseButton, Point, Pixels, Render, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions};
+use gpui::{div, img, px, rgb, rgba, App, Context, IntoElement, MouseButton, Point, Pixels, Render, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, AnyWindowHandle};
 use gpui::prelude::*;
 use gpui_platform::application;
 use newtools_capture::{capture_primary_region, capture_primary_screen, capture_window_by_id, list_capturable_windows, selection_rect_from_points, WindowInfo};
@@ -60,6 +60,7 @@ struct RootView {
     config_store: Option<ConfigStore>,
     runtime: Arc<CoreRuntime>,
     overlay_open_task: Option<Box<dyn std::any::Any>>,
+    main_window_handle: Option<AnyWindowHandle>,
     events: Receiver<CoreEvent>,
     watch_task: Option<TaskHandle>,
     watch_task_id: Option<u64>,
@@ -80,6 +81,7 @@ struct SelectionOverlay {
     current: Point<Pixels>,
     scale_factor: f32,
     runtime: Arc<CoreRuntime>,
+    main_window: AnyWindowHandle,
 }
 
 impl Render for SelectionOverlay {
@@ -131,6 +133,8 @@ impl Render for SelectionOverlay {
                 match rect {
                     Ok(rect) => {
                         std::thread::spawn(move || {
+                            // Let the transparent overlay finish closing before reading the desktop.
+                            std::thread::sleep(Duration::from_millis(150));
                             let message = match capture_primary_region(rect.x, rect.y, rect.width, rect.height) {
                                 Ok(output) => format!(
                                     "capture-success:{} · {}×{} · {}",
@@ -141,12 +145,18 @@ impl Render for SelectionOverlay {
                             runtime.report_external(message);
                         });
                     }
-                    Err(error) => runtime.report_external(format!("capture-error:{error}")),
+                    Err(error) => {
+                        runtime.report_external(format!("capture-error:{error}"));
+                        let main_window = this.main_window;
+                        let _ = main_window.update(_cx, |_, main, _| main.activate_window());
+                    }
                 }
                 window.remove_window();
             }))
-            .on_key_down(cx.listener(|_, event, window, _cx| {
+            .on_key_down(cx.listener(|this, event, window, cx| {
                 if event.keystroke.key.eq_ignore_ascii_case("escape") {
+                    let main_window = this.main_window;
+                    let _ = main_window.update(_cx, |_, main, _| main.activate_window());
                     window.remove_window();
                 }
             }))
@@ -252,7 +262,7 @@ impl RootView {
         self.action_tasks.push(task);
     }
 
-    fn open_selection_overlay(&mut self, cx: &mut Context<Self>) {
+    fn open_selection_overlay(&mut self, main_window: AnyWindowHandle, window: &mut Window, cx: &mut Context<Self>) {
         let Some(display) = cx.primary_display() else {
             self.capture_status = "无法获取主显示器信息".to_owned();
             return;
@@ -260,6 +270,8 @@ impl RootView {
         let bounds = display.bounds();
         let display_id = display.id();
         let runtime = self.runtime.clone();
+        self.main_window_handle = Some(main_window);
+        window.minimize_window();
         self.capture_status = "请在主显示器上拖动鼠标选择截图区域，按 Esc 取消".to_owned();
         let task = cx.open_window(
             WindowOptions {
@@ -282,6 +294,7 @@ impl RootView {
                     current: Point::default(),
                     scale_factor,
                     runtime,
+                    main_window,
                 })
             },
         );
@@ -647,7 +660,7 @@ impl Render for RootView {
                                                         .bg(rgb(0x2563eb))
                                                         .child("拖拽选区截图")
                                                         .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.open_selection_overlay(cx);
+                                                            this.open_selection_overlay(window.window_handle(), window, cx);
                                                             cx.notify();
                                                         })),
                                                 ),
@@ -895,6 +908,7 @@ fn main() {
                     config_store,
                     runtime,
                     overlay_open_task: None,
+                    main_window_handle: None,
                     events: events.clone(),
                     watch_task: None,
                     watch_task_id: None,
@@ -953,6 +967,9 @@ fn main() {
                                         view.window_status = format!("窗口枚举失败：{}", message.trim_start_matches("window-list-error:"));
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("capture-success:") => {
+                                        if let Some(handle) = view.main_window_handle.take() {
+                                            let _ = handle.update(cx, |_, window, _| window.activate_window());
+                                        }
                                         let details = message.trim_start_matches("capture-success:");
                                         if let Some((path, _)) = details.split_once(" · ") {
                                             view.latest_capture_path = Some(PathBuf::from(path).into());
@@ -960,6 +977,9 @@ fn main() {
                                         view.capture_status = format!("截图已保存：{details}");
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("capture-error:") => {
+                                        if let Some(handle) = view.main_window_handle.take() {
+                                            let _ = handle.update(cx, |_, window, _| window.activate_window());
+                                        }
                                         view.capture_status = format!("截图失败：{}", message.trim_start_matches("capture-error:"));
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("clipboard-action:") => {
