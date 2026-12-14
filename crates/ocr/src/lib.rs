@@ -1,0 +1,269 @@
+//! Offline OCR integration for NewTools3000.
+//!
+//! Model files are managed separately from the application package. The engine
+//! must be created and used on a dedicated worker thread; the wrapper is
+//! intentionally !Send and !Sync until the upstream engine documents stronger
+//! threading guarantees.
+
+use std::marker::PhantomData;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use anyhow::{Context, Result, ensure};
+use image::{DynamicImage, GenericImageView};
+use ocr_rs::{OcrEngine as PaddleOcrEngine, OcrEngineConfig};
+use serde::{Deserialize, Serialize};
+
+/// The three files required by the PP-OCRv6 small model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OcrModelFiles {
+    detection: PathBuf,
+    recognition: PathBuf,
+    charset: PathBuf,
+}
+
+impl OcrModelFiles {
+    pub fn new(
+        detection: impl Into<PathBuf>,
+        recognition: impl Into<PathBuf>,
+        charset: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            detection: detection.into(),
+            recognition: recognition.into(),
+            charset: charset.into(),
+        }
+    }
+
+    /// Build paths using the filenames documented by ocr-rs for PP-OCRv6 small.
+    pub fn pp_ocr_v6_small(directory: impl AsRef<Path>) -> Self {
+        let directory = directory.as_ref();
+        Self::new(
+            directory.join("PP-OCRv6_small_det.mnn"),
+            directory.join("PP-OCRv6_small_rec.mnn"),
+            directory.join("ppocr_keys_v6_small.txt"),
+        )
+    }
+
+    pub fn detection(&self) -> &Path {
+        &self.detection
+    }
+
+    pub fn recognition(&self) -> &Path {
+        &self.recognition
+    }
+
+    pub fn charset(&self) -> &Path {
+        &self.charset
+    }
+
+    /// Fail early for missing, non-file, or empty model assets.
+    pub fn validate(&self) -> Result<()> {
+        for (label, path) in [
+            ("detection model", &self.detection),
+            ("recognition model", &self.recognition),
+            ("character dictionary", &self.charset),
+        ] {
+            let metadata = std::fs::metadata(path)
+                .with_context(|| format!("OCR {label} is unavailable: {}", path.display()))?;
+            ensure!(metadata.is_file(), "OCR {label} is not a file: {}", path.display());
+            ensure!(metadata.len() > 0, "OCR {label} is empty: {}", path.display());
+        }
+        Ok(())
+    }
+}
+
+/// Rectangle in the original image's pixel coordinate space.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// One recognized text line, in stable engine output order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OcrTextRegion {
+    pub order: usize,
+    pub text: String,
+    /// Confidence in the inclusive range 0.0..=1.0.
+    pub confidence: f32,
+    pub bounds: ImageRect,
+}
+
+/// A loaded PP-OCR engine.
+///
+/// Construct this inside a dedicated background worker and serialize calls to
+/// recognize. It deliberately cannot be sent between threads or shared across
+/// threads until upstream thread-safety guarantees are established.
+pub struct OcrEngine {
+    inner: PaddleOcrEngine,
+    _thread_affinity: PhantomData<Rc<()>>,
+}
+
+impl OcrEngine {
+    /// Load a model set. This performs native model initialization and must not
+    /// be called from a GPUI render/update callback.
+    pub fn load(models: &OcrModelFiles) -> Result<Self> {
+        models.validate()?;
+        let config = OcrEngineConfig::new()
+            .with_threads(1)
+            .with_parallel(false);
+        let inner = PaddleOcrEngine::new(
+            models.detection(),
+            models.recognition(),
+            models.charset(),
+            Some(config),
+        )
+        .context("failed to initialize the offline OCR engine")?;
+
+        Ok(Self {
+            inner,
+            _thread_affinity: PhantomData,
+        })
+    }
+
+    /// Recognize text while keeping bounding boxes in original image pixels.
+    pub fn recognize(&self, image: &DynamicImage) -> Result<Vec<OcrTextRegion>> {
+        let (image_width, image_height) = image.dimensions();
+        ensure!(
+            image_width > 0 && image_height > 0,
+            "OCR input image has zero dimensions"
+        );
+
+        let results = self
+            .inner
+            .recognize(image)
+            .context("offline OCR recognition failed")?;
+
+        let mut output = Vec::with_capacity(results.len());
+        for (order, result) in results.into_iter().enumerate() {
+            if result.text.trim().is_empty() || !result.confidence.is_finite() {
+                continue;
+            }
+
+            let rect = result.bbox.rect;
+            let Some(bounds) = clip_rect(
+                rect.left(),
+                rect.top(),
+                rect.width(),
+                rect.height(),
+                image_width,
+                image_height,
+            ) else {
+                continue;
+            };
+
+            output.push(OcrTextRegion {
+                order,
+                text: result.text,
+                confidence: result.confidence.clamp(0.0, 1.0),
+                bounds,
+            });
+        }
+
+        Ok(output)
+    }
+}
+
+fn clip_rect(
+    left: i32,
+    top: i32,
+    width: u32,
+    height: u32,
+    image_width: u32,
+    image_height: u32,
+) -> Option<ImageRect> {
+    if width == 0 || height == 0 || image_width == 0 || image_height == 0 {
+        return None;
+    }
+
+    let x0 = i64::from(left).clamp(0, i64::from(image_width));
+    let y0 = i64::from(top).clamp(0, i64::from(image_height));
+    let x1 = (i64::from(left) + i64::from(width)).clamp(0, i64::from(image_width));
+    let y1 = (i64::from(top) + i64::from(height)).clamp(0, i64::from(image_height));
+
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+
+    Some(ImageRect {
+        x: x0 as u32,
+        y: y0 as u32,
+        width: (x1 - x0) as u32,
+        height: (y1 - y0) as u32,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clips_negative_origin_to_image_bounds() {
+        assert_eq!(
+            clip_rect(-5, -3, 12, 9, 100, 80),
+            Some(ImageRect {
+                x: 0,
+                y: 0,
+                width: 7,
+                height: 6,
+            })
+        );
+    }
+
+    #[test]
+    fn clips_right_and_bottom_edges() {
+        assert_eq!(
+            clip_rect(95, 77, 20, 20, 100, 80),
+            Some(ImageRect {
+                x: 95,
+                y: 77,
+                width: 5,
+                height: 3,
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_rectangles_outside_image_and_zero_area() {
+        assert_eq!(clip_rect(101, 0, 4, 4, 100, 80), None);
+        assert_eq!(clip_rect(0, 81, 4, 4, 100, 80), None);
+        assert_eq!(clip_rect(0, 0, 0, 4, 100, 80), None);
+        assert_eq!(clip_rect(0, 0, 4, 0, 100, 80), None);
+    }
+
+    #[test]
+    fn rectangle_arithmetic_does_not_overflow() {
+        assert_eq!(
+            clip_rect(i32::MAX, i32::MAX, u32::MAX, u32::MAX, 100, 80),
+            None
+        );
+    }
+
+    #[test]
+    fn pp_ocr_v6_small_uses_documented_asset_names() {
+        let files = OcrModelFiles::pp_ocr_v6_small("models");
+        assert_eq!(files.detection(), Path::new("models/PP-OCRv6_small_det.mnn"));
+        assert_eq!(files.recognition(), Path::new("models/PP-OCRv6_small_rec.mnn"));
+        assert_eq!(files.charset(), Path::new("models/ppocr_keys_v6_small.txt"));
+    }
+
+    #[test]
+    fn model_validation_rejects_missing_or_empty_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let detection = directory.path().join("det.mnn");
+        let recognition = directory.path().join("rec.mnn");
+        let charset = directory.path().join("charset.txt");
+        std::fs::write(&detection, b"det").unwrap();
+        std::fs::write(&recognition, b"rec").unwrap();
+        std::fs::write(&charset, b"").unwrap();
+
+        let files = OcrModelFiles::new(&detection, &recognition, &charset);
+        assert!(files.validate().is_err());
+
+        std::fs::write(&charset, b"keys").unwrap();
+        assert!(files.validate().is_ok());
+    }
+}
