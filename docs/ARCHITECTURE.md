@@ -81,4 +81,4 @@ This order is a dependency-aware proposal, not a claim that these features are a
 
 ## 6. Current implementation
 
-The initial commit contains the eframe application shell, dark visual tokens, module navigation and honest placeholder states. No original feature engine is wired yet.
+The current baseline contains the eframe application shell, dark visual tokens, module navigation, versioned configuration storage, a cancellable background task runtime, and a Rust fuzzy filesystem search crate. The Search page scans the current user's home directory off the UI thread and can open selected results with the operating system's default handler. Other original feature engines are not wired yet.
