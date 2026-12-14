@@ -430,8 +430,11 @@ impl RootView {
         self.main_window_handle = Some(main_window);
         self.capture_status = "正在准备所有显示器的选区遮罩…".to_owned();
 
+        let mut display_order: Vec<usize> = (0..displays.len()).collect();
+        display_order.sort_by_key(|index| *index != primary_display_index);
         let mut open_tasks = Vec::with_capacity(displays.len());
-        for (display_index, display) in displays.iter().enumerate() {
+        for display_index in display_order {
+            let display = &displays[display_index];
             let bounds = display.bounds();
             let display_id = display.id();
             let coordinator_for_window = coordinator.clone();
@@ -469,16 +472,14 @@ impl RootView {
                     })
                 },
             );
-            open_tasks.push((primary, task));
+            open_tasks.push(task);
         }
-        // Open the focused primary overlay first so Escape remains available
-        // while secondary display windows are being prepared.
-        open_tasks.sort_by_key(|(primary, _)| !*primary);
 
         let coordinator_for_task = coordinator.clone();
         let main_for_task = main_window;
         let task = cx.spawn(async move |_weak, cx| {
-            for (_, open_task) in open_tasks {
+            let mut open_error = None;
+            for open_task in open_tasks {
                 match open_task.await {
                     Ok(handle) => {
                         let handle_for_state = handle.clone();
@@ -500,31 +501,49 @@ impl RootView {
                         }
                     }
                     Err(error) => {
-                        let cancelled = cx.update(|cx| {
-                            let handles = coordinator_for_task.read(cx).windows.clone();
-                            for handle in handles {
-                                let _ = handle.update(cx, |_, window, _| window.remove_window());
-                            }
-                            let cancelled = coordinator_for_task.read(cx).finished;
-                            if !cancelled {
-                                if let Some(root) = main_for_task.downcast::<RootView>() {
-                                    let _ = root.update(cx, |root, main, cx| {
-                                        tracing::error!(%error, "Failed to create all multi-display selection overlays");
-                                        root.capture_status = format!("创建多显示器遮罩失败：{error}");
-                                        root.main_window_handle = None;
-                                        main.activate_window();
-                                        cx.notify();
-                                    });
+                        let (already_finished, handles) = cx.update(|cx| {
+                            coordinator_for_task.update(cx, |state, cx| {
+                                if state.finished {
+                                    (true, Vec::new())
                                 } else {
-                                    let _ = main_for_task.update(cx, |_, main, _| main.activate_window());
+                                    state.session.cancel();
+                                    state.finished = true;
+                                    cx.notify();
+                                    (false, state.windows.clone())
                                 }
-                            }
-                            cancelled
+                            })
                         });
-                        return if cancelled { Ok(()) } else { Err(error) };
+                        if !already_finished {
+                            for handle in handles {
+                                let _ = cx.update(|cx| {
+                                    handle.update(cx, |_, window, _| window.remove_window())
+                                });
+                            }
+                            if open_error.is_none() {
+                                open_error = Some(error);
+                            }
+                        }
                     }
                 }
             }
+
+            if let Some(error) = open_error {
+                cx.update(|cx| {
+                    if let Some(root) = main_for_task.downcast::<RootView>() {
+                        let _ = root.update(cx, |root, main, cx| {
+                            tracing::error!(%error, "Failed to create all multi-display selection overlays");
+                            root.capture_status = format!("创建多显示器遮罩失败：{error}");
+                            root.main_window_handle = None;
+                            main.activate_window();
+                            cx.notify();
+                        });
+                    } else {
+                        let _ = main_for_task.update(cx, |_, main, _| main.activate_window());
+                    }
+                });
+                return Err(error);
+            }
+
             cx.update(|cx| {
                 let overlay_count = coordinator_for_task.read(cx).windows.len();
                 coordinator_for_task.update(cx, |state, cx| {
