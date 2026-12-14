@@ -15,46 +15,56 @@ pub struct CaptureOutput {
 }
 
 pub fn capture_primary_screen() -> Result<CaptureOutput> {
-    let monitors = Monitor::all().context("无法枚举显示器")?;
-    if monitors.is_empty() {
-        bail!("系统没有可用的显示器");
-    }
-
-    let monitor = monitors
-        .iter()
-        .find(|monitor| monitor.is_primary().unwrap_or(false))
-        .or_else(|| monitors.first())
-        .context("没有可用的显示器")?;
-
+    let monitor = primary_monitor()?;
     let image = monitor.capture_image().context(
         "截图失败。请检查系统屏幕录制权限，以及当前桌面会话是否支持屏幕捕获",
     )?;
+    let monitor_name = monitor.name().unwrap_or_else(|_| "Primary Display".to_owned());
+    save_capture(image, monitor_name)
+}
+
+pub fn capture_primary_region(x: u32, y: u32, width: u32, height: u32) -> Result<CaptureOutput> {
+    if width == 0 || height == 0 {
+        bail!("截图区域宽度和高度必须大于 0");
+    }
+    let monitor = primary_monitor()?;
+    let monitor_width = monitor.width().context("无法读取主显示器宽度")?;
+    let monitor_height = monitor.height().context("无法读取主显示器高度")?;
+    let right = x.checked_add(width).context("截图区域横向坐标溢出")?;
+    let bottom = y.checked_add(height).context("截图区域纵向坐标溢出")?;
+    if right > monitor_width || bottom > monitor_height {
+        bail!(
+            "截图区域超出主显示器范围：显示器 {}×{}，请求区域 ({}, {}) {}×{}",
+            monitor_width, monitor_height, x, y, width, height
+        );
+    }
+    let image = monitor.capture_region(x, y, width, height)
+        .context("区域截图失败。请检查系统屏幕录制权限和桌面会话")?;
+    let monitor_name = monitor.name().unwrap_or_else(|_| "Primary Display".to_owned());
+    save_capture(image, monitor_name)
+}
+
+fn primary_monitor() -> Result<Monitor> {
+    let monitors = Monitor::all().context("无法枚举显示器")?;
+    if monitors.is_empty() { bail!("系统没有可用的显示器"); }
+    monitors.iter()
+        .find(|monitor| monitor.is_primary().unwrap_or(false))
+        .or_else(|| monitors.first())
+        .cloned()
+        .context("没有可用的显示器")
+}
+
+fn save_capture(image: image::RgbaImage, monitor_name: String) -> Result<CaptureOutput> {
     let width = image.width();
     let height = image.height();
-    let monitor_name = monitor
-        .name()
-        .unwrap_or_else(|_| "Primary Display".to_owned());
-
-    let base_dir = dirs::picture_dir()
-        .or_else(dirs::data_local_dir)
+    let base_dir = dirs::picture_dir().or_else(dirs::data_local_dir)
         .context("无法确定截图保存目录")?;
     let output_dir = base_dir.join("NewTools3000").join("Captures");
     std::fs::create_dir_all(&output_dir)
         .with_context(|| format!("无法创建截图目录：{}", output_dir.display()))?;
-
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .context("系统时间早于 Unix Epoch")?
-        .as_nanos();
+    let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)
+        .context("系统时间早于 Unix Epoch")?.as_nanos();
     let path = output_dir.join(format!("screenshot-{timestamp}.png"));
-    image
-        .save(&path)
-        .with_context(|| format!("无法保存截图：{}", path.display()))?;
-
-    Ok(CaptureOutput {
-        path,
-        width,
-        height,
-        monitor_name,
-    })
+    image.save(&path).with_context(|| format!("无法保存截图：{}", path.display()))?;
+    Ok(CaptureOutput { path, width, height, monitor_name })
 }
