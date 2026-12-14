@@ -399,11 +399,145 @@ const DIGITS: [[u8; 5]; 10] = [
     [0b111, 0b101, 0b111, 0b001, 0b111],
 ];
 
+
+/// Tool selected by the screenshot annotation editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnnotationTool { Line, Rectangle, Arrow, Mosaic, Number }
+
+/// Stateful interaction controller. The UI maps pointer coordinates with
+/// AnnotationCanvasTransform and feeds source-image pixels to this controller.
+/// It deliberately performs no file IO.
+#[derive(Debug)]
+pub struct AnnotationEditor {
+    document: AnnotationDocument,
+    tool: AnnotationTool,
+    color: [u8; 4],
+    thickness: u32,
+    mosaic_block_size: u32,
+    next_number: u8,
+    gesture_start: Option<(u32, u32)>,
+    gesture_current: Option<(u32, u32)>,
+}
+
+impl AnnotationEditor {
+    pub fn new(document: AnnotationDocument) -> Self {
+        Self { document, tool: AnnotationTool::Rectangle, color: [239, 68, 68, 255],
+            thickness: 3, mosaic_block_size: 12, next_number: 1,
+            gesture_start: None, gesture_current: None }
+    }
+    pub fn document(&self) -> &AnnotationDocument { &self.document }
+    pub fn tool(&self) -> AnnotationTool { self.tool }
+    pub fn next_number(&self) -> u8 { self.next_number }
+    pub fn is_gesture_active(&self) -> bool { self.gesture_start.is_some() }
+    pub fn set_tool(&mut self, tool: AnnotationTool) { self.cancel_gesture(); self.tool = tool; }
+    pub fn set_color(&mut self, color: [u8; 4]) { self.color = color; }
+    pub fn set_thickness(&mut self, thickness: u32) -> Result<()> {
+        if !(1..=64).contains(&thickness) { bail!("标注笔画宽度必须在 1–64 之间"); }
+        self.thickness = thickness; Ok(())
+    }
+    pub fn set_mosaic_block_size(&mut self, block_size: u32) -> Result<()> {
+        if !(2..=256).contains(&block_size) { bail!("马赛克像素块尺寸必须在 2–256 之间"); }
+        self.mosaic_block_size = block_size; Ok(())
+    }
+    pub fn pointer_down(&mut self, point: (u32, u32)) -> Result<()> {
+        let (width, height) = self.document.dimensions();
+        if point.0 >= width || point.1 >= height { bail!("标注起点超出截图范围"); }
+        self.gesture_start = Some(point); self.gesture_current = Some(point); Ok(())
+    }
+    pub fn pointer_move(&mut self, point: (u32, u32)) -> Result<()> {
+        if self.gesture_start.is_none() { bail!("当前没有进行中的标注操作"); }
+        let (width, height) = self.document.dimensions();
+        if point.0 >= width || point.1 >= height { bail!("标注终点超出截图范围"); }
+        self.gesture_current = Some(point); Ok(())
+    }
+    pub fn preview_annotation(&self) -> Option<Annotation> {
+        self.annotation_for_gesture(self.gesture_start?, self.gesture_current?).ok()
+    }
+    pub fn pointer_up(&mut self, point: (u32, u32)) -> Result<bool> {
+        if self.gesture_start.is_none() { bail!("当前没有进行中的标注操作"); }
+        self.pointer_move(point)?;
+        let start = self.gesture_start.take().context("标注起点丢失")?;
+        let end = self.gesture_current.take().context("标注终点丢失")?;
+        self.document.push(self.annotation_for_gesture(start, end)?)?;
+        if self.tool == AnnotationTool::Number { self.next_number = self.next_number.saturating_add(1).min(99); }
+        Ok(true)
+    }
+    fn annotation_for_gesture(&self, start: (u32, u32), end: (u32, u32)) -> Result<Annotation> {
+        let left = start.0.min(end.0);
+        let top = start.1.min(end.1);
+        let width = start.0.abs_diff(end.0).checked_add(1).context("标注宽度溢出")?;
+        let height = start.1.abs_diff(end.1).checked_add(1).context("标注高度溢出")?;
+        Ok(match self.tool {
+            AnnotationTool::Line => Annotation::Line { start, end, color: self.color, thickness: self.thickness },
+            AnnotationTool::Rectangle => Annotation::Rectangle { x: left, y: top, width, height, color: self.color, thickness: self.thickness },
+            AnnotationTool::Arrow => Annotation::Arrow { start, end, color: self.color, thickness: self.thickness },
+            AnnotationTool::Mosaic => Annotation::Mosaic { x: left, y: top, width, height, block_size: self.mosaic_block_size },
+            AnnotationTool::Number => Annotation::Number { center: start, value: self.next_number, color: self.color },
+        })
+    }
+    pub fn cancel_gesture(&mut self) { self.gesture_start = None; self.gesture_current = None; }
+    pub fn undo(&mut self) -> bool { self.cancel_gesture(); self.document.undo() }
+    pub fn redo(&mut self) -> bool { self.cancel_gesture(); self.document.redo() }
+    pub fn render(&self) -> Result<RgbaImage> { self.document.render() }
+    /// Export to a new PNG. Interactive apps should call this from a background worker.
+    pub fn save(&self) -> Result<super::CaptureOutput> { self.document.save() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Annotation, apply_annotations};
     use image::{Rgba, RgbaImage};
 
+
+
+    #[test]
+    fn annotation_editor_builds_tool_operations_and_tracks_undo_redo() {
+        let mut editor = super::AnnotationEditor::new(super::AnnotationDocument::new(RgbaImage::new(100, 100)));
+        editor.set_tool(super::AnnotationTool::Line);
+        editor.pointer_down((10, 12)).unwrap();
+        editor.pointer_move((40, 42)).unwrap();
+        assert!(matches!(editor.preview_annotation(), Some(Annotation::Line { .. })));
+        editor.pointer_up((40, 42)).unwrap();
+        editor.set_tool(super::AnnotationTool::Rectangle);
+        editor.pointer_down((70, 70)).unwrap();
+        editor.pointer_up((60, 55)).unwrap();
+        assert!(matches!(editor.document().operations()[1], Annotation::Rectangle { x: 60, y: 55, width: 11, height: 16, .. }));
+        editor.set_tool(super::AnnotationTool::Arrow);
+        editor.pointer_down((5, 5)).unwrap(); editor.pointer_up((30, 30)).unwrap();
+        editor.set_tool(super::AnnotationTool::Mosaic);
+        editor.set_mosaic_block_size(8).unwrap();
+        editor.pointer_down((80, 80)).unwrap(); editor.pointer_up((90, 90)).unwrap();
+        assert!(matches!(editor.document().operations()[3], Annotation::Mosaic { x: 80, y: 80, width: 11, height: 11, block_size: 8 }));
+        assert_eq!(editor.document().operations().len(), 4);
+        assert!(editor.undo()); assert!(editor.document().can_redo());
+        assert!(editor.redo()); assert_eq!(editor.document().operations().len(), 4);
+    }
+
+    #[test]
+    fn annotation_editor_validates_gestures_and_cancels_preview() {
+        let mut editor = super::AnnotationEditor::new(super::AnnotationDocument::new(RgbaImage::new(80, 80)));
+        assert!(editor.set_thickness(0).is_err()); assert!(editor.set_thickness(65).is_err());
+        assert!(editor.set_thickness(5).is_ok());
+        assert!(editor.set_mosaic_block_size(1).is_err()); assert!(editor.set_mosaic_block_size(24).is_ok());
+        assert!(editor.pointer_move((2, 2)).is_err()); assert!(editor.pointer_down((80, 10)).is_err());
+        editor.pointer_down((10, 10)).unwrap();
+        assert!(editor.is_gesture_active()); assert!(editor.pointer_move((80, 10)).is_err());
+        assert!(matches!(editor.preview_annotation(), Some(Annotation::Rectangle { x: 10, y: 10, width: 1, height: 1, thickness: 5, .. })));
+        editor.cancel_gesture(); assert!(!editor.is_gesture_active());
+        assert!(editor.preview_annotation().is_none()); assert!(editor.document().operations().is_empty());
+    }
+
+    #[test]
+    fn annotation_editor_numbers_increment_and_invalid_number_does_not_commit() {
+        let mut editor = super::AnnotationEditor::new(super::AnnotationDocument::new(RgbaImage::new(64, 64)));
+        editor.set_tool(super::AnnotationTool::Number);
+        editor.pointer_down((2, 2)).unwrap(); assert!(editor.pointer_up((2, 2)).is_err());
+        assert_eq!(editor.document().operations().len(), 0);
+        editor.pointer_down((20, 20)).unwrap(); editor.pointer_up((20, 20)).unwrap();
+        assert_eq!(editor.next_number(), 2);
+        assert!(matches!(editor.document().operations()[0], Annotation::Number { value: 1, .. }));
+        assert!(editor.undo()); assert_eq!(editor.next_number(), 2);
+    }
 
     #[test]
     fn canvas_transform_preserves_aspect_ratio_and_maps_letterboxed_points() {
