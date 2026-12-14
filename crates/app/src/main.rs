@@ -694,7 +694,7 @@ impl Render for RootView {
                                                         .rounded_md()
                                                         .bg(rgb(0x2563eb))
                                                         .child("拖拽选区截图")
-                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                        .on_click(cx.listener(move |this, _, _window, cx| {
                                                             this.open_selection_overlay(main_window_handle, cx);
                                                             cx.notify();
                                                         })),
