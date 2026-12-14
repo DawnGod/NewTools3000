@@ -18,7 +18,7 @@ impl SearchOptions {
 
     pub fn user_locations() -> Self {
         let roots = dirs::home_dir()
-            .map(|user| vec![home])
+            .map(|home| vec![home])
             .unwrap_or_else(|| std::env::current_dir().into_iter().collect());
         Self::new(roots)
     }
