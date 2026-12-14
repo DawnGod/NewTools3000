@@ -1,7 +1,7 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use crossbeam_channel::Receiver;
-use gpui::{div, img, px, rgb, rgba, App, Context, IntoElement, MouseButton, Point, Pixels, Render, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, AnyWindowHandle};
+use gpui::{div, img, px, rgb, rgba, App, Context, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, KeyDownEvent, Point, Pixels, Render, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, AnyWindowHandle};
 use gpui::prelude::*;
 use gpui_platform::application;
 use newtools_capture::{capture_primary_region, capture_primary_screen, capture_window_by_id, list_capturable_windows, selection_rect_from_points, WindowInfo};
@@ -116,7 +116,7 @@ impl Render for SelectionOverlay {
                     cx.notify();
                 }
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, event, window, _cx| {
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, window, _cx| {
                 let Some(start) = this.start.take() else {
                     let main_window = this.main_window;
                     let _ = main_window.update(_cx, |_, main, _| main.activate_window());
@@ -153,7 +153,7 @@ impl Render for SelectionOverlay {
                 }
                 window.remove_window();
             }))
-            .on_key_down(cx.listener(|this, event, window, cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key.eq_ignore_ascii_case("escape") {
                     let main_window = this.main_window;
                     let _ = main_window.update(cx, |_, main, _| main.activate_window());
