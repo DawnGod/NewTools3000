@@ -81,6 +81,7 @@ struct RootView {
     annotation_text_armed: bool,
     annotation_text_move_armed: bool,
     annotation_selected_text: Option<usize>,
+    annotation_text_position: Option<(u32, u32)>,
     annotation_text_font_size: u16,
     annotation_text_max_width: u32,
     capturable_windows: Vec<WindowInfo>,
@@ -656,13 +657,15 @@ impl RootView {
                 _ => None,
             }
         });
-        let Some((_x, _y, text, font_size, max_width, color)) = selected else {
+        let Some((x, y, text, font_size, max_width, color)) = selected else {
             self.annotation_selected_text = None;
+            self.annotation_text_position = None;
             self.annotation_status = "所选文字标注不存在或已被删除".to_owned();
             return;
         };
 
         self.annotation_selected_text = Some(index);
+        self.annotation_text_position = Some((x, y));
         self.annotation_text_armed = false;
         self.annotation_text_move_armed = false;
         self.annotation_text_font_size = font_size;
@@ -720,6 +723,40 @@ impl RootView {
         }
     }
 
+    /// Nudge the selected text object in screenshot pixels. Position changes
+    /// are committed as ordinary undoable document edits.
+    fn nudge_selected_text(&mut self, dx: i32, dy: i32) {
+        let Some(index) = self.annotation_selected_text else {
+            self.annotation_status = "请先选择要调整位置的文字标注".to_owned();
+            return;
+        };
+        let result = self.annotation_editor.lock()
+            .map_err(|_| anyhow::anyhow!("编辑器状态锁不可用"))
+            .and_then(|mut state| {
+                let editor = state.as_mut().ok_or_else(|| anyhow::anyhow!("请先打开截图"))?;
+                let (width, height) = editor.document().dimensions();
+                let Some(Annotation::Text { x, y, .. }) = editor.document().operations().get(index) else {
+                    anyhow::bail!("所选文字标注不存在或已被删除");
+                };
+                let next_x = (i64::from(*x) + i64::from(dx)).clamp(0, i64::from(width.saturating_sub(1))) as u32;
+                let next_y = (i64::from(*y) + i64::from(dy)).clamp(0, i64::from(height.saturating_sub(1))) as u32;
+                editor.move_text_annotation(index, (next_x, next_y))?;
+                let Some(Annotation::Text { x, y, max_width, .. }) = editor.document().operations().get(index) else {
+                    anyhow::bail!("移动后的文字标注无法读取");
+                };
+                Ok((*x, *y, *max_width))
+            });
+        match result {
+            Ok((x, y, width)) => {
+                self.annotation_text_position = Some((x, y));
+                self.annotation_text_max_width = width;
+                self.annotation_status = format!("文字位置：X {x} · Y {y}（截图像素）");
+                self.render_annotation_preview();
+            }
+            Err(error) => self.annotation_status = format!("调整文字位置失败：{error}"),
+        }
+    }
+
     fn delete_selected_text(&mut self) {
         let Some(index) = self.annotation_selected_text else {
             self.annotation_status = "请先选择要删除的文字标注".to_owned();
@@ -734,6 +771,7 @@ impl RootView {
         match result {
             Ok(()) => {
                 self.annotation_selected_text = None;
+                self.annotation_text_position = None;
                 self.annotation_text_armed = false;
                 self.annotation_text_move_armed = false;
                 self.annotation_status = "文字标注已删除，正在刷新预览…".to_owned();
@@ -946,6 +984,7 @@ impl RootView {
         }
     
         self.annotation_selected_text = None;
+        self.annotation_text_position = None;
         self.annotation_text_move_armed = false;
         self.render_annotation_preview();
     }
@@ -1031,6 +1070,7 @@ impl RootView {
             match result {
                 Ok(()) => {
                     self.annotation_text_move_armed = false;
+                    self.select_annotation_text(index);
                     self.annotation_status = "文字标注已移动，正在刷新预览…".to_owned();
                     self.render_annotation_preview();
                 }
@@ -2068,6 +2108,27 @@ impl Render for RootView {
                                                     .child(div().id("annotation-text-width-value").child(self.annotation_text_max_width.to_string()))
                                                     .child(div().id("annotation-text-width-plus").px_3().py_2().rounded_md().bg(panel_border).child("+")
                                                         .on_click(cx.listener(|this, _, _, cx| { this.adjust_annotation_text_width(true); cx.notify(); })))
+                                                    .child(div().flex().items_center().gap_2().flex_wrap()
+                                                        .child("位置 X")
+                                                        .child(div().id("annotation-text-x-minus-10").px_2().py_1().rounded_md().bg(panel_border).child("−10")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.nudge_selected_text(-10, 0); cx.notify(); })))
+                                                        .child(div().id("annotation-text-x-minus-1").px_2().py_1().rounded_md().bg(panel_border).child("−1")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.nudge_selected_text(-1, 0); cx.notify(); })))
+                                                        .child(div().id("annotation-text-x-value").child(self.annotation_text_position.map(|(x, _)| x.to_string()).unwrap_or_else(|| "—".to_owned())))
+                                                        .child(div().id("annotation-text-x-plus-1").px_2().py_1().rounded_md().bg(panel_border).child("+1")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.nudge_selected_text(1, 0); cx.notify(); })))
+                                                        .child(div().id("annotation-text-x-plus-10").px_2().py_1().rounded_md().bg(panel_border).child("+10")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.nudge_selected_text(10, 0); cx.notify(); })))
+                                                        .child("位置 Y")
+                                                        .child(div().id("annotation-text-y-minus-10").px_2().py_1().rounded_md().bg(panel_border).child("−10")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.nudge_selected_text(0, -10); cx.notify(); })))
+                                                        .child(div().id("annotation-text-y-minus-1").px_2().py_1().rounded_md().bg(panel_border).child("−1")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.nudge_selected_text(0, -1); cx.notify(); })))
+                                                        .child(div().id("annotation-text-y-value").child(self.annotation_text_position.map(|(_, y)| y.to_string()).unwrap_or_else(|| "—".to_owned())))
+                                                        .child(div().id("annotation-text-y-plus-1").px_2().py_1().rounded_md().bg(panel_border).child("+1")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.nudge_selected_text(0, 1); cx.notify(); })))
+                                                        .child(div().id("annotation-text-y-plus-10").px_2().py_1().rounded_md().bg(panel_border).child("+10")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.nudge_selected_text(0, 10); cx.notify(); }))))
                                                     .child(div().id("annotation-place-text").px_3().py_2().rounded_md()
                                                         .bg(if self.annotation_text_armed { accent } else { panel_border })
                                                         .child(if self.annotation_text_armed { "点击画布放置文字…" } else { "放置文字" })
@@ -2407,6 +2468,7 @@ fn main() {
                     annotation_text_armed: false,
                     annotation_text_move_armed: false,
                     annotation_selected_text: None,
+                    annotation_text_position: None,
                     annotation_text_font_size: 24,
                     annotation_text_max_width: 480,
                     capturable_windows: Vec::new(),
