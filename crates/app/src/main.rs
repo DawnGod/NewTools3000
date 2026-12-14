@@ -608,12 +608,20 @@ impl RootView {
         let generation = self.annotation_preview_generation.load(Ordering::Acquire);
         let current_generation = self.annotation_preview_generation.clone();
         let task = self.runtime.spawn("annotation-save", move |context| {
-            let message = match editor.save() {
-                Ok(output) => format!("annotation-save-success:{generation}:{} · {}×{}", output.path.display(), output.width, output.height),
-                Err(error) => format!("annotation-save-error:{generation}:{error}"),
-            };
-            if current_generation.load(Ordering::Acquire) == generation {
-                context.report_progress(1.0, message);
+            match editor.save() {
+                Ok(output) if current_generation.load(Ordering::Acquire) == generation => {
+                    context.report_progress(
+                        1.0,
+                        format!("annotation-save-success:{generation}:{} · {}×{}", output.path.display(), output.width, output.height),
+                    );
+                }
+                Ok(output) => {
+                    let _ = std::fs::remove_file(output.path);
+                }
+                Err(error) if current_generation.load(Ordering::Acquire) == generation => {
+                    context.report_progress(1.0, format!("annotation-save-error:{generation}:{error}"));
+                }
+                Err(_) => {}
             }
         });
         self.action_tasks.retain(|task| !task.is_finished());
