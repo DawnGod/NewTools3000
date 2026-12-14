@@ -1,8 +1,11 @@
+use std::{path::PathBuf, time::Duration};
+
+use crossbeam_channel::Receiver;
 use gpui::{div, rgb, App, Context, IntoElement, Render, Window, WindowOptions};
-use newtools_clipboard::{ClipboardEntry, ClipboardStore};
-use newtools_core::{AppConfig, ConfigStore, ThemeMode};
 use gpui::prelude::*;
 use gpui_platform::application;
+use newtools_clipboard::{ClipboardEntry, ClipboardStore, watch_clipboard_with_callback};
+use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AppPage {
@@ -52,6 +55,12 @@ struct RootView {
     config_status: String,
     clipboard_entries: Vec<ClipboardEntry>,
     clipboard_status: String,
+    clipboard_database_path: Option<PathBuf>,
+    config_store: Option<ConfigStore>,
+    runtime: CoreRuntime,
+    events: Receiver<CoreEvent>,
+    watch_task: Option<TaskHandle>,
+    watch_status: String,
 }
 
 fn theme_label(theme: ThemeMode) -> &'static str {
@@ -63,6 +72,45 @@ fn theme_label(theme: ThemeMode) -> &'static str {
 }
 
 impl RootView {
+    fn start_clipboard_watch(&mut self) {
+        if self.watch_task.is_some() {
+            return;
+        }
+        let Some(database_path) = self.clipboard_database_path.clone() else {
+            self.watch_status = "无法确定剪贴板数据库目录".to_owned();
+            return;
+        };
+
+        self.watch_status = "正在启动监听…".to_owned();
+        self.watch_task = Some(self.runtime.spawn("clipboard-watch", move |context| {
+            let result = watch_clipboard_with_callback(
+                database_path,
+                || context.is_cancelled(),
+                || context.report_progress(0.0, "clipboard-captured"),
+            );
+            if let Err(error) = result {
+                context.report_progress(0.0, format!("clipboard-error:{error}"));
+            }
+        }));
+    }
+
+    fn stop_clipboard_watch(&mut self) {
+        if let Some(task) = self.watch_task.take() {
+            task.cancel();
+        }
+        self.watch_status = "监听已关闭".to_owned();
+    }
+
+    fn persist_config(&mut self) {
+        match &self.config_store {
+            Some(store) => match store.save(&self.config) {
+                Ok(()) => self.config_status = "配置已保存".to_owned(),
+                Err(error) => self.config_status = format!("保存配置失败：{error}"),
+            },
+            None => self.config_status = "配置目录不可用，修改仅在本次运行有效".to_owned(),
+        }
+    }
+
     fn navigation_button(
         &self,
         label: &'static str,
@@ -212,7 +260,7 @@ impl Render for RootView {
                                                 .border_1()
                                                 .border_color(rgb(0x303d4e))
                                                 .text_color(rgb(0xaab5c4))
-                                                .child(self.clipboard_status.clone()),
+                                                .child(format!("{}  ·  {}", self.clipboard_status, self.watch_status)),
                                         )
                                         .when(self.clipboard_entries.is_empty(), |list| {
                                             list.child(
@@ -264,9 +312,29 @@ impl Render for RootView {
                                         .child(format!("剪贴板历史开关：{}", if self.config.clipboard_history_enabled { "开启" } else { "关闭" }))
                                         .child(
                                             div()
+                                                .id("toggle-clipboard-history")
+                                                .px_3()
+                                                .py_2()
+                                                .rounded_md()
+                                                .bg(rgb(0x29364a))
+                                                .child(if self.config.clipboard_history_enabled { "关闭剪贴板监听" } else { "启用剪贴板监听" })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.config.clipboard_history_enabled = !this.config.clipboard_history_enabled;
+                                                    this.persist_config();
+                                                    if this.config.clipboard_history_enabled {
+                                                        this.start_clipboard_watch();
+                                                    } else {
+                                                        this.stop_clipboard_watch();
+                                                    }
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .child(format!("监听状态：{}", self.watch_status))
+                                        .child(
+                                            div()
                                                 .text_xs()
                                                 .text_color(rgb(0x8290a3))
-                                                .child("以上为已读取的持久化配置；设置编辑与即时应用仍在开发中。"),
+                                                .child("启用后仅记录文本内容；关闭时会取消后台监听。设置会立即保存。"),
                                         ),
                                 )
                             })
@@ -329,20 +397,106 @@ fn main() {
         Err(error) => (Vec::new(), format!("无法读取历史数据库：{error}")),
     };
 
+    let clipboard_database_path = ClipboardStore::platform_database_path().ok();
+
     application().run(move |cx: &mut App| {
         let config = config.clone();
         let config_path = config_path.clone();
         let config_status = config_status.clone();
         let clipboard_entries = clipboard_entries.clone();
         let clipboard_status = clipboard_status.clone();
+        let clipboard_database_path = clipboard_database_path.clone();
+        let config_store = ConfigStore::platform_default().ok();
         cx.open_window(WindowOptions::default(), move |_, cx| {
-            cx.new(|_| RootView {
-                page: AppPage::Overview,
-                config,
-                config_path,
-                config_status,
-                clipboard_entries,
-                clipboard_status,
+            cx.new(|cx| {
+                let runtime = CoreRuntime::new();
+                let events = runtime.events();
+                let mut view = RootView {
+                    page: AppPage::Overview,
+                    config,
+                    config_path,
+                    config_status,
+                    clipboard_entries,
+                    clipboard_status,
+                    clipboard_database_path,
+                    config_store,
+                    runtime,
+                    events: events.clone(),
+                    watch_task: None,
+                    watch_status: "监听已关闭".to_owned(),
+                };
+                if view.config.clipboard_history_enabled {
+                    view.start_clipboard_watch();
+                }
+
+                cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(250))
+                            .await;
+
+                        let pending: Vec<_> = events.try_iter().collect();
+                        if pending.is_empty() {
+                            continue;
+                        }
+
+                        let mut refresh_history = false;
+                        if this.update(cx, |view, cx| {
+                            for event in pending {
+                                match event {
+                                    CoreEvent::TaskStarted { name, .. } if name == "clipboard-watch" => {
+                                        view.watch_status = "监听中".to_owned();
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message == "clipboard-captured" => {
+                                        view.watch_status = "监听中 · 已捕获新文本";
+                                        refresh_history = true;
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("clipboard-error:") => {
+                                        view.watch_status = message.trim_start_matches("clipboard-error:").to_owned();
+                                    }
+                                    CoreEvent::TaskCancelled { .. } => {
+                                        view.watch_status = "监听已关闭".to_owned();
+                                        view.watch_task = None;
+                                    }
+                                    CoreEvent::TaskFinished { .. } => {
+                                        if !view.watch_status.contains("失败")
+                                            && !view.watch_status.starts_with("Unable")
+                                            && !view.watch_status.starts_with("无法")
+                                        {
+                                            view.watch_status = "监听已停止".to_owned();
+                                        }
+                                        view.watch_task = None;
+                                    }
+                                    CoreEvent::TaskFailed { message, .. } => {
+                                        view.watch_status = format!("监听任务失败：{message}");
+                                        view.watch_task = None;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            cx.notify();
+                        }).is_err() {
+                            break;
+                        }
+
+                        if refresh_history {
+                            let entries = cx.background_executor().spawn(async move {
+                                match ClipboardStore::open_existing_platform() {
+                                    Ok(Some(store)) => store.list(100).unwrap_or_default(),
+                                    _ => Vec::new(),
+                                }
+                            }).await;
+                            if this.update(cx, |view, cx| {
+                                view.clipboard_entries = entries;
+                                cx.notify();
+                            }).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }).detach();
+
+                view
             })
         })
         .detach_and_log_err(cx);
