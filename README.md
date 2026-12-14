@@ -1,8 +1,8 @@
 # NewTools3000
 
-Tools3000 的独立 Rust + egui 重构版本。此仓库与原版 \`DawnGod/Tools3000\` 分离，所有新实现都在本仓库进行。
+Tools3000 的独立 Rust + egui 重构版本。此仓库与原版 `DawnGod/Tools3000` 分离，所有新实现都在本仓库进行。
 
-> 当前状态：基础桌面 UI、共享 Rust Core、配置存储、后台任务运行时和首个文件搜索功能已进入代码库。其他模块仍在迁移中。
+> 当前状态：基础桌面 UI、共享 Rust Core、配置存储、后台任务运行时、文件搜索与 QuickLook 首批能力已进入代码库，其他模块仍在迁移中。
 
 ## 技术方向
 
@@ -16,9 +16,11 @@ Tools3000 的独立 Rust + egui 重构版本。此仓库与原版 \`DawnGod/Tool
 
 | Crate | Responsibility |
 |---|---|
-| \`newtools3000\` | egui desktop application and presentation |
-| \`newtools-core\` | configuration persistence, task runtime, cancellation and events |
-| \`newtools-search\` | cancellable fuzzy filesystem search |
+| `newtools3000` | egui desktop application and presentation |
+| `newtools-core` | configuration persistence, task runtime, cancellation and events |
+| `newtools-search` | cancellable fuzzy filesystem search |
+| `newtools-clipboard` | opt-in local text clipboard history |
+| `newtools-quicklook` | bounded, read-only file previews |
 
 ## 当前可用功能
 
@@ -26,23 +28,25 @@ Tools3000 的独立 Rust + egui 重构版本。此仓库与原版 \`DawnGod/Tool
 - 配置文件加载、默认配置恢复与 schema version。
 - 后台任务线程、进度事件、取消令牌和 panic 隔离。
 - 用户主目录内的模糊文件/文件夹搜索；搜索在后台运行，可取消。
-- 快速预览：常见位图图片解码预览（限制尺寸与像素预算）、UTF-8 文本限量只读预览、ZIP 中央目录浏览（不解压）；PDF/媒体/Office 暂仅识别类型。
-- 搜索结果可通过系统默认程序打开。
+- 本地文本剪贴板历史（默认关闭，用户主动启用后才记录）。
+- QuickLook：常见位图图片预览（限制尺寸与像素预算）、UTF-8 文本限量只读预览、ZIP 中央目录浏览（不解压）。
+- Office 内容预览：DOCX 正文、XLSX 工作表单元格、PPTX 幻灯片文本；限制单个 XML 2 MiB、总解压读取 8 MiB、文本 256 KiB，不执行宏、不写入磁盘。
+- 文件可通过原生文件选择器、拖放或路径输入打开；搜索结果可通过系统默认程序打开。
 
-其他功能入口目前仅展示状态，不会伪装成已完成的系统能力。
+PDF、媒体、旧版二进制 Office 与 OpenDocument 格式目前只识别类型，尚未接入内容解码器。其他功能入口目前仅展示状态，不会伪装成已完成的系统能力。
 
 ## 开发
 
 需要 Rust stable（Edition 2024 支持）：
 
-\`\`\`powershell
+```powershell
 cargo fmt --all
 cargo check --workspace
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo run -p newtools3000
 cargo build --release -p newtools3000
-\`\`\`
+```
 
 ## 功能迁移原则
 
