@@ -86,6 +86,7 @@ struct SelectionOverlayCoordinator {
 struct SelectionOverlay {
     coordinator: Entity<SelectionOverlayCoordinator>,
     display_index: usize,
+    is_primary: bool,
     runtime: Arc<CoreRuntime>,
     main_window: AnyWindowHandle,
     _subscription: Subscription,
@@ -109,14 +110,15 @@ impl Render for SelectionOverlay {
                 .border_color(rgb(0x60a5fa))
                 .bg(rgba(0x2260a5fa))
         });
-        let coordinator = self.coordinator.clone();
+        let begin_coordinator = self.coordinator.clone();
+        let move_coordinator = self.coordinator.clone();
         let display_index = self.display_index;
         div()
             .size_full()
             .bg(rgba(0x990b1220))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
                 let point = (event.position.x.as_f32(), event.position.y.as_f32());
-                coordinator.update(cx, |state, cx| {
+                begin_coordinator.update(cx, |state, cx| {
                     if state.ready && !state.finished && !state.session.is_active() {
                         if let Err(error) = state.session.begin(display_index, point) {
                             this.runtime.report_external(format!("capture-error:{error}"));
@@ -127,7 +129,7 @@ impl Render for SelectionOverlay {
             }))
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
                 let point = (event.position.x.as_f32(), event.position.y.as_f32());
-                coordinator.update(cx, |state, cx| {
+                move_coordinator.update(cx, |state, cx| {
                     if state.ready && !state.finished && state.session.is_active() {
                         if let Err(error) = state.session.update(display_index, point) {
                             this.runtime.report_external(format!("capture-error:{error}"));
@@ -206,7 +208,7 @@ impl Render for SelectionOverlay {
                     window.remove_window();
                 }
             }))
-            .when(ready && self.display_index == 0, |element| element.child(
+            .when(ready && self.is_primary, |element| element.child(
                 div()
                     .absolute()
                     .top(px(20.0))
@@ -415,6 +417,7 @@ impl RootView {
                         SelectionOverlay {
                             coordinator: coordinator_for_window,
                             display_index,
+                            is_primary: primary,
                             runtime,
                             main_window,
                             _subscription: subscription,
