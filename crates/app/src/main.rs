@@ -204,7 +204,15 @@ impl Render for SelectionOverlay {
                         let _ = handle.update(cx, |_, overlay_window, _| overlay_window.remove_window());
                     }
                     let main_window = this.main_window;
-                    let _ = main_window.update(cx, |_, main, _| main.activate_window());
+                    if let Some(root) = main_window.downcast::<RootView>() {
+                        let _ = root.update(cx, |root, main, cx| {
+                            root.capture_status = "截图选区已取消".to_owned();
+                            main.activate_window();
+                            cx.notify();
+                        });
+                    } else {
+                        let _ = main_window.update(cx, |_, main, _| main.activate_window());
+                    }
                     window.remove_window();
                 }
             }))
@@ -452,6 +460,12 @@ impl RootView {
                     state.ready = true;
                     cx.notify();
                 });
+                if let Some(root) = main_for_task.downcast::<RootView>() {
+                    let _ = root.update(cx, |root, _, cx| {
+                        root.capture_status = "所有显示器选区遮罩已就绪，可从任意显示器开始拖动".to_owned();
+                        cx.notify();
+                    });
+                }
             });
             Ok(())
         });
