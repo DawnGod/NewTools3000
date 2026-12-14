@@ -94,6 +94,20 @@ pub fn match_display_coordinate_maps(
     let mut maps = Vec::with_capacity(displays.len());
     let mut used_monitor_ids = std::collections::HashSet::new();
 
+    for monitor in monitors {
+        if !monitor.scale_factor.is_finite()
+            || monitor.scale_factor <= 0.0
+            || monitor.width == 0
+            || monitor.height == 0
+            || monitor.width > i32::MAX as u32
+            || monitor.height > i32::MAX as u32
+            || monitor.x.checked_add(monitor.width as i32).is_none()
+            || monitor.y.checked_add(monitor.height as i32).is_none()
+        {
+            bail!("XCap 返回了无效的显示器缩放比例或物理边界");
+        }
+    }
+
     for display in displays {
         if !display.x.is_finite()
             || !display.y.is_finite()
@@ -107,14 +121,6 @@ pub fn match_display_coordinate_maps(
 
         let mut matches = monitors.iter().filter(|monitor| {
             let scale = monitor.scale_factor;
-            if !scale.is_finite()
-                || scale <= 0.0
-                || monitor.width == 0
-                || monitor.height == 0
-            {
-                return false;
-            }
-
             let expected = [
                 display.x * scale,
                 display.y * scale,
@@ -289,7 +295,7 @@ pub fn list_capturable_monitors() -> Result<Vec<MonitorInfo>> {
                 y: monitor.y().context("无法读取显示器纵坐标")?,
                 width: monitor.width().context("无法读取显示器宽度")?,
                 height: monitor.height().context("无法读取显示器高度")?,
-                scale_factor: monitor.scale_factor().unwrap_or(1.0),
+                scale_factor: monitor.scale_factor().context("无法读取显示器缩放比例")?,
                 is_primary: monitor.is_primary().unwrap_or(false),
             })
         })
