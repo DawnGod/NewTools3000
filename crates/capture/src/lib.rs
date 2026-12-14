@@ -1026,6 +1026,25 @@ mod tests {
         assert_eq!(routed_target.finish().unwrap(), super::DesktopSelection {
             x: 1600, y: 200, width: 760, height: 400,
         });
+
+        // Reverse direction: begin on the 200% display, then cross back
+        // into the 100% primary display while the source window keeps capture.
+        let maps = vec![
+            super::DisplayCoordinateMap {
+                logical_x: 0.0, logical_y: 0.0, logical_width: 1920.0, logical_height: 1080.0,
+                physical: super::MonitorBounds { x: 0, y: 0, width: 1920, height: 1080 },
+            },
+            super::DisplayCoordinateMap {
+                logical_x: 1920.0, logical_y: 0.0, logical_width: 1280.0, logical_height: 720.0,
+                physical: super::MonitorBounds { x: 1920, y: 0, width: 2560, height: 1440 },
+            },
+        ];
+        let mut reverse = super::DesktopSelectionSession::new(maps).unwrap();
+        reverse.begin(1, (100.0, 100.0)).unwrap();
+        reverse.update(1, (-100.0, 300.0)).unwrap();
+        assert_eq!(reverse.finish().unwrap(), super::DesktopSelection {
+            x: 1820, y: 200, width: 300, height: 100,
+        });
     }
 
     #[test]
