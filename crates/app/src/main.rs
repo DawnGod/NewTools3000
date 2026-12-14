@@ -356,6 +356,8 @@ impl RootView {
             },
             Err(_) => self.annotation_status = "编辑器状态锁不可用".to_owned(),
         }
+    
+        self.render_annotation_preview();
     }
 
     fn set_annotation_color(&mut self, color: [u8; 4]) {
@@ -369,6 +371,8 @@ impl RootView {
             },
             Err(_) => self.annotation_status = "编辑器状态锁不可用".to_owned(),
         }
+    
+        self.render_annotation_preview();
     }
 
     fn change_annotation_history(&mut self, undo: bool) {
@@ -384,6 +388,8 @@ impl RootView {
             },
             Err(_) => self.annotation_status = "编辑器状态锁不可用".to_owned(),
         }
+    
+        self.render_annotation_preview();
     }
 
     fn annotation_point(&self, point: (f32, f32)) -> Option<(u32, u32)> {
