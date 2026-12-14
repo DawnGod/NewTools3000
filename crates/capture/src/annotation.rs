@@ -40,6 +40,7 @@ pub enum Annotation {
 
 /// An editable, non-destructive annotation document with undo/redo history.
 /// The original pixels are retained and every preview is rendered from that source.
+#[derive(Debug)]
 pub struct AnnotationDocument {
     original: RgbaImage,
     operations: Vec<Annotation>,
