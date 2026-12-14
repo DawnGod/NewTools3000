@@ -4,7 +4,7 @@ use crossbeam_channel::Receiver;
 use gpui::{div, img, px, rgb, App, Context, IntoElement, Render, Window, WindowOptions};
 use gpui::prelude::*;
 use gpui_platform::application;
-use newtools_capture::{capture_primary_region, capture_primary_screen};
+use newtools_capture::{capture_primary_region, capture_primary_screen, capture_window_by_id, list_capturable_windows, WindowInfo};
 use newtools_clipboard::{ClipboardEntry, ClipboardStore, set_clipboard_text, watch_clipboard_with_callback};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
 
@@ -66,6 +66,8 @@ struct RootView {
     watch_status: String,
     capture_status: String,
     latest_capture_path: Option<Arc<std::path::Path>>,
+    capturable_windows: Vec<WindowInfo>,
+    window_status: String,
     region_x: u32,
     region_y: u32,
     region_width: u32,
@@ -127,6 +129,35 @@ impl RootView {
             RegionAxis::Width => self.region_width = if increase { self.region_width.saturating_add(STEP) } else { self.region_width.saturating_sub(STEP).max(1) },
             RegionAxis::Height => self.region_height = if increase { self.region_height.saturating_add(STEP) } else { self.region_height.saturating_sub(STEP).max(1) },
         }
+    }
+
+    fn refresh_windows(&mut self) {
+        self.window_status = "正在枚举可捕获窗口…".to_owned();
+        let task = self.runtime.spawn("window-list", move |context| {
+            let message = match list_capturable_windows() {
+                Ok(windows) => match serde_json::to_string(&windows) {
+                    Ok(json) => format!("window-list-success:{json}"),
+                    Err(error) => format!("window-list-error:{error}"),
+                },
+                Err(error) => format!("window-list-error:{error}"),
+            };
+            context.report_progress(1.0, message);
+        });
+        self.action_tasks.retain(|task| !task.is_finished());
+        self.action_tasks.push(task);
+    }
+
+    fn start_window_capture(&mut self, window_id: u32) {
+        self.capture_status = format!("正在捕获窗口 {window_id}…");
+        self.action_tasks.retain(|task| !task.is_finished());
+        let task = self.runtime.spawn("window-capture", move |context| {
+            let message = match capture_window_by_id(window_id) {
+                Ok(output) => format!("capture-success:{} · {}×{} · {}", output.path.display(), output.width, output.height, output.monitor_name),
+                Err(error) => format!("capture-error:{error}"),
+            };
+            context.report_progress(1.0, message);
+        });
+        self.action_tasks.push(task);
     }
 
     fn start_region_capture(&mut self) {
@@ -480,7 +511,26 @@ impl Render for RootView {
                                                         })),
                                                 ),
                                         )
-                                        .child(self.capture_status.clone())
+                                        .child(
+                                             div().mt_3().p_4().rounded_lg().bg(background).border_1().border_color(panel_border).gap_3()
+                                                 .child(div().flex().items_center().justify_between()
+                                                     .child("窗口截图")
+                                                     .child(div().id("refresh-capturable-windows").px_3().py_2().rounded_md().bg(accent)
+                                                         .child("刷新窗口")
+                                                         .on_click(cx.listener(|this, _, _, cx| { this.refresh_windows(); cx.notify(); }))))
+                                                 .child(self.window_status.clone())
+                                                 .when(self.capturable_windows.is_empty(), |list| list.child(div().text_color(muted).child("没有可捕获的窗口，点击“刷新窗口”重新枚举。")))
+                                                 .children(self.capturable_windows.iter().map(|window| {
+                                                     let id = window.id;
+                                                     div().p_3().rounded_md().bg(panel).border_1().border_color(panel_border).gap_1()
+                                                         .child(window.title.clone())
+                                                         .child(div().text_xs().text_color(muted).child(format!("{} · {}×{} · ID {}", window.app_name, window.width, window.height, window.id)))
+                                                         .child(div().id(format!("capture-window-{id}")).px_3().py_2().rounded_md().bg(accent)
+                                                             .child("截取此窗口")
+                                                             .on_click(cx.listener(move |this, _, _, cx| { this.start_window_capture(id); cx.notify(); })))
+                                                 }))
+                                         )
+                                         .child(self.capture_status.clone())
                                         .child(capture_preview)
                                         .child(
                                             div()
@@ -710,6 +760,8 @@ fn main() {
                     watch_status: "监听已关闭".to_owned(),
                     capture_status: "尚未截图".to_owned(),
                     latest_capture_path: None,
+                    capturable_windows: Vec::new(),
+                    window_status: "尚未刷新窗口列表".to_owned(),
                     region_x: 0,
                     region_y: 0,
                     region_width: 640,
@@ -718,6 +770,7 @@ fn main() {
                 if view.config.clipboard_history_enabled {
                     view.start_clipboard_watch();
                 }
+                view.refresh_windows();
 
                 cx.spawn(async move |this, cx| {
                     loop {
@@ -743,6 +796,19 @@ fn main() {
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("clipboard-error:") => {
                                         view.watch_status = format!("监听启动失败：{}", message.trim_start_matches("clipboard-error:"));
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("window-list-success:") => {
+                                        let json = message.trim_start_matches("window-list-success:");
+                                        match serde_json::from_str::<Vec<WindowInfo>>(json) {
+                                            Ok(windows) => {
+                                                view.window_status = format!("已发现 {} 个可捕获窗口", windows.len());
+                                                view.capturable_windows = windows;
+                                            }
+                                            Err(error) => view.window_status = format!("解析窗口列表失败：{error}"),
+                                        }
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("window-list-error:") => {
+                                        view.window_status = format!("窗口枚举失败：{}", message.trim_start_matches("window-list-error:"));
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("capture-success:") => {
                                         let details = message.trim_start_matches("capture-success:");
