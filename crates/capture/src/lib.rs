@@ -670,6 +670,12 @@ pub fn capture_desktop_region(
         .checked_mul(selection_height)
         .and_then(|pixels| pixels.checked_mul(4))
         .context("截图选区图像缓冲区大小溢出")?;
+    // Bound the temporary RGBA canvas so a very large drag cannot exhaust
+    // the process address space before the allocator can report an error.
+    const MAX_DESKTOP_CAPTURE_BYTES: usize = 512 * 1024 * 1024;
+    if byte_len > MAX_DESKTOP_CAPTURE_BYTES {
+        bail!("跨显示器截图区域过大（超过 512 MiB 缓冲区限制）");
+    }
     let mut pixels = Vec::new();
     pixels.try_reserve_exact(byte_len)
         .context("无法为跨屏截图分配图像缓冲区")?;
