@@ -360,7 +360,7 @@ impl AnnotationCanvasTransform {
         (self.image_x, self.image_y, self.image_width, self.image_height)
     }
 
-    /// Convert a canvas-local logical point to a source pixel.
+    /// Convert a logical point in the same coordinate space as the supplied canvas bounds to a source pixel.
     /// Returns None for letterbox space and for points on the exclusive right/bottom edge.
     pub fn map_point(&self, point: (f32, f32)) -> Option<(u32, u32)> {
         let (x, y) = point;
@@ -440,6 +440,7 @@ impl AnnotationEditor {
         self.mosaic_block_size = block_size; Ok(())
     }
     pub fn pointer_down(&mut self, point: (u32, u32)) -> Result<()> {
+        if self.gesture_start.is_some() { bail!("已有标注手势正在进行"); }
         let (width, height) = self.document.dimensions();
         if point.0 >= width || point.1 >= height { bail!("标注起点超出截图范围"); }
         self.gesture_start = Some(point); self.gesture_current = Some(point); Ok(())
@@ -479,6 +480,15 @@ impl AnnotationEditor {
     pub fn undo(&mut self) -> bool { self.cancel_gesture(); self.document.undo() }
     pub fn redo(&mut self) -> bool { self.cancel_gesture(); self.document.redo() }
     pub fn render(&self) -> Result<RgbaImage> { self.document.render() }
+    /// Render the committed document plus the current drag preview without changing history.
+    /// Rendering can be expensive for large captures; interactive callers should schedule it off the UI thread.
+    pub fn render_preview(&self) -> Result<RgbaImage> {
+        let mut image = self.document.render()?;
+        if let Some(annotation) = self.preview_annotation() {
+            apply_annotations(&mut image, &[annotation])?;
+        }
+        Ok(image)
+    }
     /// Export to a new PNG. Interactive apps should call this from a background worker.
     pub fn save(&self) -> Result<super::CaptureOutput> { self.document.save() }
 }
@@ -511,6 +521,19 @@ mod tests {
         assert_eq!(editor.document().operations().len(), 4);
         assert!(editor.undo()); assert!(editor.document().can_redo());
         assert!(editor.redo()); assert_eq!(editor.document().operations().len(), 4);
+    }
+
+    #[test]
+    fn annotation_editor_renders_drag_preview_without_committing_history() {
+        let mut editor = super::AnnotationEditor::new(super::AnnotationDocument::new(RgbaImage::new(64, 64)));
+        editor.set_tool(super::AnnotationTool::Line);
+        editor.pointer_down((4, 4)).unwrap();
+        editor.pointer_move((30, 30)).unwrap();
+        assert!(editor.pointer_down((5, 5)).is_err());
+        let preview = editor.render_preview().unwrap();
+        assert_ne!(preview.get_pixel(15, 15), &image::Rgba([0, 0, 0, 0]));
+        assert!(editor.document().operations().is_empty());
+        assert!(editor.render().unwrap().get_pixel(15, 15).0 == [0, 0, 0, 0]);
     }
 
     #[test]
