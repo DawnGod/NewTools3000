@@ -20,6 +20,20 @@ pub struct ClipboardStore {
 }
 
 impl ClipboardStore {
+    pub fn platform_database_path() -> Result<PathBuf> {
+        let data_dir = dirs::data_local_dir()
+            .context("Unable to locate the platform local data directory")?;
+        Ok(data_dir.join("NewTools3000").join("clipboard.db"))
+    }
+
+    pub fn open_existing_platform() -> Result<Option<Self>> {
+        let path = Self::platform_database_path()?;
+        if !path.is_file() {
+            return Ok(None);
+        }
+        Self::open(path).map(Some)
+    }
+
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         if let Some(parent) = path.parent() {
