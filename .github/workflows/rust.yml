@@ -18,6 +18,31 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Prepare MNN static library
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $assetUrl = "https://github.com/zibo-chen/MNN-Prebuilds/releases/download/dev/mnn-dev-windows-x86_64.zip"
+          $archive = Join-Path $env:RUNNER_TEMP "mnn-dev-windows-x86_64.zip"
+          $extractRoot = Join-Path $env:RUNNER_TEMP "mnn-prebuilt"
+          New-Item -ItemType Directory -Force -Path $extractRoot | Out-Null
+          curl.exe --fail --location --retry 3 --output $archive $assetUrl
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download the pinned MNN prebuilt archive" }
+          tar.exe -xf $archive -C $extractRoot
+          if ($LASTEXITCODE -ne 0) { throw "Failed to extract the MNN prebuilt archive" }
+          $mnnRoot = Join-Path $extractRoot "mnn-dev-windows-x86_64"
+          $includeDir = Join-Path $mnnRoot "include"
+          $libDir = Join-Path $mnnRoot "lib"
+          if (!(Test-Path $includeDir -PathType Container)) { throw "MNN include directory is missing: $includeDir" }
+          if (!(Test-Path $libDir -PathType Container)) { throw "MNN lib directory is missing: $libDir" }
+          $staticLibrary = Join-Path $libDir "MNN_static.lib"
+          $linkLibrary = Join-Path $libDir "MNN.lib"
+          if (Test-Path $staticLibrary -PathType Leaf) {
+            Copy-Item -Force $staticLibrary $linkLibrary
+          }
+          if (!(Test-Path $linkLibrary -PathType Leaf)) { throw "Static MNN.lib was not found in $libDir" }
+          "MNN_INCLUDE_DIR=$includeDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "MNN_LIB_DIR=$libDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Format workspace
         run: cargo fmt --all
       - name: Check workspace
