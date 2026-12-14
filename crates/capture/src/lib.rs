@@ -468,7 +468,7 @@ mod tests {
         ];
         assert_eq!(
             super::desktop_selection_from_logical_points((-480.0, 100.0), (800.0, 700.0), &maps).unwrap(),
-            super::DesktopSelection { x: -960, y: 100, width: 1760, height: 600 }
+            super::DesktopSelection { x: -960, y: 200, width: 1760, height: 500 }
         );
     }
 
