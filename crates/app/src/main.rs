@@ -1,4 +1,4 @@
-use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}}, time::Duration};
+use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}, time::Duration};
 
 use gpui::{Bounds, Pixels, canvas, div, img, px, rgb, rgba, App, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, KeyDownEvent, Render, Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, AnyWindowHandle, WindowHandle};
 use gpui::prelude::*;
@@ -72,6 +72,8 @@ struct RootView {
     annotation_dimensions: Option<(u32, u32)>,
     annotation_preview_path: Option<Arc<std::path::Path>>,
     annotation_canvas_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    annotation_preview_generation: Arc<AtomicU64>,
+    annotation_preview_running: Arc<AtomicBool>,
     capturable_windows: Vec<WindowInfo>,
     window_status: String,
     capturable_monitors: Vec<MonitorInfo>,
@@ -397,26 +399,52 @@ impl RootView {
 
     fn render_annotation_preview(&mut self) {
         static PREVIEW_ID: AtomicU64 = AtomicU64::new(1);
-        let editor = match self.annotation_editor.lock() {
-            Ok(state) => match state.as_ref() {
-                Some(editor) => editor.clone(),
-                None => return,
-            },
-            Err(_) => {
-                self.annotation_status = "编辑器状态锁不可用".to_owned();
-                return;
-            }
-        };
-        let path = std::env::temp_dir().join(format!(
-            "newtools3000-annotation-preview-{}-{}.png",
-            std::process::id(), PREVIEW_ID.fetch_add(1, Ordering::Relaxed)
-        ));
+        self.annotation_preview_generation.fetch_add(1, Ordering::AcqRel);
+        if self.annotation_preview_running.swap(true, Ordering::AcqRel) {
+            return;
+        }
+
+        let editor_state = self.annotation_editor.clone();
+        let generation = self.annotation_preview_generation.clone();
+        let running = self.annotation_preview_running.clone();
         let task = self.runtime.spawn("annotation-preview", move |context| {
-            let message = match editor.save_preview_to(&path) {
-                Ok(()) => format!("annotation-preview-success:{}", path.display()),
-                Err(error) => format!("annotation-preview-error:{error}"),
-            };
-            context.report_progress(1.0, message);
+            loop {
+                let target_generation = generation.load(Ordering::Acquire);
+                let editor = match editor_state.lock() {
+                    Ok(state) => state.as_ref().cloned(),
+                    Err(_) => {
+                        running.store(false, Ordering::Release);
+                        context.report_progress(1.0, "annotation-preview-error:编辑器状态锁不可用");
+                        break;
+                    }
+                };
+                let Some(editor) = editor else {
+                    running.store(false, Ordering::Release);
+                    break;
+                };
+                let path = std::env::temp_dir().join(format!(
+                    "newtools3000-annotation-preview-{}-{}.png",
+                    std::process::id(), PREVIEW_ID.fetch_add(1, Ordering::Relaxed)
+                ));
+                let result = editor.save_preview_to(&path);
+                if generation.load(Ordering::Acquire) != target_generation {
+                    let _ = std::fs::remove_file(&path);
+                    continue;
+                }
+
+                match result {
+                    Ok(()) => context.report_progress(1.0, format!("annotation-preview-success:{}", path.display())),
+                    Err(error) => context.report_progress(1.0, format!("annotation-preview-error:{error}")),
+                }
+
+                running.store(false, Ordering::Release);
+                if generation.load(Ordering::Acquire) != target_generation
+                    && running.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok()
+                {
+                    continue;
+                }
+                break;
+            }
         });
         self.action_tasks.retain(|task| !task.is_finished());
         self.action_tasks.push(task);
@@ -1524,6 +1552,8 @@ fn main() {
                     annotation_dimensions: None,
                     annotation_preview_path: None,
                     annotation_canvas_bounds: Rc::new(RefCell::new(None)),
+                    annotation_preview_generation: Arc::new(AtomicU64::new(0)),
+                    annotation_preview_running: Arc::new(AtomicBool::new(false)),
                     capturable_windows: Vec::new(),
                     window_status: "尚未刷新窗口列表".to_owned(),
                     capturable_monitors: Vec::new(),
