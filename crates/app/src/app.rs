@@ -184,7 +184,7 @@ impl NewToolsApp {
             .fill(theme::PANEL_ALT)
             .corner_radius(12)
             .inner_margin(22)
-            .stroke(Stroke::new(1.0, theme::BORDER))
+            .stroke(Stroke::new(1.0_f32, theme::BORDER))
             .show(ui, |ui| {
                 ui.vertical(|ui| {
                     ui.label(RichText::new("Tools3000，重新构建").size(22.0).strong());
@@ -215,7 +215,7 @@ impl NewToolsApp {
         let response = egui::Frame::new()
             .fill(theme::PANEL)
             .corner_radius(10)
-            .stroke(Stroke::new(1.0, theme::BORDER))
+            .stroke(Stroke::new(1.0_f32, theme::BORDER))
             .inner_margin(15)
             .show(ui, |ui| {
                 ui.set_min_size(Vec2::new(width.max(150.0), 105.0));
@@ -278,7 +278,7 @@ impl NewToolsApp {
         egui::Frame::new()
             .fill(theme::PANEL)
             .corner_radius(10)
-            .stroke(Stroke::new(1.0, theme::BORDER))
+            .stroke(Stroke::new(1.0_f32, theme::BORDER))
             .inner_margin(12)
             .show(ui, |ui| {
                 if self.search_results.is_empty() {
@@ -318,7 +318,7 @@ impl NewToolsApp {
             egui::Frame::new()
                 .fill(theme::PANEL)
                 .corner_radius(12)
-                .stroke(Stroke::new(1.0, theme::BORDER))
+                .stroke(Stroke::new(1.0_f32, theme::BORDER))
                 .inner_margin(22)
                 .show(ui, |ui| {
                     let (status, color) = match module.status {
@@ -337,7 +337,7 @@ impl NewToolsApp {
         egui::Frame::new()
             .fill(theme::PANEL)
             .corner_radius(12)
-            .stroke(Stroke::new(1.0, theme::BORDER))
+            .stroke(Stroke::new(1.0_f32, theme::BORDER))
             .inner_margin(20)
             .show(ui, |ui| {
                 ui.label(RichText::new("配置存储").strong());
