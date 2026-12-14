@@ -528,8 +528,8 @@ impl RootView {
         }
     }
 
-    fn annotation_pointer_move(&mut self, point: (f32, f32)) {
-        let Some(point) = self.annotation_point(point) else { return; };
+    fn annotation_pointer_move(&mut self, point: (f32, f32)) -> bool {
+        let Some(point) = self.annotation_point(point) else { return false; };
         let changed = match self.annotation_editor.lock() {
             Ok(mut state) => match state.as_mut() {
                 Some(editor) if editor.is_gesture_active() => {
@@ -550,6 +550,7 @@ impl RootView {
         if changed {
             self.render_annotation_preview();
         }
+        changed
     }
 
     fn annotation_pointer_up(&mut self, point: (f32, f32)) {
@@ -1110,8 +1111,9 @@ impl Render for RootView {
             .bg(background)
             .text_color(foreground)
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
-                this.annotation_pointer_move((event.position.x.as_f32(), event.position.y.as_f32()));
-                cx.notify();
+                if this.annotation_pointer_move((event.position.x.as_f32(), event.position.y.as_f32())) {
+                    cx.notify();
+                }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _window, cx| {
                 this.annotation_pointer_up((event.position.x.as_f32(), event.position.y.as_f32()));
