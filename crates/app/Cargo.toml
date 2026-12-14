@@ -19,3 +19,4 @@ tracing-subscriber.workspace = true
 newtools-core = { path = "../core" }
 crossbeam-channel = "0.5"
 newtools-clipboard = { path = "../clipboard" }
+newtools-capture = { path = "../capture" }
