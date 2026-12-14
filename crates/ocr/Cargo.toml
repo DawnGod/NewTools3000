@@ -9,8 +9,13 @@ rust-version.workspace = true
 anyhow.workspace = true
 newtools-core = { path = "../core" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-ocr-rs = { version = "=2.4.1", default-features = false, features = ["mnn-static"] }
 serde.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+ocr-rs = { version = "=2.4.1", default-features = false, features = ["mnn-static"] }
+
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+ocr-rs = "=2.4.1"
