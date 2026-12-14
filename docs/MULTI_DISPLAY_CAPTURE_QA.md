@@ -50,4 +50,4 @@ A platform is not considered verified merely because the app compiles or the pur
 
 ## Current status
 
-The shared desktop-coordinate session, per-display segment calculation, multi-window overlay lifecycle, and coordinate edge cases have automated coverage. Interactive verification across Windows, macOS, X11, and Wayland is still outstanding; do not mark the multi-display overlay feature complete until this checklist has been exercised on those platforms.
+The shared desktop-coordinate session, per-display segment calculation, and coordinate edge cases have automated unit coverage. Overlay startup/cancellation/failure cleanup and interactive pointer routing are listed in this manual matrix but have not yet been exercised on real desktop sessions. Verification across Windows, macOS, X11, and Wayland is still outstanding; do not mark the multi-display overlay feature complete until this checklist has been exercised on those platforms.
