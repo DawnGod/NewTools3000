@@ -868,7 +868,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn shared_selection_state_tracks_and_finishes_reverse_drag() {
         let mut state = super::DesktopSelectionState::default();
         assert!(!state.is_active());
@@ -920,7 +919,6 @@ mod tests {
         ]);
     }
 
-    #[test]
     #[test]
     fn desktop_session_accepts_pointer_events_from_secondary_display() {
         let maps = vec![
