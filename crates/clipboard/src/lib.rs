@@ -138,7 +138,15 @@ pub fn set_clipboard_text(text: &str) -> Result<()> {
 
 pub fn watch_clipboard(
     database_path: PathBuf,
+    is_cancelled: impl FnMut() -> bool,
+) -> Result<()> {
+    watch_clipboard_with_callback(database_path, is_cancelled, || {})
+}
+
+pub fn watch_clipboard_with_callback(
+    database_path: PathBuf,
     mut is_cancelled: impl FnMut() -> bool,
+    mut on_capture: impl FnMut(),
 ) -> Result<()> {
     let mut clipboard = Clipboard::new().context("Unable to connect to the system clipboard")?;
     let store = ClipboardStore::open(database_path)?;
@@ -149,7 +157,9 @@ pub fn watch_clipboard(
             if !text.trim().is_empty() {
                 let hash = blake3::hash(text.as_bytes()).to_hex().to_string();
                 if last_hash.as_deref() != Some(hash.as_str()) {
-                    store.add_text(&text)?;
+                    if store.add_text(&text)? {
+                        on_capture();
+                    }
                     last_hash = Some(hash);
                 }
             }
