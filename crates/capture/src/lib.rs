@@ -1322,6 +1322,37 @@ mod tests {
     }
 
     #[test]
+    fn desktop_session_cancel_resets_state_and_allows_a_new_drag() {
+        let maps = vec![super::DisplayCoordinateMap {
+            logical_x: 0.0,
+            logical_y: 0.0,
+            logical_width: 100.0,
+            logical_height: 100.0,
+            physical: super::MonitorBounds { x: -100, y: 20, width: 200, height: 200 },
+        }];
+        let mut session = super::DesktopSelectionSession::new(maps).unwrap();
+
+        session.begin(0, (10.0, 10.0)).unwrap();
+        session.update(0, (60.0, 70.0)).unwrap();
+        assert!(session.selection().unwrap().is_some());
+
+        session.cancel();
+        assert!(!session.is_active());
+        assert_eq!(session.selection().unwrap(), None);
+        assert!(session.update(0, (80.0, 80.0)).is_err());
+        assert!(session.finish().is_err());
+
+        // Escape must leave the shared session reusable for the next attempt.
+        session.begin(0, (20.0, 30.0)).unwrap();
+        session.update(0, (40.0, 60.0)).unwrap();
+        assert_eq!(
+            session.finish().unwrap(),
+            super::DesktopSelection { x: -60, y: 80, width: 40, height: 60 },
+        );
+        assert!(!session.is_active());
+    }
+
+    #[test]
     fn accepts_region_inside_screen_bounds() {
         assert!(validate_region(100, 80, 640, 360, 1920, 1080).is_ok());
     }
