@@ -333,11 +333,16 @@ impl RootView {
             return;
         };
         self.annotation_status = "正在后台加载截图…".to_owned();
+        self.annotation_preview_generation.fetch_add(1, Ordering::AcqRel);
         if let Ok(mut state) = self.annotation_editor.lock() {
             *state = None;
         }
         self.annotation_dimensions = None;
-        self.annotation_preview_path = None;
+        if let Some(previous_preview) = self.annotation_preview_path.take() {
+            let _ = self.runtime.spawn("annotation-preview-cleanup", move |_| {
+                let _ = std::fs::remove_file(previous_preview.as_ref());
+            });
+        }
         self.annotation_preview_generation.fetch_add(1, Ordering::AcqRel);
         let editor_state = self.annotation_editor.clone();
         let task = self.runtime.spawn("annotation-open", move |context| {
