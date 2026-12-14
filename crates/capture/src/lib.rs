@@ -30,14 +30,8 @@ pub fn capture_primary_region(x: u32, y: u32, width: u32, height: u32) -> Result
     let monitor = primary_monitor()?;
     let monitor_width = monitor.width().context("无法读取主显示器宽度")?;
     let monitor_height = monitor.height().context("无法读取主显示器高度")?;
-    let right = x.checked_add(width).context("截图区域横向坐标溢出")?;
-    let bottom = y.checked_add(height).context("截图区域纵向坐标溢出")?;
-    if right > monitor_width || bottom > monitor_height {
-        bail!(
-            "截图区域超出主显示器范围：显示器 {}×{}，请求区域 ({}, {}) {}×{}",
-            monitor_width, monitor_height, x, y, width, height
-        );
-    }
+    validate_region(x, y, width, height, monitor_width, monitor_height)?;
+
     let image = monitor.capture_region(x, y, width, height)
         .context("区域截图失败。请检查系统屏幕录制权限和桌面会话")?;
     let monitor_name = monitor.name().unwrap_or_else(|_| "Primary Display".to_owned());
@@ -67,4 +61,39 @@ fn save_capture(image: image::RgbaImage, monitor_name: String) -> Result<Capture
     let path = output_dir.join(format!("screenshot-{timestamp}.png"));
     image.save(&path).with_context(|| format!("无法保存截图：{}", path.display()))?;
     Ok(CaptureOutput { path, width, height, monitor_name })
+}
+
+fn validate_region(x: u32, y: u32, width: u32, height: u32, screen_width: u32, screen_height: u32) -> Result<()> {
+    if width == 0 || height == 0 { bail!("截图区域宽度和高度必须大于 0"); }
+    let right = x.checked_add(width).context("截图区域横向坐标溢出")?;
+    let bottom = y.checked_add(height).context("截图区域纵向坐标溢出")?;
+    if right > screen_width || bottom > screen_height {
+        bail!(
+            "截图区域超出主显示器范围：显示器 {}×{}，请求区域 ({}, {}) {}×{}",
+            screen_width, screen_height, x, y, width, height
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_region;
+
+    #[test]
+    fn accepts_region_inside_screen_bounds() {
+        assert!(validate_region(100, 80, 640, 360, 1920, 1080).is_ok());
+    }
+
+    #[test]
+    fn rejects_zero_sized_region() {
+        assert!(validate_region(0, 0, 0, 360, 1920, 1080).is_err());
+        assert!(validate_region(0, 0, 640, 0, 1920, 1080).is_err());
+    }
+
+    #[test]
+    fn rejects_region_outside_screen_bounds() {
+        assert!(validate_region(1800, 0, 200, 100, 1920, 1080).is_err());
+        assert!(validate_region(0, 1000, 100, 100, 1920, 1080).is_err());
+    }
 }
