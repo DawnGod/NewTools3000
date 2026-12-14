@@ -136,7 +136,7 @@ impl Render for SelectionOverlay {
                         }
                         cx.notify();
                     }
-                }).ok();
+                });
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _window, cx| {
                 let point = (event.position.x.as_f32(), event.position.y.as_f32());
