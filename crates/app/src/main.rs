@@ -493,10 +493,10 @@ fn main() {
 
     let (clipboard_entries, clipboard_status) = match ClipboardStore::open_existing_platform() {
         Ok(Some(store)) => match store.list(100) {
-            Ok(entries) => (entries, "已读取本机保存的记录；系统剪贴板监听尚未接入。".to_owned()),
+            Ok(entries) => (entries, "已读取本机保存的记录。".to_owned()),
             Err(error) => (Vec::new(), format!("读取历史记录失败：{error}")),
         },
-        Ok(None) => (Vec::new(), "尚无历史数据库；系统剪贴板监听尚未接入。".to_owned()),
+        Ok(None) => (Vec::new(), "尚无历史数据库；启用监听后将自动创建。".to_owned()),
         Err(error) => (Vec::new(), format!("无法读取历史数据库：{error}")),
     };
 
@@ -570,7 +570,9 @@ fn main() {
                                         view.watch_task_id = None;
                                     }
                                     CoreEvent::TaskFinished { id } if view.watch_task_id == Some(id) => {
-                                        view.watch_status = "监听已停止".to_owned();
+                                        if !view.watch_status.starts_with("监听启动失败：") {
+                                            view.watch_status = "监听已停止".to_owned();
+                                        }
                                         view.watch_task = None;
                                         view.watch_task_id = None;
                                     }
