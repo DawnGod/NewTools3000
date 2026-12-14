@@ -16,8 +16,7 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("NewTools3000")
             .with_inner_size([1320.0, 860.0])
-            .with_min_inner_size([980.0, 640.0])
-            .with_icon(eframe::icon_data:: from_png_bytes(&[]).unwrap_or_default()),
+            .with_min_inner_size([980.0, 640.0]),
         ..Default::default()
     };
 
