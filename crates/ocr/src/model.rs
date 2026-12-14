@@ -1,0 +1,417 @@
+//! Verified, transactional installation of offline OCR model bundles.
+//!
+//! Network transport is injected by the caller so the application can route
+//! downloads through its configured download engine. This module owns manifest
+//! validation, streaming SHA-256 verification, staging, and atomic installation.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::OcrModelFiles;
+
+const MAX_MODEL_ARTIFACT_BYTES: u64 = 1024 * 1024 * 1024;
+const COPY_BUFFER_BYTES: usize = 64 * 1024;
+
+/// A single immutable model asset with a pinned HTTPS source and SHA-256.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OcrModelArtifact {
+    pub file_name: String,
+    pub source_url: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+}
+
+impl OcrModelArtifact {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.file_name.is_empty()
+                && self.file_name != "."
+                && self.file_name != ".."
+                && self.file_name.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+                }),
+            "invalid OCR model filename: {}",
+            self.file_name
+        );
+        ensure!(
+            self.source_url.starts_with("https://")
+                && self.source_url[8..]
+                    .split('/')
+                    .next()
+                    .is_some_and(|host| !host.is_empty()),
+            "OCR model URL must use HTTPS"
+        );
+        ensure!(
+            self.size_bytes > 0 && self.size_bytes <= MAX_MODEL_ARTIFACT_BYTES,
+            "OCR model asset size is outside the supported range"
+        );
+        ensure!(
+            self.sha256.len() == 64 && self.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "OCR model SHA-256 must contain exactly 64 hexadecimal characters"
+        );
+        Ok(())
+    }
+}
+
+/// A versioned detector/recognizer/charset bundle.
+///
+/// The application supplies real, reviewed URLs, sizes, and SHA-256 values;
+/// this crate deliberately does not embed unverified model metadata.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OcrModelBundleManifest {
+    pub id: String,
+    pub version: String,
+    pub detection: OcrModelArtifact,
+    pub recognition: OcrModelArtifact,
+    pub charset: OcrModelArtifact,
+}
+
+impl OcrModelBundleManifest {
+    pub fn validate(&self) -> Result<()> {
+        validate_component("model id", &self.id)?;
+        validate_component("model version", &self.version)?;
+        self.detection.validate()?;
+        self.recognition.validate()?;
+        self.charset.validate()?;
+
+        let names = [
+            self.detection.file_name.as_str(),
+            self.recognition.file_name.as_str(),
+            self.charset.file_name.as_str(),
+        ];
+        ensure!(
+            names[0] != names[1] && names[0] != names[2] && names[1] != names[2],
+            "OCR model bundle contains duplicate filenames"
+        );
+        Ok(())
+    }
+
+    pub fn install_directory(&self, model_root: impl AsRef<Path>) -> PathBuf {
+        model_root.as_ref().join(&self.id).join(&self.version)
+    }
+
+    fn artifacts(&self) -> [&OcrModelArtifact; 3] {
+        [&self.detection, &self.recognition, &self.charset]
+    }
+
+    fn files_at(&self, directory: &Path) -> OcrModelFiles {
+        OcrModelFiles::new(
+            directory.join(&self.detection.file_name),
+            directory.join(&self.recognition.file_name),
+            directory.join(&self.charset.file_name),
+        )
+    }
+}
+
+fn validate_component(label: &str, value: &str) -> Result<()> {
+    ensure!(
+        !value.is_empty()
+            && value != "."
+            && value != ".."
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')),
+        "invalid OCR {label}: {value}"
+    );
+    Ok(())
+}
+
+/// Verify all three installed assets against their manifest metadata.
+pub fn verify_model_bundle(
+    manifest: &OcrModelBundleManifest,
+    model_root: impl AsRef<Path>,
+) -> Result<OcrModelFiles> {
+    manifest.validate()?;
+    let directory = manifest.install_directory(model_root);
+    ensure!(
+        directory.is_dir(),
+        "OCR model bundle is not installed: {}",
+        directory.display()
+    );
+
+    for artifact in manifest.artifacts() {
+        verify_artifact_file(&directory.join(&artifact.file_name), artifact)?;
+    }
+
+    Ok(manifest.files_at(&directory))
+}
+
+/// Install a bundle transactionally.
+///
+/// The transport callback opens each artifact (for example, by delegating to
+/// FluxDown and returning a reader over its completed temporary file). No
+/// network stack is embedded here. Files are streamed into a staging directory,
+/// size-limited and SHA-256 checked before the directory is atomically renamed
+/// into its versioned location. Cancellation or any error removes the staging
+/// directory and leaves no partially installed bundle.
+pub fn install_model_bundle<R, OpenArtifact, IsCancelled>(
+    manifest: &OcrModelBundleManifest,
+    model_root: impl AsRef<Path>,
+    mut open_artifact: OpenArtifact,
+    mut is_cancelled: IsCancelled,
+) -> Result<OcrModelFiles>
+where
+    R: Read,
+    OpenArtifact: FnMut(&OcrModelArtifact) -> Result<R>,
+    IsCancelled: FnMut() -> bool,
+{
+    manifest.validate()?;
+    let root = model_root.as_ref();
+    let destination = manifest.install_directory(root);
+
+    if destination.exists() {
+        return verify_model_bundle(manifest, root)
+            .context("an OCR model bundle already exists but failed verification");
+    }
+
+    let parent = destination
+        .parent()
+        .context("OCR model installation path has no parent directory")?;
+    fs::create_dir_all(parent)
+        .with_context(|| format!("failed to create OCR model directory: {}", parent.display()))?;
+
+    let staging = tempfile::Builder::new()
+        .prefix(".ocr-model-stage-")
+        .tempdir_in(parent)
+        .context("failed to create OCR model staging directory")?;
+
+    for artifact in manifest.artifacts() {
+        ensure!(!is_cancelled(), "OCR model installation cancelled");
+        let reader = open_artifact(artifact)
+            .with_context(|| format!("failed to open OCR model asset {}", artifact.file_name))?;
+        let staged_path = staging.path().join(&artifact.file_name);
+        write_verified_artifact(reader, &staged_path, artifact, &mut is_cancelled)?;
+    }
+
+    ensure!(!is_cancelled(), "OCR model installation cancelled");
+    fs::rename(staging.path(), &destination).with_context(|| {
+        format!(
+            "failed to atomically install OCR model bundle at {}",
+            destination.display()
+        )
+    })?;
+
+    Ok(manifest.files_at(&destination))
+}
+
+fn write_verified_artifact<R, IsCancelled>(
+    mut reader: R,
+    destination: &Path,
+    artifact: &OcrModelArtifact,
+    is_cancelled: &mut IsCancelled,
+) -> Result<()>
+where
+    R: Read,
+    IsCancelled: FnMut() -> bool,
+{
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
+        .with_context(|| format!("failed to create staged model file: {}", destination.display()))?;
+    let mut hasher = Sha256::new();
+    let mut copied = 0_u64;
+    let mut buffer = [0_u8; COPY_BUFFER_BYTES];
+
+    loop {
+        ensure!(!is_cancelled(), "OCR model installation cancelled");
+        let count = reader
+            .read(&mut buffer)
+            .with_context(|| format!("failed to read OCR model asset {}", artifact.file_name))?;
+        if count == 0 {
+            break;
+        }
+
+        copied = copied
+            .checked_add(count as u64)
+            .context("OCR model asset size overflow")?;
+        ensure!(
+            copied <= artifact.size_bytes,
+            "OCR model asset {} exceeds its declared size",
+            artifact.file_name
+        );
+
+        output.write_all(&buffer[..count])?;
+        hasher.update(&buffer[..count]);
+    }
+
+    ensure!(
+        copied == artifact.size_bytes,
+        "OCR model asset {} has an unexpected size: expected {}, received {}",
+        artifact.file_name,
+        artifact.size_bytes,
+        copied
+    );
+    let actual_hash = format!("{:x}", hasher.finalize());
+    ensure!(
+        actual_hash.eq_ignore_ascii_case(&artifact.sha256),
+        "OCR model asset {} failed SHA-256 verification",
+        artifact.file_name
+    );
+
+    output.flush()?;
+    output.sync_all()?;
+    Ok(())
+}
+
+fn verify_artifact_file(path: &Path, artifact: &OcrModelArtifact) -> Result<()> {
+    let metadata = fs::metadata(path)
+        .with_context(|| format!("OCR model asset is missing: {}", path.display()))?;
+    ensure!(metadata.is_file(), "OCR model asset is not a file: {}", path.display());
+    ensure!(
+        metadata.len() == artifact.size_bytes,
+        "OCR model asset {} has an unexpected installed size",
+        artifact.file_name
+    );
+
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; COPY_BUFFER_BYTES];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+
+    let actual_hash = format!("{:x}", hasher.finalize());
+    ensure!(
+        actual_hash.eq_ignore_ascii_case(&artifact.sha256),
+        "OCR model asset {} failed SHA-256 verification",
+        artifact.file_name
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn artifact(file_name: &str, bytes: &[u8]) -> OcrModelArtifact {
+        let digest = Sha256::digest(bytes);
+        OcrModelArtifact {
+            file_name: file_name.to_owned(),
+            source_url: format!("https://models.example.invalid/{file_name}"),
+            size_bytes: bytes.len() as u64,
+            sha256: format!("{digest:x}"),
+        }
+    }
+
+    fn manifest() -> OcrModelBundleManifest {
+        OcrModelBundleManifest {
+            id: "pp-ocr-v6-small".into(),
+            version: "1.0.0".into(),
+            detection: artifact("det.mnn", b"detection-model"),
+            recognition: artifact("rec.mnn", b"recognition-model"),
+            charset: artifact("charset.txt", b"character-dictionary"),
+        }
+    }
+
+    fn content_for(artifact: &OcrModelArtifact) -> &'static [u8] {
+        match artifact.file_name.as_str() {
+            "det.mnn" => b"detection-model",
+            "rec.mnn" => b"recognition-model",
+            "charset.txt" => b"character-dictionary",
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn validates_manifest_and_rejects_path_traversal() {
+        let mut value = manifest();
+        assert!(value.validate().is_ok());
+        value.id = "../escape".into();
+        assert!(value.validate().is_err());
+    }
+
+    #[test]
+    fn installs_and_verifies_a_complete_bundle() {
+        let directory = tempfile::tempdir().unwrap();
+        let value = manifest();
+        let files = install_model_bundle(
+            &value,
+            directory.path(),
+            |item| Ok(Cursor::new(content_for(item))),
+            || false,
+        )
+        .unwrap();
+
+        assert!(files.validate().is_ok());
+        let verified = verify_model_bundle(&value, directory.path()).unwrap();
+        assert_eq!(files, verified);
+        assert_eq!(fs::read(files.detection()).unwrap(), b"detection-model");
+    }
+
+    #[test]
+    fn checksum_failure_leaves_no_partial_installation() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut value = manifest();
+        value.recognition.sha256 = "0".repeat(64);
+
+        assert!(
+            install_model_bundle(
+                &value,
+                directory.path(),
+                |item| Ok(Cursor::new(content_for(item))),
+                || false,
+            )
+            .is_err()
+        );
+        assert!(!value.install_directory(directory.path()).exists());
+    }
+
+    #[test]
+    fn cancellation_leaves_no_partial_installation() {
+        let directory = tempfile::tempdir().unwrap();
+        let value = manifest();
+        assert!(
+            install_model_bundle(
+                &value,
+                directory.path(),
+                |item| Ok(Cursor::new(content_for(item))),
+                || true,
+            )
+            .is_err()
+        );
+        assert!(!value.install_directory(directory.path()).exists());
+    }
+
+    #[test]
+    fn reuses_an_existing_verified_bundle() {
+        let directory = tempfile::tempdir().unwrap();
+        let value = manifest();
+        let first = install_model_bundle(
+            &value,
+            directory.path(),
+            |item| Ok(Cursor::new(content_for(item))),
+            || false,
+        )
+        .unwrap();
+        let second = install_model_bundle(
+            &value,
+            directory.path(),
+            |item| Ok(Cursor::new(content_for(item))),
+            || false,
+        )
+        .unwrap();
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn rejects_non_https_sources_and_bad_digests() {
+        let mut value = manifest();
+        value.detection.source_url = "http://models.example.invalid/det.mnn".into();
+        assert!(value.validate().is_err());
+
+        value = manifest();
+        value.charset.sha256 = "not-a-digest".into();
+        assert!(value.validate().is_err());
+    }
+}

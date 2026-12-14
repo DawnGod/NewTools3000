@@ -17,6 +17,9 @@ use newtools_core::{CoreRuntime, TaskHandle};
 use ocr_rs::{OcrEngine as PaddleOcrEngine, OcrEngineConfig};
 use serde::{Deserialize, Serialize};
 
+pub mod model;
+pub use model::{install_model_bundle, verify_model_bundle, OcrModelArtifact, OcrModelBundleManifest};
+
 /// The three files required by the PP-OCRv6 small model.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OcrModelFiles {
