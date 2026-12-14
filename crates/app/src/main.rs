@@ -356,6 +356,19 @@ impl RootView {
         }
     }
 
+    fn set_annotation_color(&mut self, color: [u8; 4]) {
+        match self.annotation_editor.lock() {
+            Ok(mut state) => match state.as_mut() {
+                Some(editor) => {
+                    editor.set_color(color);
+                    self.annotation_status = "标注颜色已更新".to_owned();
+                }
+                None => self.annotation_status = "请先打开一张截图进行标注".to_owned(),
+            },
+            Err(_) => self.annotation_status = "编辑器状态锁不可用".to_owned(),
+        }
+    }
+
     fn change_annotation_history(&mut self, undo: bool) {
         match self.annotation_editor.lock() {
             Ok(mut state) => match state.as_mut() {
@@ -1254,6 +1267,15 @@ impl Render for RootView {
                                                     .child(div().id("annotation-save").px_3().py_2().rounded_md().bg(accent)
                                                         .child("导出 PNG")
                                                         .on_click(cx.listener(|this, _, _, cx| { this.save_annotation(); cx.notify(); }))))
+                                                .child(div().flex().gap_2().flex_wrap()
+                                                    .child(div().id("annotation-color-red").px_3().py_2().rounded_md().bg(rgb(0xef4444)).child("红色")
+                                                        .on_click(cx.listener(|this, _, _, cx| { this.set_annotation_color([239, 68, 68, 255]); cx.notify(); })))
+                                                    .child(div().id("annotation-color-blue").px_3().py_2().rounded_md().bg(rgb(0x2563eb)).child("蓝色")
+                                                        .on_click(cx.listener(|this, _, _, cx| { this.set_annotation_color([37, 99, 235, 255]); cx.notify(); })))
+                                                    .child(div().id("annotation-color-green").px_3().py_2().rounded_md().bg(rgb(0x16a34a)).child("绿色")
+                                                        .on_click(cx.listener(|this, _, _, cx| { this.set_annotation_color([22, 163, 74, 255]); cx.notify(); })))
+                                                    .child(div().id("annotation-color-black").px_3().py_2().rounded_md().bg(rgb(0x111827)).child("黑色")
+                                                        .on_click(cx.listener(|this, _, _, cx| { this.set_annotation_color([17, 24, 39, 255]); cx.notify(); }))))
                                                 .child(div().flex().gap_2().flex_wrap()
                                                     .child(div().id("annotation-tool-line").px_3().py_2().rounded_md().bg(panel_border).child("直线")
                                                         .on_click(cx.listener(|this, _, _, cx| { this.set_annotation_tool(AnnotationTool::Line); cx.notify(); })))
