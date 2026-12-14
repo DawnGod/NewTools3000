@@ -35,6 +35,10 @@ Tools3000 的独立 Rust + egui 重构版本。此仓库与原版 `DawnGod/Tools
 
 PDF、媒体、旧版二进制 Office 与 OpenDocument 格式目前只识别类型，尚未接入内容解码器。其他功能入口目前仅展示状态，不会伪装成已完成的系统能力。
 
+## 功能迁移路线图
+
+完整的原版 28 项能力对照、当前实现状态、Rust/C++ 技术边界与分阶段计划见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+
 ## 开发
 
 需要 Rust stable（Edition 2024 支持）：
