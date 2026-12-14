@@ -780,7 +780,13 @@ impl RootView {
                     }
                 });
                 self.annotation_text_position = position;
-                self.annotation_status = if raise { "文字标注已上移一层" } else { "文字标注已下移一层" }.to_owned();
+                self.annotation_status = if new_index == index {
+                    if raise { "该文字已经位于最上层" } else { "该文字已经位于最下层" }.to_owned()
+                } else if raise {
+                    "文字标注已上移一层".to_owned()
+                } else {
+                    "文字标注已下移一层".to_owned()
+                };
                 self.render_annotation_preview();
             }
             Err(error) => self.annotation_status = format!("调整文字图层失败：{error}"),

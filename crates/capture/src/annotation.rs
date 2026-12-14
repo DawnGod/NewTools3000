@@ -835,7 +835,11 @@ mod tests {
         assert!(editor.redo());
         assert!(matches!(editor.document().operations()[1], Annotation::Text { ref text, .. } if text == "lower"));
         assert_eq!(editor.move_text_annotation_layer(1, true).unwrap(), 2);
-        assert!(editor.move_text_annotation_layer(0, false).is_err());
+        let history_before_boundary_move = editor.document().can_undo();
+        assert_eq!(editor.move_text_annotation_layer(2, true).unwrap(), 2);
+        assert_eq!(editor.move_text_annotation_layer(0, false).unwrap(), 0);
+        assert_eq!(editor.document().can_undo(), history_before_boundary_move);
+        assert!(editor.move_text_annotation_layer(0, true).is_err());
     }
 
     #[test]
