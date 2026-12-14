@@ -10,7 +10,7 @@ rust-version = "1.85"
 
 [workspace.dependencies]
 anyhow = "1"
-gpui = { git = "https://github.com/zed-industries/zed", rev = "c83be5b12dd520ce67c7ce22b5e53ebb2ee7ab0b" }
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "66c3bc717f3930b216031296cecaadd5b5f78767" }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "c83be5b12dd520ce67c7ce22b5e53ebb2ee7ab0b", features = ["font-kit", "wayland", "x11"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
