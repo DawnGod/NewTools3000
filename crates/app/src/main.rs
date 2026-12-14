@@ -1,4 +1,6 @@
 use gpui::{div, rgb, App, Context, IntoElement, Render, Window, WindowOptions};
+use newtools_clipboard::{ClipboardEntry, ClipboardStore};
+use newtools_core::{AppConfig, ConfigStore, ThemeMode};
 use gpui::prelude::*;
 use gpui_platform::application;
 
@@ -29,22 +31,35 @@ impl AppPage {
     fn description(self) -> &'static str {
         match self {
             Self::Overview => "统一管理日常效率工具。选择左侧功能进入对应工作区。",
-            Self::Clipboard => "文本剪贴板存储引擎已具备基础能力，GPUI 页面和系统监听生命周期尚未接入。",
+            Self::Clipboard => "查看本机已保存的文本记录。系统剪贴板监听尚未接入，因此不会在后台自动采集。",
             Self::Capture => "区域截图、窗口截图、标注和滚动长截图尚未实现。",
             Self::Ocr => "离线文字识别、文本提取与翻译尚未实现。",
             Self::Input => "文本扩展、鼠标手势和键盘映射尚未实现。",
             Self::Downloads => "下载引擎仍在评估阶段，尚未接入 FluxDown。",
-            Self::Settings => "配置存储已在 Core 中实现，设置页面和配置编辑尚未接入。",
+            Self::Settings => "当前展示从 Core 配置存储读取的实际配置。配置编辑与即时应用尚未接入。",
         }
     }
 
     fn is_implemented(self) -> bool {
-        matches!(self, Self::Overview)
+        matches!(self, Self::Overview | Self::Clipboard | Self::Settings)
     }
 }
 
 struct RootView {
     page: AppPage,
+    config: AppConfig,
+    config_path: String,
+    config_status: String,
+    clipboard_entries: Vec<ClipboardEntry>,
+    clipboard_status: String,
+}
+
+fn theme_label(theme: ThemeMode) -> &'static str {
+    match theme {
+        ThemeMode::Dark => "深色",
+        ThemeMode::Light => "浅色",
+        ThemeMode::System => "跟随系统",
+    }
 }
 
 impl RootView {
@@ -184,6 +199,77 @@ impl Render for RootView {
                                         ),
                                 )
                             })
+                            .when(self.page == AppPage::Clipboard, |content| {
+                                content.child(
+                                    div()
+                                        .mt_4()
+                                        .gap_3()
+                                        .child(
+                                            div()
+                                                .p_4()
+                                                .rounded_lg()
+                                                .bg(rgb(0x1b2430))
+                                                .border_1()
+                                                .border_color(rgb(0x303d4e))
+                                                .text_color(rgb(0xaab5c4))
+                                                .child(self.clipboard_status.clone()),
+                                        )
+                                        .when(self.clipboard_entries.is_empty(), |list| {
+                                            list.child(
+                                                div()
+                                                    .p_5()
+                                                    .text_color(rgb(0x8290a3))
+                                                    .child("暂无已保存的文本记录"),
+                                            )
+                                        })
+                                        .children(self.clipboard_entries.iter().map(|entry| {
+                                            div()
+                                                .p_4()
+                                                .rounded_lg()
+                                                .bg(rgb(0x1b2430))
+                                                .border_1()
+                                                .border_color(rgb(0x303d4e))
+                                                .gap_2()
+                                                .child(entry.preview.clone())
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(rgb(0x8290a3))
+                                                        .child(format!(
+                                                            "{} 字符 · {}",
+                                                            entry.text_length,
+                                                            if entry.pinned { "已固定" } else { "普通记录" }
+                                                        )),
+                                                )
+                                        })),
+                                )
+                            })
+                            .when(self.page == AppPage::Settings, |content| {
+                                content.child(
+                                    div()
+                                        .mt_4()
+                                        .p_5()
+                                        .rounded_lg()
+                                        .bg(rgb(0x1b2430))
+                                        .border_1()
+                                        .border_color(rgb(0x303d4e))
+                                        .gap_3()
+                                        .child(format!("配置状态：{}", self.config_status))
+                                        .child(format!("配置文件：{}", self.config_path))
+                                        .child(format!("主题模式：{}", theme_label(self.config.theme)))
+                                        .child(format!("界面语言：{}", self.config.language))
+                                        .child(format!("开机启动：{}", if self.config.launch_at_login { "开启" } else { "关闭" }))
+                                        .child(format!("最小化到托盘：{}", if self.config.minimize_to_tray { "开启" } else { "关闭" }))
+                                        .child(format!("系统通知：{}", if self.config.show_system_notifications { "开启" } else { "关闭" }))
+                                        .child(format!("剪贴板历史开关：{}", if self.config.clipboard_history_enabled { "开启" } else { "关闭" }))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(0x8290a3))
+                                                .child("以上为已读取的持久化配置；设置编辑与即时应用仍在开发中。"),
+                                        ),
+                                )
+                            })
                             .when(!self.page.is_implemented(), |content| {
                                 content.child(
                                     div()
@@ -215,10 +301,48 @@ fn main() {
         )
         .init();
 
-    application().run(|cx: &mut App| {
-        cx.open_window(WindowOptions::default(), |_, cx| {
+    let (config, config_path, config_status) = match ConfigStore::platform_default() {
+        Ok(store) => {
+            let path = store.path().display().to_string();
+            match store.load() {
+                Ok(config) => (config, path, "已从磁盘读取".to_owned()),
+                Err(error) => (
+                    AppConfig::default(),
+                    path,
+                    format!("读取失败，已使用默认值：{error}"),
+                ),
+            }
+        }
+        Err(error) => (
+            AppConfig::default(),
+            "不可用".to_owned(),
+            format!("配置目录不可用，已使用默认值：{error}"),
+        ),
+    };
+
+    let (clipboard_entries, clipboard_status) = match ClipboardStore::open_existing_platform() {
+        Ok(Some(store)) => match store.list(100) {
+            Ok(entries) => (entries, "已读取本机保存的记录；系统剪贴板监听尚未接入。".to_owned()),
+            Err(error) => (Vec::new(), format!("读取历史记录失败：{error}")),
+        },
+        Ok(None) => (Vec::new(), "尚无历史数据库；系统剪贴板监听尚未接入。".to_owned()),
+        Err(error) => (Vec::new(), format!("无法读取历史数据库：{error}")),
+    };
+
+    application().run(move |cx: &mut App| {
+        let config = config.clone();
+        let config_path = config_path.clone();
+        let config_status = config_status.clone();
+        let clipboard_entries = clipboard_entries.clone();
+        let clipboard_status = clipboard_status.clone();
+        cx.open_window(WindowOptions::default(), move |_, cx| {
             cx.new(|_| RootView {
                 page: AppPage::Overview,
+                config,
+                config_path,
+                config_status,
+                clipboard_entries,
+                clipboard_status,
             })
         })
         .detach_and_log_err(cx);
