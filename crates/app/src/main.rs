@@ -1,9 +1,9 @@
-use std::{path::PathBuf, sync::{Arc, Mutex}, time::Duration};
+use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}}, time::Duration};
 
-use gpui::{div, img, px, rgb, rgba, App, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, KeyDownEvent, Render, Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, AnyWindowHandle, WindowHandle};
+use gpui::{Bounds, Pixels, canvas, div, img, px, rgb, rgba, App, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, KeyDownEvent, Render, Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, AnyWindowHandle, WindowHandle};
 use gpui::prelude::*;
 use gpui_platform::application;
-use newtools_capture::annotation::{AnnotationDocument, AnnotationEditor, AnnotationTool};
+use newtools_capture::annotation::{AnnotationCanvasTransform, AnnotationDocument, AnnotationEditor, AnnotationTool};
 use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, DesktopPoint, DesktopSelectionSession, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
 use newtools_clipboard::{ClipboardEntry, ClipboardStore, set_clipboard_text, watch_clipboard_with_callback};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
@@ -69,6 +69,9 @@ struct RootView {
     latest_capture_path: Option<Arc<std::path::Path>>,
     annotation_editor: Arc<Mutex<Option<AnnotationEditor>>>,
     annotation_status: String,
+    annotation_dimensions: Option<(u32, u32)>,
+    annotation_preview_path: Option<Arc<std::path::Path>>,
+    annotation_canvas_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     capturable_windows: Vec<WindowInfo>,
     window_status: String,
     capturable_monitors: Vec<MonitorInfo>,
@@ -317,6 +320,8 @@ impl RootView {
         if let Ok(mut state) = self.annotation_editor.lock() {
             *state = None;
         }
+        self.annotation_dimensions = None;
+        self.annotation_preview_path = None;
         let editor_state = self.annotation_editor.clone();
         let task = self.runtime.spawn("annotation-open", move |context| {
             let result = AnnotationDocument::open(&path);
@@ -363,6 +368,94 @@ impl RootView {
                 None => self.annotation_status = "请先打开一张截图进行标注".to_owned(),
             },
             Err(_) => self.annotation_status = "编辑器状态锁不可用".to_owned(),
+        }
+    }
+
+    fn annotation_point(&self, point: (f32, f32)) -> Option<(u32, u32)> {
+        let dimensions = self.annotation_dimensions?;
+        let bounds = self.annotation_canvas_bounds.borrow().as_ref().copied()?;
+        let transform = AnnotationCanvasTransform::fit(
+            dimensions,
+            (bounds.origin.x.as_f32(), bounds.origin.y.as_f32(),
+             bounds.size.width.as_f32(), bounds.size.height.as_f32()),
+        ).ok()?;
+        transform.map_point(point)
+    }
+
+    fn render_annotation_preview(&mut self) {
+        static PREVIEW_ID: AtomicU64 = AtomicU64::new(1);
+        let editor = match self.annotation_editor.lock() {
+            Ok(state) => match state.as_ref() {
+                Some(editor) => editor.clone(),
+                None => return,
+            },
+            Err(_) => {
+                self.annotation_status = "编辑器状态锁不可用".to_owned();
+                return;
+            }
+        };
+        let path = std::env::temp_dir().join(format!(
+            "newtools3000-annotation-preview-{}-{}.png",
+            std::process::id(), PREVIEW_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        let task = self.runtime.spawn("annotation-preview", move |context| {
+            let message = match editor.save_preview_to(&path) {
+                Ok(()) => format!("annotation-preview-success:{}", path.display()),
+                Err(error) => format!("annotation-preview-error:{error}"),
+            };
+            context.report_progress(1.0, message);
+        });
+        self.action_tasks.retain(|task| !task.is_finished());
+        self.action_tasks.push(task);
+    }
+
+    fn annotation_pointer_down(&mut self, point: (f32, f32)) {
+        let Some(point) = self.annotation_point(point) else { return; };
+        match self.annotation_editor.lock() {
+            Ok(mut state) => if let Some(editor) = state.as_mut() {
+                if let Err(error) = editor.pointer_down(point) {
+                    self.annotation_status = format!("无法开始标注：{error}");
+                } else {
+                    self.annotation_status = "正在绘制…".to_owned();
+                }
+            },
+            Err(_) => self.annotation_status = "编辑器状态锁不可用".to_owned(),
+        }
+    }
+
+    fn annotation_pointer_move(&mut self, point: (f32, f32)) {
+        let Some(point) = self.annotation_point(point) else { return; };
+        match self.annotation_editor.lock() {
+            Ok(mut state) => if let Some(editor) = state.as_mut() {
+                if editor.is_gesture_active() {
+                    if let Err(error) = editor.pointer_move(point) {
+                        tracing::debug!(%error, "Ignoring annotation pointer movement outside image");
+                    }
+                }
+            },
+            Err(_) => self.annotation_status = "编辑器状态锁不可用".to_owned(),
+        }
+    }
+
+    fn annotation_pointer_up(&mut self, point: (f32, f32)) {
+        let Some(point) = self.annotation_point(point) else { return; };
+        let result = match self.annotation_editor.lock() {
+            Ok(mut state) => match state.as_mut() {
+                Some(editor) if editor.is_gesture_active() => editor.pointer_up(point).map(|_| true),
+                _ => Ok(false),
+            },
+            Err(_) => {
+                self.annotation_status = "编辑器状态锁不可用".to_owned();
+                return;
+            }
+        };
+        match result {
+            Ok(true) => {
+                self.annotation_status = "标注已添加，正在刷新预览…".to_owned();
+                self.render_annotation_preview();
+            }
+            Ok(false) => {}
+            Err(error) => self.annotation_status = format!("标注操作失败：{error}"),
         }
     }
 
@@ -1353,6 +1446,9 @@ fn main() {
                     latest_capture_path: None,
                     annotation_editor: Arc::new(Mutex::new(None)),
                     annotation_status: "选择一张截图后即可打开标注编辑器".to_owned(),
+                    annotation_dimensions: None,
+                    annotation_preview_path: None,
+                    annotation_canvas_bounds: Rc::new(RefCell::new(None)),
                     capturable_windows: Vec::new(),
                     window_status: "尚未刷新窗口列表".to_owned(),
                     capturable_monitors: Vec::new(),
@@ -1446,7 +1542,19 @@ fn main() {
                                         view.capture_status = format!("截图失败：{}", message.trim_start_matches("capture-error:"));
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("annotation-open-success:") => {
-                                        view.annotation_status = format!("截图已载入：{}", message.trim_start_matches("annotation-open-success:"));
+                                        let dimensions = message.trim_start_matches("annotation-open-success:");
+                                        if let Some((width, height)) = dimensions.split_once('×') {
+                                            view.annotation_dimensions = width.parse().ok().zip(height.parse().ok());
+                                        }
+                                        view.annotation_status = format!("截图已载入：{dimensions}");
+                                        view.render_annotation_preview();
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("annotation-preview-success:") => {
+                                        let path = message.trim_start_matches("annotation-preview-success:");
+                                        view.annotation_preview_path = Some(PathBuf::from(path).into());
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("annotation-preview-error:") => {
+                                        view.annotation_status = format!("预览刷新失败：{}", message.trim_start_matches("annotation-preview-error:"));
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("annotation-open-error:") => {
                                         view.annotation_status = format!("打开标注编辑器失败：{}", message.trim_start_matches("annotation-open-error:"));
