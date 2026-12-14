@@ -183,33 +183,43 @@ impl Render for SelectionOverlay {
                 }
                 match completed {
                     Ok(selection) => {
-                            let runtime = this.runtime.clone();
-                            let runtime_on_spawn_error = runtime.clone();
-                            if let Err(error) = std::thread::Builder::new()
-                                .name("newtools-selection-capture".to_owned())
-                                .spawn(move || {
+                        let runtime = this.runtime.clone();
+                        let runtime_on_spawn_error = runtime.clone();
+                        if let Err(error) = std::thread::Builder::new()
+                            .name("newtools-selection-capture".to_owned())
+                            .spawn(move || {
                                 std::thread::sleep(Duration::from_millis(150));
                                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                     let end_x = i32::try_from(selection.width)
-                                        .ok().and_then(|width| selection.x.checked_add(width));
+                                        .ok()
+                                        .and_then(|width| selection.x.checked_add(width));
                                     let end_y = i32::try_from(selection.height)
-                                        .ok().and_then(|height| selection.y.checked_add(height));
+                                        .ok()
+                                        .and_then(|height| selection.y.checked_add(height));
                                     match (end_x, end_y) {
                                         (Some(x), Some(y)) => match capture_desktop_region(
                                             DesktopPoint { x: selection.x, y: selection.y },
                                             DesktopPoint { x, y },
                                         ) {
                                             Ok(output) => {
-                                                tracing::info!(path = %output.path.display(), width = output.width, height = output.height, "Saved desktop selection screenshot");
+                                                tracing::info!(
+                                                    path = %output.path.display(),
+                                                    width = output.width,
+                                                    height = output.height,
+                                                    "Saved desktop selection screenshot"
+                                                );
                                                 format!(
                                                     "selection-capture-success:{} · {}×{} · {}",
-                                                    output.path.display(), output.width, output.height, output.monitor_name
+                                                    output.path.display(),
+                                                    output.width,
+                                                    output.height,
+                                                    output.monitor_name
                                                 )
                                             }
                                             Err(error) => {
                                                 tracing::error!(%error, "Failed to capture desktop selection");
                                                 format!("selection-capture-error:{error}")
-                                            },
+                                            }
                                         },
                                         _ => "selection-capture-error:选区坐标溢出".to_owned(),
                                     }
@@ -219,10 +229,11 @@ impl Render for SelectionOverlay {
                                     "selection-capture-error:截图捕获过程异常终止".to_owned()
                                 });
                                 runtime.report_external(message);
-                            }) {
-                                tracing::error!(%error, "Failed to start desktop selection capture worker");
-                                runtime_on_spawn_error.report_external(format!("selection-capture-error:无法启动截图任务：{error}"));
-                            }
+                            })
+                        {
+                            tracing::error!(%error, "Failed to start desktop selection capture worker");
+                            runtime_on_spawn_error.report_external(format!("selection-capture-error:无法启动截图任务：{error}"));
+                        }
                     }
                     Err(error) => this.runtime.report_external(format!("selection-capture-error:{error}")),
                 }
