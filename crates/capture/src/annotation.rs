@@ -177,6 +177,7 @@ pub fn apply_annotations(image: &mut RgbaImage, annotations: &[Annotation]) -> R
                     Mutex::new((cosmic_text::FontSystem::new(), cosmic_text::SwashCache::new()))
                 });
                 let mut renderer = renderer.lock().map_err(|_| anyhow::anyhow!("系统字体渲染器锁不可用"))?;
+                let (font_system, cache) = &mut *renderer;
                 draw_text(
                     image,
                     text,
@@ -187,8 +188,8 @@ pub fn apply_annotations(image: &mut RgbaImage, annotations: &[Annotation]) -> R
                         max_width: *max_width,
                         color: *color,
                     },
-                    &mut renderer.0,
-                    &mut renderer.1,
+                    font_system,
+                    cache,
                 )?;
             }
         }
@@ -792,6 +793,22 @@ mod tests {
         let changed = image.pixels().filter(|pixel| **pixel != Rgba([0, 0, 0, 255])).count();
         assert!(changed > 10, "text rasterization should change visible pixels");
         assert_eq!(image.get_pixel(0, 0), &Rgba([0, 0, 0, 255]));
+    }
+
+    #[test]
+    fn text_annotation_uses_the_selected_foreground_color() {
+        let mut image = RgbaImage::from_pixel(320, 120, Rgba([0, 0, 0, 255]));
+        apply_annotations(&mut image, &[Annotation::Text {
+            x: 12,
+            y: 10,
+            text: "Color".to_owned(),
+            font_size: 28,
+            max_width: 280,
+            color: [18, 210, 92, 255],
+        }]).unwrap();
+        assert!(image.pixels().any(|pixel| {
+            pixel[1] > 120 && pixel[1] > pixel[0] * 2 && pixel[1] > pixel[2]
+        }), "rendered glyphs should use the configured green color");
     }
 
     #[test]
