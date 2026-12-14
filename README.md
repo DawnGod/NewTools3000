@@ -1,8 +1,8 @@
 # NewTools3000
 
-Tools3000 的独立 Rust + egui 重构版本。此仓库与原版 `DawnGod/Tools3000` 分离，所有新实现都在本仓库进行。
+Tools3000 的独立 Rust + egui 重构版本。此仓库与原版 \`DawnGod/Tools3000\` 分离，所有新实现都在本仓库进行。
 
-> 当前状态：**基础桌面 UI 框架**。目前不是完整功能替代品；模块页面会明确显示引擎接入状态，不会用静态演示数据伪装真实能力。
+> 当前状态：基础桌面 UI、共享 Rust Core、配置存储、后台任务运行时和首个文件搜索功能已进入代码库。其他模块仍在迁移中。
 
 ## 技术方向
 
@@ -12,16 +12,36 @@ Tools3000 的独立 Rust + egui 重构版本。此仓库与原版 `DawnGod/Tools
 - **C++（按需保留）**：仅在现有成熟实现难以安全、经济地迁移时，通过窄小的 C ABI 边界复用；不把 C++ 对象或异常跨越 FFI。
 - **CLI**：后续与 GUI 共用 Rust Core。
 
+## Workspace
+
+| Crate | Responsibility |
+|---|---|
+| \`newtools3000\` | egui desktop application and presentation |
+| \`newtools-core\` | configuration persistence, task runtime, cancellation and events |
+| \`newtools-search\` | cancellable fuzzy filesystem search |
+
+## 当前可用功能
+
+- egui 桌面主窗口、模块导航和功能状态入口。
+- 配置文件加载、默认配置恢复与 schema version。
+- 后台任务线程、进度事件、取消令牌和 panic 隔离。
+- 用户主目录内的模糊文件/文件夹搜索；搜索在后台运行，可取消。
+- 搜索结果可通过系统默认程序打开。
+
+其他功能入口目前仅展示状态，不会伪装成已完成的系统能力。
+
 ## 开发
 
 需要 Rust stable（Edition 2024 支持）：
 
-```powershell
-cargo run -p newtools3000
+\`\`\`powershell
+cargo fmt --all
 cargo check --workspace
 cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo run -p newtools3000
 cargo build --release -p newtools3000
-```
+\`\`\`
 
 ## 功能迁移原则
 
