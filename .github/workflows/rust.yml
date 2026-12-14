@@ -18,7 +18,7 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Prepare MNN static library
+      - name: Prepare MNN dynamic runtime
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
