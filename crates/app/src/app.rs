@@ -228,7 +228,7 @@ impl NewToolsApp {
                 });
                 ui.add_space(12.0);
                 let (label, color) = match module.status {
-                    ModuleStatus::EnginePending => ("引擎待接入", theme::AMBER),
+                    ModuleStatus::Available => ("已可用", theme::GREEN),\n                    ModuleStatus::EnginePending => ("引擎待接入", theme::AMBER),
                     ModuleStatus::NeedsWindowsBackend => ("待接入 Windows 后端", theme::AMBER),
                 };
                 ui.label(RichText::new(format!("● {label}")).size(10.0).color(color));
@@ -322,7 +322,7 @@ impl NewToolsApp {
                 .inner_margin(22)
                 .show(ui, |ui| {
                     let (status, color) = match module.status {
-                        ModuleStatus::EnginePending => ("核心引擎尚未接入", theme::AMBER),
+                        ModuleStatus::Available => ("功能已就绪", theme::GREEN),\n                        ModuleStatus::EnginePending => ("核心引擎尚未接入", theme::AMBER),
                         ModuleStatus::NeedsWindowsBackend => ("等待 Windows 原生后端", theme::AMBER),
                     };
                     ui.label(RichText::new(status).strong().color(color));
