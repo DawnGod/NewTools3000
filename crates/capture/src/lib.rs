@@ -36,6 +36,20 @@ pub struct SelectionRect {
     pub height: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DesktopPoint {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MonitorBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
 /// Converts two drag endpoints into a top-left-origin rectangle.
 /// The user may drag in any direction; zero-area selections are rejected.
 pub fn selection_rect_from_points(
@@ -129,32 +143,27 @@ pub fn capture_monitor_region(
 
 /// Converts global desktop drag endpoints into a rectangle local to one monitor.
 pub fn selection_rect_for_monitor(
-    start_x: i32,
-    start_y: i32,
-    end_x: i32,
-    end_y: i32,
-    monitor_x: i32,
-    monitor_y: i32,
-    monitor_width: u32,
-    monitor_height: u32,
+    start: DesktopPoint,
+    end: DesktopPoint,
+    monitor: MonitorBounds,
 ) -> Result<SelectionRect> {
-    let left = start_x.min(end_x);
-    let top = start_y.min(end_y);
-    let right = start_x.max(end_x);
-    let bottom = start_y.max(end_y);
-    let monitor_right = monitor_x.checked_add(monitor_width as i32)
+    let left = start.x.min(end.x);
+    let top = start.y.min(end.y);
+    let right = start.x.max(end.x);
+    let bottom = start.y.max(end.y);
+    let monitor_right = monitor.x.checked_add(monitor.width as i32)
         .context("显示器横向坐标溢出")?;
-    let monitor_bottom = monitor_y.checked_add(monitor_height as i32)
+    let monitor_bottom = monitor.y.checked_add(monitor.height as i32)
         .context("显示器纵向坐标溢出")?;
-    if left < monitor_x || top < monitor_y || right > monitor_right || bottom > monitor_bottom {
+    if left < monitor.x || top < monitor.y || right > monitor_right || bottom > monitor_bottom {
         bail!("拖拽选区未完全位于同一显示器内");
     }
     if left == right || top == bottom {
         bail!("截图选区宽度和高度必须大于 0");
     }
     Ok(SelectionRect {
-        x: (left - monitor_x) as u32,
-        y: (top - monitor_y) as u32,
+        x: (left - monitor.x) as u32,
+        y: (top - monitor.y) as u32,
         width: (right - left) as u32,
         height: (bottom - top) as u32,
     })
@@ -293,7 +302,9 @@ mod tests {
     #[test]
     fn converts_negative_global_monitor_origin_to_local_selection() {
         let rect = super::selection_rect_for_monitor(
-            -1800, 100, -1200, 600, -1920, 0, 1920, 1080
+            super::DesktopPoint { x: -1800, y: 100 },
+            super::DesktopPoint { x: -1200, y: 600 },
+            super::MonitorBounds { x: -1920, y: 0, width: 1920, height: 1080 },
         ).unwrap();
         assert_eq!(rect, super::SelectionRect { x: 120, y: 100, width: 600, height: 500 });
     }
@@ -301,7 +312,9 @@ mod tests {
     #[test]
     fn rejects_selection_crossing_monitor_boundary() {
         assert!(super::selection_rect_for_monitor(
-            1800, 100, 2000, 400, 0, 0, 1920, 1080
+            super::DesktopPoint { x: 1800, y: 100 },
+            super::DesktopPoint { x: 2000, y: 400 },
+            super::MonitorBounds { x: 0, y: 0, width: 1920, height: 1080 },
         ).is_err());
     }
 
