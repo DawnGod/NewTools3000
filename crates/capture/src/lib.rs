@@ -45,7 +45,7 @@ pub fn capture_primary_screen() -> Result<CaptureOutput> {
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .context("系统时间早于 Unix Epoch")?
-        .as_millis();
+        .as_nanos();
     let path = output_dir.join(format!("screenshot-{timestamp}.png"));
     image
         .save(&path)
