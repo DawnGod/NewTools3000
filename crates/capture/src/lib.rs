@@ -947,6 +947,37 @@ mod tests {
     }
 
     #[test]
+    fn desktop_session_routes_drag_updates_from_the_display_under_pointer() {
+        let maps = vec![
+            super::DisplayCoordinateMap {
+                logical_x: 0.0, logical_y: 0.0, logical_width: 1920.0, logical_height: 1080.0,
+                physical: super::MonitorBounds { x: 0, y: 0, width: 1920, height: 1080 },
+            },
+            super::DisplayCoordinateMap {
+                logical_x: 1920.0, logical_y: 0.0, logical_width: 1280.0, logical_height: 720.0,
+                physical: super::MonitorBounds { x: 1920, y: 0, width: 2560, height: 1440 },
+            },
+        ];
+        let mut session = super::DesktopSelectionSession::new(maps).unwrap();
+        // Mouse-down is delivered by the primary overlay, but subsequent
+        // movement and mouse-up are delivered by the secondary overlay.
+        session.begin(0, (1600.0, 200.0)).unwrap();
+        session.update(1, (440.0, 300.0)).unwrap();
+        assert_eq!(session.selection().unwrap(), Some(super::DesktopSelection {
+            x: 1600, y: 200, width: 1200, height: 400,
+        }));
+        assert_eq!(session.display_segments().unwrap(), vec![
+            (0, super::LogicalSelectionRect { x: 1600.0, y: 200.0, width: 320.0, height: 400.0 }),
+            (1, super::LogicalSelectionRect { x: 0.0, y: 100.0, width: 440.0, height: 200.0 }),
+        ]);
+        // Mouse-up may be handled by any overlay; completion is shared.
+        assert_eq!(session.finish().unwrap(), super::DesktopSelection {
+            x: 1600, y: 200, width: 1200, height: 400,
+        });
+        assert!(!session.is_active());
+    }
+
+    #[test]
     fn desktop_session_rejects_unknown_display_and_invalid_maps() {
         let mut session = super::DesktopSelectionSession::new(vec![super::DisplayCoordinateMap {
             logical_x: 0.0, logical_y: 0.0, logical_width: 100.0, logical_height: 100.0,
