@@ -184,7 +184,10 @@ impl Render for SelectionOverlay {
                 match completed {
                     Ok(selection) => {
                             let runtime = this.runtime.clone();
-                            std::thread::spawn(move || {
+                            let runtime_on_spawn_error = runtime.clone();
+                            if let Err(error) = std::thread::Builder::new()
+                                .name("newtools-selection-capture".to_owned())
+                                .spawn(move || {
                                 std::thread::sleep(Duration::from_millis(150));
                                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                     let end_x = i32::try_from(selection.width)
@@ -216,7 +219,10 @@ impl Render for SelectionOverlay {
                                     "selection-capture-error:截图捕获过程异常终止".to_owned()
                                 });
                                 runtime.report_external(message);
-                            });
+                            }) {
+                                tracing::error!(%error, "Failed to start desktop selection capture worker");
+                                runtime_on_spawn_error.report_external(format!("selection-capture-error:无法启动截图任务：{error}"));
+                            }
                     }
                     Err(error) => this.runtime.report_external(format!("selection-capture-error:{error}")),
                 }
