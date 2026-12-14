@@ -16,6 +16,41 @@ pub struct WindowInfo {
 }
 
 #[derive(Debug, Clone)]
+/// A normalized rectangle produced by a pointer drag, in monitor-local pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectionRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Converts two drag endpoints into a top-left-origin rectangle.
+/// The user may drag in any direction; zero-area selections are rejected.
+pub fn selection_rect_from_points(
+    start_x: i32,
+    start_y: i32,
+    end_x: i32,
+    end_y: i32,
+) -> Result<SelectionRect> {
+    let left = start_x.min(end_x);
+    let top = start_y.min(end_y);
+    let width = start_x.abs_diff(end_x);
+    let height = start_y.abs_diff(end_y);
+    if width == 0 || height == 0 {
+        bail!("截图选区宽度和高度必须大于 0");
+    }
+    if left < 0 || top < 0 {
+        bail!("截图选区不能超出显示器左侧或顶部边界");
+    }
+    Ok(SelectionRect {
+        x: left as u32,
+        y: top as u32,
+        width,
+        height,
+    })
+}
+
 pub struct CaptureOutput {
     pub path: PathBuf,
     pub width: u32,
@@ -127,7 +162,31 @@ fn validate_region(x: u32, y: u32, width: u32, height: u32, screen_width: u32, s
 
 #[cfg(test)]
 mod tests {
-    use super::validate_region;
+    use super::{selection_rect_from_points, validate_region};
+
+    #[test]
+    fn normalizes_drag_from_top_left_to_bottom_right() {
+        assert_eq!(
+            selection_rect_from_points(10, 20, 110, 220).unwrap(),
+            super::SelectionRect { x: 10, y: 20, width: 100, height: 200 }
+        );
+    }
+
+    #[test]
+    fn normalizes_drag_in_reverse_direction() {
+        assert_eq!(
+            selection_rect_from_points(110, 220, 10, 20).unwrap(),
+            super::SelectionRect { x: 10, y: 20, width: 100, height: 200 }
+        );
+    }
+
+    #[test]
+    fn rejects_zero_area_and_negative_origin() {
+        assert!(selection_rect_from_points(10, 20, 10, 100).is_err());
+        assert!(selection_rect_from_points(10, 20, 100, 20).is_err());
+        assert!(selection_rect_from_points(-1, 20, 100, 100).is_err());
+        assert!(selection_rect_from_points(10, -1, 100, 100).is_err());
+    }
 
     #[test]
     fn accepts_region_inside_screen_bounds() {
