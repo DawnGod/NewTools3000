@@ -22,7 +22,8 @@ This checklist is the acceptance gate for the GPUI multi-window selection overla
 | Mixed DPI | Cross between displays with different scaling factors | Each display's segment is clipped and scaled correctly, without seams or duplicated pixels. |
 | Pointer capture | Keep dragging after the pointer leaves the originating overlay | If the platform keeps delivering events to the source window, source-window coordinates remain continuous; if events are routed to another overlay, that overlay's coordinate map is used. |
 | Desktop gap | Drag through an uncovered virtual-desktop gap and onto another display | The selection remains continuous; the gap is transparent in the composed output. |
-| Cancel | Press Escape before releasing the mouse | All overlays close and the main window is restored. |
+| Cancel while preparing | Press Escape as soon as the primary overlay appears, before all secondary overlays are ready | The primary overlay closes immediately; any secondary window that finishes opening later is removed without enabling selection or overwriting the cancelled status. The main window is restored. |
+| Cancel while selecting | Press Escape before releasing the mouse | All registered overlays close and the main window is restored. |
 | Invalid/zero-area selection | Click without creating a non-zero rectangle | No image is saved; overlays close and the main window is restored with an error status. |
 | Capture failure | Make the capture operation fail (for example, revoke required desktop capture permission) | All overlays close, the main window is restored, and a useful error is shown and logged. |
 | App exclusion | Select an area that includes the app's former window location | The main application and selection overlays are not present in the captured image. |
