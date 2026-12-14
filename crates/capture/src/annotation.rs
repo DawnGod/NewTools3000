@@ -261,6 +261,19 @@ mod tests {
     }
 
     #[test]
+    fn thick_strokes_and_edge_arrows_stay_inside_the_canvas() {
+        let mut image = RgbaImage::from_pixel(24, 24, Rgba([0, 0, 0, 255]));
+        apply_annotations(&mut image, &[
+            Annotation::Line { start: (3, 5), end: (18, 5), color: [255, 0, 0, 255], thickness: 4 },
+            Annotation::Arrow { start: (18, 18), end: (0, 18), color: [0, 255, 0, 255], thickness: 1 },
+        ]).unwrap();
+
+        assert_eq!(image.get_pixel(8, 3), &Rgba([255, 0, 0, 255]));
+        assert_eq!(image.get_pixel(8, 6), &Rgba([255, 0, 0, 255]));
+        assert_eq!(image.get_pixel(0, 18), &Rgba([0, 255, 0, 255]));
+    }
+
+    #[test]
     fn mosaic_pixelates_only_its_selected_rectangle() {
         let mut image = RgbaImage::from_fn(8, 8, |x, y| Rgba([x as u8 * 20, y as u8 * 20, 0, 255]));
         let outside = *image.get_pixel(7, 7);
