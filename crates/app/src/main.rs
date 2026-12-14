@@ -605,12 +605,16 @@ impl RootView {
             }
         };
         self.annotation_status = "正在后台渲染并导出标注截图…".to_owned();
+        let generation = self.annotation_preview_generation.load(Ordering::Acquire);
+        let current_generation = self.annotation_preview_generation.clone();
         let task = self.runtime.spawn("annotation-save", move |context| {
             let message = match editor.save() {
-                Ok(output) => format!("annotation-save-success:{} · {}×{}", output.path.display(), output.width, output.height),
-                Err(error) => format!("annotation-save-error:{error}"),
+                Ok(output) => format!("annotation-save-success:{generation}:{} · {}×{}", output.path.display(), output.width, output.height),
+                Err(error) => format!("annotation-save-error:{generation}:{error}"),
             };
-            context.report_progress(1.0, message);
+            if current_generation.load(Ordering::Acquire) == generation {
+                context.report_progress(1.0, message);
+            }
         });
         self.action_tasks.retain(|task| !task.is_finished());
         self.action_tasks.push(task);
@@ -1794,14 +1798,23 @@ fn main() {
                                         }
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("annotation-save-success:") => {
-                                        let details = message.trim_start_matches("annotation-save-success:");
-                                        if let Some((path, _)) = details.split_once(" · ") {
-                                            view.latest_capture_path = Some(PathBuf::from(path).into());
+                                        let payload = message.trim_start_matches("annotation-save-success:");
+                                        if let Some((generation, details)) = payload.split_once(':') {
+                                            if generation.parse::<u64>().ok() == Some(view.annotation_preview_generation.load(Ordering::Acquire)) {
+                                                if let Some((path, _)) = details.split_once(" · ") {
+                                                    view.latest_capture_path = Some(PathBuf::from(path).into());
+                                                }
+                                                view.annotation_status = format!("标注图片已导出：{details}");
+                                            }
                                         }
-                                        view.annotation_status = format!("标注图片已导出：{details}");
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("annotation-save-error:") => {
-                                        view.annotation_status = format!("导出标注图片失败：{}", message.trim_start_matches("annotation-save-error:"));
+                                        let payload = message.trim_start_matches("annotation-save-error:");
+                                        if let Some((generation, error)) = payload.split_once(':') {
+                                            if generation.parse::<u64>().ok() == Some(view.annotation_preview_generation.load(Ordering::Acquire)) {
+                                                view.annotation_status = format!("导出标注图片失败：{error}");
+                                            }
+                                        }
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("clipboard-action:") => {
                                         let status = message.trim_start_matches("clipboard-action:");
