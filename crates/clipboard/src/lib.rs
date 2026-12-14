@@ -83,7 +83,7 @@ impl ClipboardStore {
     pub fn set_pinned(&self, id: i64, pinned: bool) -> Result<()> {
         self.connection.execute(
             "UPDATE clipboard_entries SET pinned = ?1 WHERE id = ?2",
-            params![i64::from(pinned), id],
+            params![if pinned { 1_i64 } else { 0_i64 }, id],
         )?;
         Ok(())
     }
