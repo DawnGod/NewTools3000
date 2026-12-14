@@ -262,7 +262,7 @@ impl RootView {
         self.action_tasks.push(task);
     }
 
-    fn open_selection_overlay(&mut self, main_window: AnyWindowHandle, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_selection_overlay(&mut self, main_window: AnyWindowHandle, cx: &mut Context<Self>) {
         let Some(display) = cx.primary_display() else {
             self.capture_status = "无法获取主显示器信息".to_owned();
             return;
@@ -271,7 +271,6 @@ impl RootView {
         let display_id = display.id();
         let runtime = self.runtime.clone();
         self.main_window_handle = Some(main_window);
-        window.minimize_window();
         self.capture_status = "请在主显示器上拖动鼠标选择截图区域，按 Esc 取消".to_owned();
         let task = cx.open_window(
             WindowOptions {
@@ -288,6 +287,7 @@ impl RootView {
                 ..Default::default()
             },
             move |window, cx| {
+                let _ = main_window.update(cx, |_, main, _| main.minimize_window());
                 let scale_factor = window.scale_factor();
                 cx.new(|_| SelectionOverlay {
                     start: None,
@@ -660,7 +660,7 @@ impl Render for RootView {
                                                         .bg(rgb(0x2563eb))
                                                         .child("拖拽选区截图")
                                                         .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.open_selection_overlay(window.window_handle(), window, cx);
+                                                            this.open_selection_overlay(window.window_handle(), cx);
                                                             cx.notify();
                                                         })),
                                                 ),
