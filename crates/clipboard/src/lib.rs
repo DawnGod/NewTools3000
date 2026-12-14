@@ -59,6 +59,14 @@ impl ClipboardStore {
              ON CONFLICT(content_hash) DO UPDATE SET captured_at = excluded.captured_at",
             params![hash, text, captured_at],
         )?;
+        self.connection.execute(
+            "DELETE FROM clipboard_entries
+             WHERE pinned = 0 AND id NOT IN (
+                 SELECT id FROM clipboard_entries WHERE pinned = 0
+                 ORDER BY captured_at DESC, id DESC LIMIT 500
+             )",
+            [],
+        )?;
         Ok(changed > 0)
     }
 
