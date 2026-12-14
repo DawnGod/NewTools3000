@@ -17,6 +17,4 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 newtools-core = { path = "../core" }
 crossbeam-channel = "0.5"
-newtools-search = { path = "../search" }
-open = "5"
 newtools-clipboard = { path = "../clipboard" }
