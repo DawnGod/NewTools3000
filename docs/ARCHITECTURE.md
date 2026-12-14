@@ -81,4 +81,4 @@ This order is a dependency-aware proposal, not a claim that these features are a
 
 ## 6. Current implementation
 
-The current baseline contains the eframe application shell, dark visual tokens, module navigation, versioned configuration storage, a cancellable background task runtime, and a Rust fuzzy filesystem search crate. The Search page scans the current user's home directory off the UI thread and can open selected results with the operating system's default handler. Other original feature engines are not wired yet.
+The current baseline contains the eframe application shell, dark visual tokens, module navigation, versioned configuration storage, a cancellable background task runtime, a Rust fuzzy filesystem search crate, and an opt-in text clipboard history crate backed by SQLite. Search runs off the UI thread and opens selected results with the operating system's default handler. Clipboard capture is disabled by default, stores text only, retains up to 500 unpinned items, and supports pin/delete/clear. Other original feature engines are not wired yet.
