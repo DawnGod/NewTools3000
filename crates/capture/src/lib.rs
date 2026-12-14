@@ -73,7 +73,7 @@ fn map_logical_point(point: (f32, f32), maps: &[DisplayCoordinateMap]) -> Result
     if !point.0.is_finite() || !point.1.is_finite() {
         bail!("拖拽坐标不是有效数字");
     }
-    let mut matching = maps.iter().filter(|map| {
+    let valid_map = |map: &&DisplayCoordinateMap| {
         map.logical_x.is_finite()
             && map.logical_y.is_finite()
             && map.logical_width.is_finite()
@@ -82,17 +82,43 @@ fn map_logical_point(point: (f32, f32), maps: &[DisplayCoordinateMap]) -> Result
             && map.logical_height > 0.0
             && map.physical.width > 0
             && map.physical.height > 0
+            && map.physical.width <= i32::MAX as u32
+            && map.physical.height <= i32::MAX as u32
             && map.physical.x.checked_add(map.physical.width as i32).is_some()
             && map.physical.y.checked_add(map.physical.height as i32).is_some()
+    };
+    // Half-open bounds give a shared seam to the display that starts there.
+    let mut interior = maps.iter().filter(|map| {
+        valid_map(map)
             && point.0 >= map.logical_x
             && point.1 >= map.logical_y
-            && point.0 <= map.logical_x + map.logical_width
-            && point.1 <= map.logical_y + map.logical_height
+            && point.0 < map.logical_x + map.logical_width
+            && point.1 < map.logical_y + map.logical_height
     });
-    let map = matching.next().context("鼠标位置不在任何可捕获显示器内")?;
-    if matching.next().is_some() {
-        bail!("鼠标位置同时匹配多个显示器，显示器坐标映射存在重叠");
-    }
+    let map = match interior.next() {
+        Some(map) => {
+            if interior.next().is_some() {
+                bail!("鼠标位置同时匹配多个显示器，显示器坐标映射存在重叠");
+            }
+            map
+        }
+        None => {
+            // Allow an outer edge for drag endpoints when no neighboring
+            // display owns the point through its half-open interior.
+            let mut edges = maps.iter().filter(|map| {
+                valid_map(map)
+                    && point.0 >= map.logical_x
+                    && point.1 >= map.logical_y
+                    && point.0 <= map.logical_x + map.logical_width
+                    && point.1 <= map.logical_y + map.logical_height
+            });
+            let edge = edges.next().context("鼠标位置不在任何可捕获显示器内")?;
+            if edges.next().is_some() {
+                bail!("鼠标位置同时匹配多个显示器边缘，显示器坐标映射存在重叠");
+            }
+            edge
+        }
+    };
     let x_ratio = map.physical.width as f64 / map.logical_width as f64;
     let y_ratio = map.physical.height as f64 / map.logical_height as f64;
     let x = map.physical.x as f64 + (point.0 - map.logical_x) as f64 * x_ratio;
@@ -486,6 +512,24 @@ mod tests {
         assert_eq!(
             super::desktop_selection_from_logical_points((-480.0, 100.0), (800.0, 700.0), &maps).unwrap(),
             super::DesktopSelection { x: -960, y: 200, width: 1760, height: 500 }
+        );
+    }
+
+    #[test]
+    fn shared_display_seam_is_owned_by_display_starting_at_seam() {
+        let maps = [
+            super::DisplayCoordinateMap {
+                logical_x: 0.0, logical_y: 0.0, logical_width: 100.0, logical_height: 100.0,
+                physical: super::MonitorBounds { x: 0, y: 0, width: 200, height: 200 },
+            },
+            super::DisplayCoordinateMap {
+                logical_x: 100.0, logical_y: 0.0, logical_width: 100.0, logical_height: 100.0,
+                physical: super::MonitorBounds { x: 200, y: 0, width: 100, height: 100 },
+            },
+        ];
+        assert_eq!(
+            super::map_logical_point((100.0, 50.0), &maps).unwrap(),
+            super::DesktopPoint { x: 200, y: 50 }
         );
     }
 
