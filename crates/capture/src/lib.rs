@@ -1011,6 +1011,30 @@ mod tests {
     }
 
     #[test]
+    fn desktop_session_keeps_last_valid_point_after_invalid_pointer_events() {
+        let mut session = super::DesktopSelectionSession::new(vec![super::DisplayCoordinateMap {
+            logical_x: 0.0, logical_y: 0.0, logical_width: 100.0, logical_height: 100.0,
+            physical: super::MonitorBounds { x: 0, y: 0, width: 100, height: 100 },
+        }]).unwrap();
+        assert!(session.begin(0, (f32::NAN, 10.0)).is_err());
+        assert!(!session.is_active());
+        session.begin(0, (10.0, 10.0)).unwrap();
+        assert!(session.update(0, (f32::INFINITY, 20.0)).is_err());
+        session.update(0, (30.0, 40.0)).unwrap();
+        assert!(session.update(0, (f32::NEG_INFINITY, 50.0)).is_err());
+        assert_eq!(session.finish().unwrap(), super::DesktopSelection {
+            x: 10, y: 10, width: 20, height: 30,
+        });
+        assert!(!session.is_active());
+        // A failed down event or a finished drag must not poison the next drag.
+        session.begin(0, (50.0, 50.0)).unwrap();
+        session.update(0, (70.0, 80.0)).unwrap();
+        assert_eq!(session.finish().unwrap(), super::DesktopSelection {
+            x: 50, y: 50, width: 20, height: 30,
+        });
+    }
+
+    #[test]
     fn desktop_session_rejects_unknown_display_and_invalid_maps() {
         let mut session = super::DesktopSelectionSession::new(vec![super::DisplayCoordinateMap {
             logical_x: 0.0, logical_y: 0.0, logical_width: 100.0, logical_height: 100.0,
