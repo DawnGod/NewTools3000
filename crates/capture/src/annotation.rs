@@ -489,6 +489,12 @@ impl AnnotationEditor {
         }
         Ok(image)
     }
+    /// Render the current committed history and optional active gesture to a PNG preview.
+    /// The caller should run this on a background worker.
+    pub fn save_preview_to(&self, path: impl AsRef<std::path::Path>) -> Result<()> {
+        self.render_preview()?.save(path.as_ref())
+            .with_context(|| format!("无法写入标注预览：{}", path.as_ref().display()))
+    }
     /// Export to a new PNG. Interactive apps should call this from a background worker.
     pub fn save(&self) -> Result<super::CaptureOutput> { self.document.save() }
 }
