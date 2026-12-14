@@ -1473,7 +1473,7 @@ impl Render for RootView {
             strikethrough: None,
         };
         let text_layout = window.text_system().shape_line(
-            annotation_text.clone(),
+            annotation_text.clone().into(),
             text_style.font_size.to_pixels(window.rem_size()),
             &[text_run],
             None,
