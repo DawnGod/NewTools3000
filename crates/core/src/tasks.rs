@@ -121,3 +121,41 @@ impl CoreRuntime {
         TaskHandle { id, cancelled, thread: Some(thread) }
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_emits_lifecycle_and_progress_events() {
+        let runtime = CoreRuntime::new();
+        let events = runtime.events();
+        let task = runtime.spawn("unit-test", |context| {
+            context.report_progress(0.5, "halfway");
+            context.report_progress(1.0, "done");
+        });
+        task.join().unwrap();
+
+        let received: Vec<_> = events.try_iter().collect();
+        assert!(matches!(received.first(), Some(CoreEvent::TaskStarted { name, .. }) if name == "unit-test"));
+        assert!(received.iter().any(|event| matches!(event, CoreEvent::TaskProgress { fraction, message, .. } if *fraction == 0.5 && message == "halfway")));
+        assert!(matches!(received.last(), Some(CoreEvent::TaskFinished { .. })));
+    }
+
+    #[test]
+    fn cancellation_checkpoint_observes_cancel_request() {
+        let runtime = CoreRuntime::new();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let task = runtime.spawn("cancel-test", move |context| {
+            started_tx.send(()).unwrap();
+            while !context.is_cancelled() {
+                thread::yield_now();
+            }
+            assert!(context.checkpoint().is_err());
+        });
+        started_rx.recv().unwrap();
+        task.cancel();
+        task.join().unwrap();
+    }
+}
