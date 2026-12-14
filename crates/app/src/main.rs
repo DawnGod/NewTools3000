@@ -1,10 +1,10 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use crossbeam_channel::Receiver;
-use gpui::{div, img, px, rgb, App, Context, IntoElement, Render, Window, WindowOptions};
+use gpui::{div, img, px, rgb, rgba, App, Context, IntoElement, MouseButton, Point, Pixels, Render, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions};
 use gpui::prelude::*;
 use gpui_platform::application;
-use newtools_capture::{capture_primary_region, capture_primary_screen, capture_window_by_id, list_capturable_windows, WindowInfo};
+use newtools_capture::{capture_primary_region, capture_primary_screen, capture_window_by_id, list_capturable_windows, selection_rect_from_points, WindowInfo};
 use newtools_clipboard::{ClipboardEntry, ClipboardStore, set_clipboard_text, watch_clipboard_with_callback};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
 
@@ -58,7 +58,8 @@ struct RootView {
     clipboard_status: String,
     clipboard_database_path: Option<PathBuf>,
     config_store: Option<ConfigStore>,
-    runtime: CoreRuntime,
+    runtime: Arc<CoreRuntime>,
+    overlay_open_task: Option<Box<dyn std::any::Any>>,
     events: Receiver<CoreEvent>,
     watch_task: Option<TaskHandle>,
     watch_task_id: Option<u64>,
@@ -72,6 +73,97 @@ struct RootView {
     region_y: u32,
     region_width: u32,
     region_height: u32,
+}
+
+struct SelectionOverlay {
+    start: Option<Point<Pixels>>,
+    current: Point<Pixels>,
+    scale_factor: f32,
+    runtime: Arc<CoreRuntime>,
+}
+
+impl Render for SelectionOverlay {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let selection = self.start.map(|start| {
+            let left = start.x.min(self.current.x);
+            let top = start.y.min(self.current.y);
+            let width = (start.x - self.current.x).abs();
+            let height = (start.y - self.current.y).abs();
+            div()
+                .absolute()
+                .left(left)
+                .top(top)
+                .w(width)
+                .h(height)
+                .border_2()
+                .border_color(rgb(0x60a5fa))
+                .bg(rgba(0x2260a5fa))
+        });
+
+        div()
+            .size_full()
+            .bg(rgba(0x990b1220))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, event, _window, cx| {
+                this.start = Some(event.position);
+                this.current = event.position;
+                cx.notify();
+            }))
+            .on_mouse_move(cx.listener(|this, event, _window, cx| {
+                if event.dragging() {
+                    this.current = event.position;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, event, window, _cx| {
+                let Some(start) = this.start.take() else {
+                    window.remove_window();
+                    return;
+                };
+                this.current = event.position;
+                let scale = this.scale_factor;
+                let rect = selection_rect_from_points(
+                    (start.x.as_f32() * scale).round() as i32,
+                    (start.y.as_f32() * scale).round() as i32,
+                    (event.position.x.as_f32() * scale).round() as i32,
+                    (event.position.y.as_f32() * scale).round() as i32,
+                );
+                let runtime = this.runtime.clone();
+                match rect {
+                    Ok(rect) => {
+                        std::thread::spawn(move || {
+                            let message = match capture_primary_region(rect.x, rect.y, rect.width, rect.height) {
+                                Ok(output) => format!(
+                                    "capture-success:{} · {}×{} · {}",
+                                    output.path.display(), output.width, output.height, output.monitor_name
+                                ),
+                                Err(error) => format!("capture-error:{error}"),
+                            };
+                            runtime.report_external(message);
+                        });
+                    }
+                    Err(error) => runtime.report_external(format!("capture-error:{error}")),
+                }
+                window.remove_window();
+            }))
+            .on_key_down(cx.listener(|_, event, window, _cx| {
+                if event.keystroke.key.eq_ignore_ascii_case("escape") {
+                    window.remove_window();
+                }
+            }))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(20.0))
+                    .left(px(20.0))
+                    .px_4()
+                    .py_2()
+                    .rounded_md()
+                    .bg(rgb(0x1e293b))
+                    .text_color(rgb(0xffffff))
+                    .child("拖动鼠标选择截图区域 · 松开完成 · Esc 取消"),
+            )
+            .children(selection)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -158,6 +250,42 @@ impl RootView {
             context.report_progress(1.0, message);
         });
         self.action_tasks.push(task);
+    }
+
+    fn open_selection_overlay(&mut self, cx: &mut Context<Self>) {
+        let Some(display) = cx.primary_display() else {
+            self.capture_status = "无法获取主显示器信息".to_owned();
+            return;
+        };
+        let bounds = display.bounds();
+        let display_id = display.id();
+        let runtime = self.runtime.clone();
+        self.capture_status = "请在主显示器上拖动鼠标选择截图区域，按 Esc 取消".to_owned();
+        let task = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Fullscreen(bounds)),
+                display_id: Some(display_id),
+                titlebar: None,
+                focus: true,
+                show: true,
+                kind: WindowKind::PopUp,
+                is_resizable: false,
+                is_minimizable: false,
+                window_background: WindowBackgroundAppearance::Transparent,
+                window_decorations: Some(WindowDecorations::Client),
+                ..Default::default()
+            },
+            move |window, cx| {
+                let scale_factor = window.scale_factor();
+                cx.new(|_| SelectionOverlay {
+                    start: None,
+                    current: Point::default(),
+                    scale_factor,
+                    runtime,
+                })
+            },
+        );
+        self.overlay_open_task = Some(Box::new(task));
     }
 
     fn start_region_capture(&mut self) {
@@ -510,6 +638,19 @@ impl Render for RootView {
                                                             cx.notify();
                                                         })),
                                                 ),
+                                                .child(
+                                                    div()
+                                                        .id("capture-drag-selection")
+                                                        .px_3()
+                                                        .py_2()
+                                                        .rounded_md()
+                                                        .bg(rgb(0x2563eb))
+                                                        .child("拖拽选区截图")
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.open_selection_overlay(cx);
+                                                            cx.notify();
+                                                        })),
+                                                ),
                                         )
                                         .child(
                                              div().mt_3().p_4().rounded_lg().bg(background).border_1().border_color(panel_border).gap_3()
@@ -741,7 +882,7 @@ fn main() {
         let config_store = ConfigStore::platform_default().ok();
         cx.open_window(WindowOptions::default(), move |_, cx| {
             cx.new(|cx| {
-                let runtime = CoreRuntime::new();
+                let runtime = Arc::new(CoreRuntime::new());
                 let events = runtime.events();
                 let mut view = RootView {
                     page: AppPage::Overview,
@@ -753,6 +894,7 @@ fn main() {
                     clipboard_database_path,
                     config_store,
                     runtime,
+                    overlay_open_task: None,
                     events: events.clone(),
                     watch_task: None,
                     watch_task_id: None,
