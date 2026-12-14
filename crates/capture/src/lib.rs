@@ -50,6 +50,14 @@ pub struct MonitorBounds {
     pub height: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DesktopSelection {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
 /// Converts two drag endpoints into a top-left-origin rectangle.
 /// The user may drag in any direction; zero-area selections are rejected.
 pub fn selection_rect_from_points(
@@ -167,6 +175,79 @@ pub fn selection_rect_for_monitor(
         width: (right - left) as u32,
         height: (bottom - top) as u32,
     })
+}
+
+/// Normalize a desktop-wide drag selection. Coordinates use the desktop's
+/// physical pixel space, so negative monitor origins are supported.
+pub fn desktop_selection_from_points(
+    start: DesktopPoint,
+    end: DesktopPoint,
+) -> Result<DesktopSelection> {
+    let left = start.x.min(end.x);
+    let top = start.y.min(end.y);
+    let width = start.x.abs_diff(end.x);
+    let height = start.y.abs_diff(end.y);
+    if width == 0 || height == 0 {
+        bail!("截图选区宽度和高度必须大于 0");
+    }
+    left.checked_add(width as i32).context("截图选区横向坐标溢出")?;
+    top.checked_add(height as i32).context("截图选区纵向坐标溢出")?;
+    Ok(DesktopSelection { x: left, y: top, width, height })
+}
+
+/// Captures a selection spanning one or more monitors and composites the
+/// monitor intersections into a single PNG. Any gaps in the virtual desktop
+/// remain transparent.
+pub fn capture_desktop_region(
+    start: DesktopPoint,
+    end: DesktopPoint,
+) -> Result<CaptureOutput> {
+    let selection = desktop_selection_from_points(start, end)?;
+    let mut canvas = image::RgbaImage::new(selection.width, selection.height);
+    let selection_right = selection.x.checked_add(selection.width as i32)
+        .context("截图选区横向坐标溢出")?;
+    let selection_bottom = selection.y.checked_add(selection.height as i32)
+        .context("截图选区纵向坐标溢出")?;
+    let monitors = Monitor::all().context("无法枚举显示器")?;
+    let mut captured_any = false;
+
+    for monitor in monitors {
+        let monitor_x = monitor.x().context("无法读取显示器横坐标")?;
+        let monitor_y = monitor.y().context("无法读取显示器纵坐标")?;
+        let monitor_width = monitor.width().context("无法读取显示器宽度")?;
+        let monitor_height = monitor.height().context("无法读取显示器高度")?;
+        let monitor_right = monitor_x.checked_add(monitor_width as i32)
+            .context("显示器横向坐标溢出")?;
+        let monitor_bottom = monitor_y.checked_add(monitor_height as i32)
+            .context("显示器纵向坐标溢出")?;
+
+        let left = selection.x.max(monitor_x);
+        let top = selection.y.max(monitor_y);
+        let right = selection_right.min(monitor_right);
+        let bottom = selection_bottom.min(monitor_bottom);
+        if left >= right || top >= bottom {
+            continue;
+        }
+
+        let local_x = (left - monitor_x) as u32;
+        let local_y = (top - monitor_y) as u32;
+        let width = (right - left) as u32;
+        let height = (bottom - top) as u32;
+        let part = monitor.capture_region(local_x, local_y, width, height)
+            .context("捕获跨屏选区时读取显示器区域失败")?;
+        image::imageops::overlay(
+            &mut canvas,
+            &part,
+            i64::from(left - selection.x),
+            i64::from(top - selection.y),
+        );
+        captured_any = true;
+    }
+
+    if !captured_any {
+        bail!("选区没有覆盖任何可用显示器");
+    }
+    save_capture(canvas, "Desktop".to_owned())
 }
 
 pub fn list_capturable_windows() -> Result<Vec<WindowInfo>> {
@@ -315,6 +396,25 @@ mod tests {
             super::DesktopPoint { x: 1800, y: 100 },
             super::DesktopPoint { x: 2000, y: 400 },
             super::MonitorBounds { x: 0, y: 0, width: 1920, height: 1080 },
+        ).is_err());
+    }
+
+    #[test]
+    fn desktop_selection_supports_negative_origins_and_reverse_drag() {
+        assert_eq!(
+            super::desktop_selection_from_points(
+                super::DesktopPoint { x: 300, y: 500 },
+                super::DesktopPoint { x: -900, y: -100 },
+            ).unwrap(),
+            super::DesktopSelection { x: -900, y: -100, width: 1200, height: 600 }
+        );
+    }
+
+    #[test]
+    fn desktop_selection_rejects_zero_area() {
+        assert!(super::desktop_selection_from_points(
+            super::DesktopPoint { x: -10, y: 20 },
+            super::DesktopPoint { x: -10, y: 200 },
         ).is_err());
     }
 
