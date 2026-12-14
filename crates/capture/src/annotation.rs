@@ -428,6 +428,8 @@ impl AnnotationEditor {
     }
     pub fn document(&self) -> &AnnotationDocument { &self.document }
     pub fn tool(&self) -> AnnotationTool { self.tool }
+    pub fn thickness(&self) -> u32 { self.thickness }
+    pub fn mosaic_block_size(&self) -> u32 { self.mosaic_block_size }
     pub fn next_number(&self) -> u8 { self.next_number }
     pub fn is_gesture_active(&self) -> bool { self.gesture_start.is_some() }
     pub fn set_tool(&mut self, tool: AnnotationTool) { self.cancel_gesture(); self.tool = tool; }
