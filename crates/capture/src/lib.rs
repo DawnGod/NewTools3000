@@ -1050,6 +1050,33 @@ mod tests {
     }
 
     #[test]
+    fn desktop_session_keeps_drag_continuous_across_virtual_desktop_gaps() {
+        let maps = vec![
+            super::DisplayCoordinateMap {
+                logical_x: 0.0, logical_y: 0.0, logical_width: 1920.0, logical_height: 1080.0,
+                physical: super::MonitorBounds { x: 0, y: 0, width: 1920, height: 1080 },
+            },
+            super::DisplayCoordinateMap {
+                logical_x: 2200.0, logical_y: 0.0, logical_width: 1280.0, logical_height: 720.0,
+                physical: super::MonitorBounds { x: 2200, y: 0, width: 1280, height: 720 },
+            },
+        ];
+        let mut session = super::DesktopSelectionSession::new(maps).unwrap();
+        session.begin(0, (1600.0, 200.0)).unwrap();
+        // The source window continues receiving events while the pointer is
+        // over an uncovered virtual-desktop gap.
+        session.update(0, (2050.0, 300.0)).unwrap();
+        assert_eq!(session.selection().unwrap(), Some(super::DesktopSelection {
+            x: 1600, y: 200, width: 450, height: 100,
+        }));
+        // Once the pointer reaches the next monitor, its own scale map is used.
+        session.update(1, (100.0, 300.0)).unwrap();
+        assert_eq!(session.finish().unwrap(), super::DesktopSelection {
+            x: 1600, y: 200, width: 700, height: 100,
+        });
+    }
+
+    #[test]
     fn desktop_session_rejects_unknown_display_and_invalid_maps() {
         let mut session = super::DesktopSelectionSession::new(vec![super::DisplayCoordinateMap {
             logical_x: 0.0, logical_y: 0.0, logical_width: 100.0, logical_height: 100.0,
