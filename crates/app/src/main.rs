@@ -448,11 +448,11 @@ fn main() {
                                         view.watch_status = "监听中".to_owned();
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message == "clipboard-captured" => {
-                                        view.watch_status = "监听中 · 已捕获新文本";
+                                        view.watch_status = "监听中 · 已捕获新文本".to_owned();
                                         refresh_history = true;
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("clipboard-error:") => {
-                                        view.watch_status = message.trim_start_matches("clipboard-error:").to_owned();
+                                        view.watch_status = format!("监听启动失败：{}", message.trim_start_matches("clipboard-error:"));
                                     }
                                     CoreEvent::TaskCancelled { .. } => {
                                         view.watch_status = "监听已关闭".to_owned();
