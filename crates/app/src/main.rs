@@ -486,7 +486,7 @@ impl RootView {
             for open_task in open_tasks {
                 match open_task.await {
                     Ok(handle) => {
-                        let handle_for_state = handle.clone();
+                        let handle_for_state = handle;
                         let cancelled = cx.update(|cx| {
                             coordinator_for_task.update(cx, |state, cx| {
                                 if state.finished {
