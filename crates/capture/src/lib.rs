@@ -734,13 +734,15 @@ pub fn capture_desktop_region(
             .context("显示器捕获区域高度超出范围")?;
         let part = monitor.capture_region(local_x, local_y, width, height)
             .context("捕获跨屏选区时读取显示器区域失败")?;
-        validate_captured_region_dimensions(width, height, part.width(), part.height())?;
-        image::imageops::overlay(
+        overlay_captured_segment(
             &mut canvas,
+            selection,
+            left,
+            top,
+            right,
+            bottom,
             &part,
-            i64::from(left - selection.x),
-            i64::from(top - selection.y),
-        );
+        )?;
         captured_any = true;
     }
 
@@ -839,6 +841,44 @@ fn save_capture(image: image::RgbaImage, monitor_name: String) -> Result<Capture
     Ok(CaptureOutput { path, width, height, monitor_name })
 }
 
+fn overlay_captured_segment(
+    canvas: &mut image::RgbaImage,
+    selection: DesktopSelection,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    part: &image::RgbaImage,
+) -> Result<()> {
+    let selection_right = i64::from(selection.x) + i64::from(selection.width);
+    let selection_bottom = i64::from(selection.y) + i64::from(selection.height);
+    if selection.width != canvas.width()
+        || selection.height != canvas.height()
+        || left < selection.x
+        || top < selection.y
+        || i64::from(right) > selection_right
+        || i64::from(bottom) > selection_bottom
+        || right <= left
+        || bottom <= top
+    {
+        bail!("显示器截图片段超出桌面选区画布范围");
+    }
+
+    let width = u32::try_from(i64::from(right) - i64::from(left))
+        .context("显示器截图片段宽度超出范围")?;
+    let height = u32::try_from(i64::from(bottom) - i64::from(top))
+        .context("显示器截图片段高度超出范围")?;
+    validate_captured_region_dimensions(width, height, part.width(), part.height())?;
+
+    image::imageops::overlay(
+        canvas,
+        part,
+        i64::from(left) - i64::from(selection.x),
+        i64::from(top) - i64::from(selection.y),
+    );
+    Ok(())
+}
+
 fn validate_captured_region_dimensions(
     requested_width: u32,
     requested_height: u32,
@@ -876,6 +916,31 @@ fn validate_region(x: u32, y: u32, width: u32, height: u32, screen_width: u32, s
 #[cfg(test)]
 mod tests {
     use super::{selection_rect_from_points, validate_region};
+
+    #[test]
+    fn composites_monitor_segments_at_selection_relative_offsets_and_preserves_gaps() {
+        let selection = super::DesktopSelection { x: -10, y: 0, width: 30, height: 10 };
+        let mut canvas = image::RgbaImage::from_pixel(30, 10, image::Rgba([0, 0, 0, 0]));
+        let left = image::RgbaImage::from_pixel(10, 10, image::Rgba([255, 0, 0, 255]));
+        let right = image::RgbaImage::from_pixel(10, 10, image::Rgba([0, 0, 255, 255]));
+
+        super::overlay_captured_segment(&mut canvas, selection, -10, 0, 0, 10, &left).unwrap();
+        super::overlay_captured_segment(&mut canvas, selection, 10, 0, 20, 10, &right).unwrap();
+
+        assert_eq!(canvas.get_pixel(0, 5), &image::Rgba([255, 0, 0, 255]));
+        assert_eq!(canvas.get_pixel(15, 5), &image::Rgba([0, 0, 0, 0]));
+        assert_eq!(canvas.get_pixel(25, 5), &image::Rgba([0, 0, 255, 255]));
+    }
+
+    #[test]
+    fn rejects_monitor_segment_outside_canvas_or_with_wrong_dimensions() {
+        let selection = super::DesktopSelection { x: 0, y: 0, width: 10, height: 10 };
+        let mut canvas = image::RgbaImage::from_pixel(10, 10, image::Rgba([0, 0, 0, 0]));
+        let part = image::RgbaImage::from_pixel(5, 5, image::Rgba([1, 2, 3, 255]));
+
+        assert!(super::overlay_captured_segment(&mut canvas, selection, 8, 0, 12, 5, &part).is_err());
+        assert!(super::overlay_captured_segment(&mut canvas, selection, 0, 0, 5, 5, &image::RgbaImage::new(4, 5)).is_err());
+    }
 
     #[test]
     fn normalizes_drag_from_top_left_to_bottom_right() {
