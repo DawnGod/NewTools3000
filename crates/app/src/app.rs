@@ -1,8 +1,10 @@
 use egui::{Align, Color32, Context, Layout, RichText, Sense, Stroke, Vec2};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle};
+use newtools_clipboard::{ClipboardEntry, ClipboardStore, set_clipboard_text, watch_clipboard};
 use newtools_search::{SearchOptions, SearchResult, SearchSummary, search_files};
 use crossbeam_channel::Receiver;
 use std::sync::mpsc::{self, Receiver as SearchReceiver, TryRecvError};
+use std::path::PathBuf;
 
 use crate::{modules::{self, ModuleStatus, Page}, theme};
 
@@ -19,6 +21,10 @@ pub struct NewToolsApp {
     search_results: Vec<SearchResult>,
     search_receiver: Option<SearchReceiver<Result<SearchSummary, String>>>,
     search_status: String,
+    clipboard_store_path: Option<PathBuf>,
+    clipboard_task: Option<TaskHandle>,
+    clipboard_entries: Vec<ClipboardEntry>,
+    clipboard_status: String,
 }
 
 impl Default for NewToolsApp {
@@ -29,7 +35,9 @@ impl Default for NewToolsApp {
             .unwrap_or_default();
         let runtime = CoreRuntime::new();
         let events = runtime.events();
-        Self {
+        let clipboard_store_path = config_store.as_ref()
+            .and_then(|store| store.path().parent().map(|parent| parent.join("clipboard.db")));
+        let mut app = Self {
             page: Page::Overview,
             show_about: false,
             config,
@@ -42,7 +50,16 @@ impl Default for NewToolsApp {
             search_results: Vec::new(),
             search_receiver: None,
             search_status: "输入关键词后开始搜索用户目录".to_owned(),
+            clipboard_store_path,
+            clipboard_task: None,
+            clipboard_entries: Vec::new(),
+            clipboard_status: "剪贴板历史默认关闭".to_owned(),
+        };
+        if app.config.clipboard_history_enabled {
+            app.start_clipboard_monitor();
+            app.refresh_clipboard_entries();
         }
+        app
     }
 }
 
@@ -166,6 +183,7 @@ impl NewToolsApp {
         match self.page {
             Page::Overview => self.overview(ui),
             Page::Search => self.search_page(ui),
+            Page::Clipboard => self.clipboard_page(ui),
             Page::Settings => self.settings(ui),
             page => self.module_page(ui, page),
         }
@@ -311,6 +329,151 @@ impl NewToolsApp {
                     });
                 }
             });
+    }
+
+
+    fn persist_config(&mut self) {
+        if let Some(store) = &self.config_store {
+            if let Err(error) = store.save(&self.config) {
+                self.clipboard_status = format!("保存设置失败：{error}");
+            }
+        }
+    }
+
+    fn start_clipboard_monitor(&mut self) {
+        if self.clipboard_task.as_ref().is_some_and(|task| !task.is_finished()) {
+            return;
+        }
+        let Some(database_path) = self.clipboard_store_path.clone() else {
+            self.clipboard_status = "无法确定剪贴板数据库路径".to_owned();
+            return;
+        };
+        self.clipboard_task = Some(self.runtime.spawn("Clipboard history monitor", move |context| {
+            if let Err(error) = watch_clipboard(database_path, || context.is_cancelled()) {
+                tracing::error!(%error, "Clipboard monitor stopped");
+            }
+        }));
+        self.clipboard_status = "剪贴板记录已启用；仅保存文本内容".to_owned();
+    }
+
+    fn stop_clipboard_monitor(&mut self) {
+        if let Some(task) = self.clipboard_task.take() {
+            task.cancel();
+        }
+        self.clipboard_status = "剪贴板记录已暂停".to_owned();
+    }
+
+    fn refresh_clipboard_entries(&mut self) {
+        let Some(path) = self.clipboard_store_path.as_ref() else {
+            self.clipboard_status = "无法确定剪贴板数据库路径".to_owned();
+            return;
+        };
+        match ClipboardStore::open(path).and_then(|store| store.list(100)) {
+            Ok(entries) => {
+                self.clipboard_entries = entries;
+                self.clipboard_status = format!("已加载 {} 条记录", self.clipboard_entries.len());
+            }
+            Err(error) => self.clipboard_status = format!("读取剪贴板历史失败：{error}"),
+        }
+    }
+
+    fn clipboard_page(&mut self, ui: &mut egui::Ui) {
+        Self::page_heading(ui, "剪贴板历史", "本地保存最近复制的文本，支持固定、复制和删除。");
+        ui.label(
+            RichText::new("隐私提醒：剪贴板可能包含密码、验证码和个人信息。记录默认关闭；启用后文本会保存在本机数据库中。")
+                .size(11.0)
+                .color(theme::AMBER),
+        );
+        ui.add_space(10.0);
+
+        let mut enabled = self.config.clipboard_history_enabled;
+        if ui.checkbox(&mut enabled, "启用剪贴板历史记录（仅文本）").changed() {
+            self.config.clipboard_history_enabled = enabled;
+            self.persist_config();
+            if enabled {
+                self.start_clipboard_monitor();
+                self.refresh_clipboard_entries();
+            } else {
+                self.stop_clipboard_monitor();
+            }
+        }
+
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&self.clipboard_status).size(11.0).color(theme::MUTED));
+            if enabled && ui.button("刷新").clicked() {
+                self.refresh_clipboard_entries();
+            }
+            if enabled && ui.button("清除未固定记录").clicked() {
+                if let Some(path) = &self.clipboard_store_path {
+                    match ClipboardStore::open(path).and_then(|store| store.clear_unpinned()) {
+                        Ok(_) => self.refresh_clipboard_entries(),
+                        Err(error) => self.clipboard_status = format!("清理失败：{error}"),
+                    }
+                }
+            }
+        });
+
+        if !enabled {
+            egui::Frame::new()
+                .fill(theme::PANEL)
+                .corner_radius(10)
+                .inner_margin(20)
+                .show(ui, |ui| {
+                    ui.label(RichText::new("剪贴板历史当前处于关闭状态").strong());
+                    ui.label(RichText::new("启用后才会开始监听和保存文本，不会读取之前的历史内容。").color(theme::MUTED));
+                });
+            return;
+        }
+
+        ui.add_space(12.0);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for entry in self.clipboard_entries.clone() {
+                let preview: String = entry.text.chars().take(180).collect();
+                let preview = if entry.text.chars().count() > 180 {
+                    format!("{preview}…")
+                } else {
+                    preview
+                };
+                egui::Frame::new()
+                    .fill(theme::PANEL)
+                    .corner_radius(8)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                    .inner_margin(12)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(preview).size(12.0));
+                                ui.label(RichText::new(format!("记录时间戳：{}", entry.captured_at)).size(10.0).color(theme::MUTED));
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.small_button("删除").clicked() {
+                                    if let Some(path) = &self.clipboard_store_path {
+                                        if let Err(error) = ClipboardStore::open(path).and_then(|store| store.delete(entry.id)) {
+                                            self.clipboard_status = format!("删除失败：{error}");
+                                        }
+                                        self.refresh_clipboard_entries();
+                                    }
+                                }
+                                if ui.small_button(if entry.pinned { "取消固定" } else { "固定" }).clicked() {
+                                    if let Some(path) = &self.clipboard_store_path {
+                                        if let Err(error) = ClipboardStore::open(path).and_then(|store| store.set_pinned(entry.id, !entry.pinned)) {
+                                            self.clipboard_status = format!("更新失败：{error}");
+                                        }
+                                        self.refresh_clipboard_entries();
+                                    }
+                                }
+                                if ui.small_button("复制").clicked() {
+                                    match set_clipboard_text(&entry.text) {
+                                        Ok(()) => self.clipboard_status = "已复制到系统剪贴板".to_owned(),
+                                        Err(error) => self.clipboard_status = format!("复制失败：{error}"),
+                                    }
+                                }
+                            });
+                        });
+                    });
+                ui.add_space(8.0);
+            }
+        });
     }
 
     fn module_page(&mut self, ui: &mut egui::Ui, page: Page) {
