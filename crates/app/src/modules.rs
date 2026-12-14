@@ -39,7 +39,7 @@ pub const MODULES: &[ModuleInfo] = &[
     ModuleInfo { page: Page::Input, icon: "⌨", title: "输入增强", subtitle: "键盘映射、鼠标手势与快捷键", status: ModuleStatus::NeedsWindowsBackend },
     ModuleInfo { page: Page::TextExpander, icon: "↗", title: "文本扩展", subtitle: "短语、动态宏与输入增强", status: ModuleStatus::NeedsWindowsBackend },
     ModuleInfo { page: Page::FileLocksmith, icon: "⌑", title: "文件解锁", subtitle: "定位占用文件的进程", status: ModuleStatus::NeedsWindowsBackend },
-    ModuleInfo { page: Page::QuickLook, icon: "◫", title: "快速预览", subtitle: "文档、图片、媒体与压缩包", status: ModuleStatus::EnginePending },
+    ModuleInfo { page: Page::QuickLook, icon: "◫", title: "快速预览", subtitle: "文本与 ZIP 容器目录预览", status: ModuleStatus::Partial },
 ];
 
 pub fn module_for(page: Page) -> Option<&'static ModuleInfo> {

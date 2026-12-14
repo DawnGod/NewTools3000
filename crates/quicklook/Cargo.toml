@@ -1,0 +1,11 @@
+[package]
+name = "newtools-quicklook"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Bounded, non-extracting file preview inspection"
+
+[dependencies]
+anyhow.workspace = true
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
