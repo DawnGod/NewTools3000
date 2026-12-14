@@ -32,7 +32,7 @@ pub fn capture_primary_screen() -> Result<CaptureOutput> {
     let width = image.width();
     let height = image.height();
     let monitor_name = monitor
-        .friendly_name()
+        .name()
         .unwrap_or_else(|_| "Primary Display".to_owned());
 
     let base_dir = dirs::picture_dir()
