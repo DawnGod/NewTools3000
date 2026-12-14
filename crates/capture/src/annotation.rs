@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail};
 use image::{Rgba, RgbaImage};
 
 /// A serializable-by-caller annotation operation in screenshot pixel coordinates.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Annotation {
     Line {
         start: (u32, u32),
@@ -47,6 +47,15 @@ pub struct AnnotationDocument {
 }
 
 impl AnnotationDocument {
+    /// Open an existing screenshot as the immutable source for an editing session.
+    pub fn open(source: impl AsRef<std::path::Path>) -> Result<Self> {
+        let source = source.as_ref();
+        let image = image::open(source)
+            .with_context(|| format!("无法打开待编辑截图：{}", source.display()))?
+            .to_rgba8();
+        Ok(Self::new(image))
+    }
+
     pub fn new(original: RgbaImage) -> Self {
         Self { original, operations: Vec::new(), cursor: 0 }
     }
@@ -384,6 +393,40 @@ mod tests {
         assert_eq!(document.render().unwrap().get_pixel(5, 2), &Rgba([255, 0, 0, 255]));
         assert!(document.undo());
         assert_eq!(document.render().unwrap(), original);
+    }
+
+    #[test]
+    fn annotation_document_opens_existing_capture_and_exports_without_overwriting_it() {
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let source = std::env::temp_dir().join(format!(
+            "newtools-annotation-document-{}-{timestamp}.png", std::process::id()
+        ));
+        let original = RgbaImage::from_pixel(40, 36, Rgba([18, 28, 38, 255]));
+        original.save(&source).unwrap();
+
+        let mut document = super::AnnotationDocument::open(&source).unwrap();
+        assert_eq!(document.dimensions(), (40, 36));
+        document.push(Annotation::Line {
+            start: (2, 2), end: (20, 2), color: [255, 0, 0, 255], thickness: 2,
+        }).unwrap();
+        let output = document.save().unwrap();
+
+        assert_eq!(image::open(&source).unwrap().to_rgba8(), original);
+        let exported = image::open(&output.path).unwrap().to_rgba8();
+        assert_eq!(exported.dimensions(), (40, 36));
+        assert_eq!(exported.get_pixel(8, 2), &Rgba([255, 0, 0, 255]));
+        std::fs::remove_file(source).unwrap();
+        std::fs::remove_file(output.path).unwrap();
+    }
+
+    #[test]
+    fn annotation_document_reports_unreadable_source_path() {
+        let missing = std::env::temp_dir().join(format!(
+            "newtools-missing-annotation-{}.png", std::process::id()
+        ));
+        let error = super::AnnotationDocument::open(&missing).unwrap_err();
+        assert!(error.to_string().contains("无法打开待编辑截图"));
     }
 
     #[test]
