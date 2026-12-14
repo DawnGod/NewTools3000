@@ -493,7 +493,7 @@ impl RootView {
                                     false
                                 }
                             })
-                        });
+                        }).unwrap_or(true);
                         if cancelled {
                             let _ = cx.update(|cx| {
                                 handle.update(cx, |_, window, _| window.remove_window())
@@ -512,7 +512,7 @@ impl RootView {
                                     (false, state.windows.clone())
                                 }
                             })
-                        });
+                        }).unwrap_or((true, Vec::new()));
                         if !already_finished {
                             for handle in handles {
                                 let _ = cx.update(|cx| {
