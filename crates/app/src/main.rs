@@ -118,6 +118,8 @@ impl Render for SelectionOverlay {
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, event, window, _cx| {
                 let Some(start) = this.start.take() else {
+                    let main_window = this.main_window;
+                    let _ = main_window.update(_cx, |_, main, _| main.activate_window());
                     window.remove_window();
                     return;
                 };
@@ -147,8 +149,6 @@ impl Render for SelectionOverlay {
                     }
                     Err(error) => {
                         runtime.report_external(format!("capture-error:{error}"));
-                        let main_window = this.main_window;
-                        let _ = main_window.update(_cx, |_, main, _| main.activate_window());
                     }
                 }
                 window.remove_window();
@@ -156,7 +156,7 @@ impl Render for SelectionOverlay {
             .on_key_down(cx.listener(|this, event, window, cx| {
                 if event.keystroke.key.eq_ignore_ascii_case("escape") {
                     let main_window = this.main_window;
-                    let _ = main_window.update(_cx, |_, main, _| main.activate_window());
+                    let _ = main_window.update(cx, |_, main, _| main.activate_window());
                     window.remove_window();
                 }
             }))
