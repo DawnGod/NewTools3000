@@ -120,6 +120,25 @@ impl AnnotationDocument {
         Ok(())
     }
 
+    /// Move one operation to another z-order index as a single undoable edit.
+    /// Index zero is the bottom-most layer; the final index is top-most.
+    pub fn move_operation(&mut self, index: usize, target_index: usize) -> Result<()> {
+        let length = self.operations().len();
+        if index >= length || target_index >= length {
+            bail!("待调整图层不存在");
+        }
+        if index == target_index {
+            return Ok(());
+        }
+        let mut next = self.operations().to_vec();
+        let operation = next.remove(index);
+        next.insert(target_index, operation);
+        self.history.truncate(self.cursor + 1);
+        self.history.push(next);
+        self.cursor += 1;
+        Ok(())
+    }
+
     /// Remove one operation as a new undoable document state.
     pub fn remove(&mut self, index: usize) -> Result<Annotation> {
         if index >= self.operations().len() {
@@ -699,6 +718,18 @@ impl AnnotationEditor {
         })
     }
 
+    /// Change the z-order of a text annotation by one layer.
+    /// Returns its new operation index.
+    pub fn move_text_annotation_layer(&mut self, index: usize, raise: bool) -> Result<usize> {
+        if !matches!(self.document.operations().get(index), Some(Annotation::Text { .. })) {
+            bail!("选中的标注不是文字，或已不存在");
+        }
+        let length = self.document.operations().len();
+        let target = if raise { index.saturating_add(1).min(length - 1) } else { index.saturating_sub(1) };
+        self.document.move_operation(index, target)?;
+        Ok(target)
+    }
+
     /// Move an existing text annotation without changing its content or style.
     pub fn move_text_annotation(&mut self, index: usize, position: (u32, u32)) -> Result<()> {
         let (image_width, _) = self.document.dimensions();
@@ -785,6 +816,26 @@ mod tests {
         assert_eq!(editor.document().operations().len(), 4);
         assert!(editor.undo()); assert!(editor.document().can_redo());
         assert!(editor.redo()); assert_eq!(editor.document().operations().len(), 4);
+    }
+
+    #[test]
+    fn moving_text_layer_changes_compositing_order_and_is_undoable() {
+        let mut editor = super::AnnotationEditor::new(super::AnnotationDocument::new(RgbaImage::new(80, 80)));
+        editor.add_text((4, 4), "lower".to_owned(), 16, 40).unwrap();
+        editor.set_tool(super::AnnotationTool::Rectangle);
+        editor.set_color([255, 0, 0, 255]);
+        editor.pointer_down((10, 10)).unwrap();
+        editor.pointer_up((30, 30)).unwrap();
+        editor.add_text((8, 8), "upper".to_owned(), 16, 40).unwrap();
+
+        assert_eq!(editor.move_text_annotation_layer(0, true).unwrap(), 1);
+        assert!(matches!(editor.document().operations()[1], Annotation::Text { ref text, .. } if text == "lower"));
+        assert!(editor.undo());
+        assert!(matches!(editor.document().operations()[0], Annotation::Text { ref text, .. } if text == "lower"));
+        assert!(editor.redo());
+        assert!(matches!(editor.document().operations()[1], Annotation::Text { ref text, .. } if text == "lower"));
+        assert_eq!(editor.move_text_annotation_layer(1, true).unwrap(), 2);
+        assert!(editor.move_text_annotation_layer(0, false).is_err());
     }
 
     #[test]

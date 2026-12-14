@@ -758,6 +758,35 @@ impl RootView {
         }
     }
 
+    fn move_selected_text_layer(&mut self, raise: bool) {
+        let Some(index) = self.annotation_selected_text else {
+            self.annotation_status = "请先选择要调整图层的文字标注".to_owned();
+            return;
+        };
+        let result = self.annotation_editor.lock()
+            .map_err(|_| anyhow::anyhow!("编辑器状态锁不可用"))
+            .and_then(|mut state| {
+                state.as_mut().ok_or_else(|| anyhow::anyhow!("请先打开截图"))?
+                    .move_text_annotation_layer(index, raise)
+            });
+        match result {
+            Ok(new_index) => {
+                self.annotation_selected_text = Some(new_index);
+                let position = self.annotation_editor.lock().ok().and_then(|state| {
+                    let editor = state.as_ref()?;
+                    match editor.document().operations().get(new_index)? {
+                        Annotation::Text { x, y, .. } => Some((*x, *y)),
+                        _ => None,
+                    }
+                });
+                self.annotation_text_position = position;
+                self.annotation_status = if raise { "文字标注已上移一层" } else { "文字标注已下移一层" }.to_owned();
+                self.render_annotation_preview();
+            }
+            Err(error) => self.annotation_status = format!("调整文字图层失败：{error}"),
+        }
+    }
+
     fn delete_selected_text(&mut self) {
         let Some(index) = self.annotation_selected_text else {
             self.annotation_status = "请先选择要删除的文字标注".to_owned();
@@ -2159,6 +2188,20 @@ impl Render for RootView {
                                                         .child("复制所选文字")
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.duplicate_selected_text();
+                                                            cx.notify();
+                                                        })))
+                                                    .child(div().id("annotation-text-layer-up").px_3().py_2().rounded_md()
+                                                        .bg(if self.annotation_selected_text.is_some() { panel_border } else { panel })
+                                                        .child("上移一层")
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.move_selected_text_layer(true);
+                                                            cx.notify();
+                                                        })))
+                                                    .child(div().id("annotation-text-layer-down").px_3().py_2().rounded_md()
+                                                        .bg(if self.annotation_selected_text.is_some() { panel_border } else { panel })
+                                                        .child("下移一层")
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.move_selected_text_layer(false);
                                                             cx.notify();
                                                         })))
                                                     .child(div().id("annotation-text-delete-selected").px_3().py_2().rounded_md()
