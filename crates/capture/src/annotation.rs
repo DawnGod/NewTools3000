@@ -1169,7 +1169,7 @@ mod tests {
         assert_eq!(duplicate_index, 1);
         assert!(matches!(
             editor.document().operations().get(1),
-            Some(Annotation::Text { x: 74, y: 54, max_width: 26, text, .. }) if text == "caption"
+            Some(Annotation::Text { x: 74, y: 54, max_width: 10, text, .. }) if text == "caption"
         ));
         assert!(editor.undo());
         assert_eq!(editor.document().operations().len(), 1);
