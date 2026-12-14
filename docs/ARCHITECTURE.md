@@ -44,7 +44,7 @@ C++ may be retained only when a mature or performance-sensitive subsystem makes 
 ## Current implementation
 
 - GPUI application entry point, main window and interactive page navigation.
-- Settings view loads and persists theme, language, startup, tray, notification and clipboard-history preferences. Theme/language runtime application and OS startup/tray/notification integration remain separate follow-up work.
+- Settings view loads and persists theme, language, startup, tray, notification and clipboard-history preferences. Dark, light and system appearance are applied by the GPUI view; language localization and OS startup/tray/notification integration remain follow-up work.
 - Rust Core configuration persistence with schema versioning and atomic file replacement.
 - Background task runtime with progress events, cancellation and panic isolation.
 - Basic fuzzy filename/folder search with cancellation. Its product scope is frozen.
