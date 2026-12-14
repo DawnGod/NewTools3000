@@ -741,9 +741,11 @@ impl RootView {
 
     fn annotation_text_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
-        if key.eq_ignore_ascii_case("escape") && self.annotation_text_armed {
+        if key.eq_ignore_ascii_case("escape") && (self.annotation_text_armed || self.annotation_text_move_armed) {
+            let was_moving = self.annotation_text_move_armed;
             self.annotation_text_armed = false;
-            self.annotation_status = "已取消文字放置".to_owned();
+            self.annotation_text_move_armed = false;
+            self.annotation_status = if was_moving { "已取消文字移动" } else { "已取消文字放置" }.to_owned();
             cx.notify();
             cx.stop_propagation();
             return;
@@ -899,6 +901,8 @@ impl RootView {
             Err(_) => self.annotation_status = "编辑器状态锁不可用".to_owned(),
         }
     
+        self.annotation_selected_text = None;
+        self.annotation_text_move_armed = false;
         self.render_annotation_preview();
     }
 
