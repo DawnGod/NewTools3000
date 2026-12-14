@@ -116,7 +116,7 @@ mod tests {
         let store = ConfigStore::in_directory(dir.path());
         let config = AppConfig { launch_at_login: true, language: "zh-CN".into(), ..Default::default() };
         store.save(&config).unwrap();
-        assert_eq!(store.load().unwrap().launch_at_login, true);
+        assert!(store.load().unwrap().launch_at_login);
         assert_eq!(store.load().unwrap().language, "zh-CN");
     }
 }
