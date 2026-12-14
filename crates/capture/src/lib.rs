@@ -58,6 +58,50 @@ pub struct DesktopSelection {
     pub height: u32,
 }
 
+/// A GPUI logical display rectangle paired with its XCap physical desktop bounds.
+/// Logical rectangles must be taken from the same GPUI display snapshot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DisplayCoordinateMap {
+    pub logical_x: f32,
+    pub logical_y: f32,
+    pub logical_width: f32,
+    pub logical_height: f32,
+    pub physical: MonitorBounds,
+}
+
+fn map_logical_point(point: (f32, f32), maps: &[DisplayCoordinateMap]) -> Result<DesktopPoint> {
+    if !point.0.is_finite() || !point.1.is_finite() {
+        bail!("拖拽坐标不是有效数字");
+    }
+    let map = maps.iter().find(|map| {
+        map.logical_width > 0.0 && map.logical_height > 0.0
+            && point.0 >= map.logical_x && point.1 >= map.logical_y
+            && point.0 <= map.logical_x + map.logical_width
+            && point.1 <= map.logical_y + map.logical_height
+    }).context("鼠标位置不在任何可捕获显示器内")?;
+    let x_ratio = map.physical.width as f32 / map.logical_width;
+    let y_ratio = map.physical.height as f32 / map.logical_height;
+    let x = map.physical.x as f64 + ((point.0 - map.logical_x) as f64 * x_ratio as f64);
+    let y = map.physical.y as f64 + ((point.1 - map.logical_y) as f64 * y_ratio as f64);
+    if x < i32::MIN as f64 || x > i32::MAX as f64 || y < i32::MIN as f64 || y > i32::MAX as f64 {
+        bail!("显示器坐标转换溢出");
+    }
+    Ok(DesktopPoint { x: x.round() as i32, y: y.round() as i32 })
+}
+
+/// Converts GPUI desktop-space endpoints to XCap physical desktop coordinates.
+/// Each endpoint is mapped using the scale ratio of the display it belongs to.
+pub fn desktop_selection_from_logical_points(
+    start: (f32, f32),
+    end: (f32, f32),
+    maps: &[DisplayCoordinateMap],
+) -> Result<DesktopSelection> {
+    if maps.is_empty() {
+        bail!("没有可用于坐标转换的显示器");
+    }
+    desktop_selection_from_points(map_logical_point(start, maps)?, map_logical_point(end, maps)?)
+}
+
 /// Converts two drag endpoints into a top-left-origin rectangle.
 /// The user may drag in any direction; zero-area selections are rejected.
 pub fn selection_rect_from_points(
@@ -408,6 +452,33 @@ mod tests {
             ).unwrap(),
             super::DesktopSelection { x: -900, y: -100, width: 1200, height: 600 }
         );
+    }
+
+    #[test]
+    fn maps_mixed_dpi_logical_endpoints_to_physical_desktop() {
+        let maps = [
+            super::DisplayCoordinateMap {
+                logical_x: 0.0, logical_y: 0.0, logical_width: 1920.0, logical_height: 1080.0,
+                physical: super::MonitorBounds { x: 0, y: 0, width: 1920, height: 1080 },
+            },
+            super::DisplayCoordinateMap {
+                logical_x: -960.0, logical_y: 0.0, logical_width: 960.0, logical_height: 1080.0,
+                physical: super::MonitorBounds { x: -1920, y: 0, width: 1920, height: 2160 },
+            },
+        ];
+        assert_eq!(
+            super::desktop_selection_from_logical_points((-480.0, 100.0), (800.0, 700.0), &maps).unwrap(),
+            super::DesktopSelection { x: -960, y: 100, width: 1760, height: 600 }
+        );
+    }
+
+    #[test]
+    fn rejects_logical_drag_endpoint_in_desktop_gap() {
+        let maps = [super::DisplayCoordinateMap {
+            logical_x: 0.0, logical_y: 0.0, logical_width: 100.0, logical_height: 100.0,
+            physical: super::MonitorBounds { x: 0, y: 0, width: 200, height: 200 },
+        }];
+        assert!(super::desktop_selection_from_logical_points((50.0, 50.0), (150.0, 50.0), &maps).is_err());
     }
 
     #[test]
