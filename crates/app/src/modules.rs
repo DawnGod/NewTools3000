@@ -24,7 +24,6 @@ pub struct ModuleInfo {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModuleStatus {
-    ShellReady,
     EnginePending,
     NeedsWindowsBackend,
 }
