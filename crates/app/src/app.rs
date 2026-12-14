@@ -542,3 +542,15 @@ impl NewToolsApp {
             });
     }
 }
+
+impl Drop for NewToolsApp {
+    fn drop(&mut self) {
+        if let Some(task) = &self.clipboard_task {
+            task.cancel();
+        }
+        for task in &self.tasks {
+            task.cancel();
+        }
+    }
+}
+
