@@ -957,12 +957,14 @@ mod tests {
         let mut session = super::DesktopSelectionSession::new(maps).unwrap();
         session.begin(1, (320.0, 150.0)).unwrap();
         session.update(1, (1320.0, 650.0)).unwrap();
+        // The endpoint is now on the 100% primary display, so the
+        // destination display's scale—not the source display's 200% scale—wins.
         assert_eq!(session.selection().unwrap(), Some(super::DesktopSelection {
-            x: -1920, y: -100, width: 2000, height: 1000,
+            x: -1920, y: -100, width: 1960, height: 550,
         }));
         assert_eq!(session.display_segments().unwrap().len(), 2);
         assert_eq!(session.finish().unwrap(), super::DesktopSelection {
-            x: -1920, y: -100, width: 2000, height: 1000,
+            x: -1920, y: -100, width: 1960, height: 550,
         });
         assert!(!session.is_active());
     }
