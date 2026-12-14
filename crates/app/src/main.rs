@@ -3,7 +3,7 @@ use std::{cell::RefCell, ops::Range, path::PathBuf, rc::Rc, sync::{Arc, Mutex, a
 use gpui::{Bounds, Pixels, canvas, div, img, px, rgb, rgba, App, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, KeyDownEvent, Render, Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, AnyWindowHandle, WindowHandle, FocusHandle, InputHandler, ShapedLine, TextRun, UTF16Selection, Point as GpuiPoint};
 use gpui::prelude::*;
 use gpui_platform::application;
-use newtools_capture::annotation::{AnnotationCanvasTransform, AnnotationDocument, AnnotationEditor, AnnotationTool};
+use newtools_capture::annotation::{Annotation, AnnotationCanvasTransform, AnnotationDocument, AnnotationEditor, AnnotationTool};
 use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, DesktopPoint, DesktopSelectionSession, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
 use newtools_clipboard::{ClipboardEntry, ClipboardStore, set_clipboard_text, watch_clipboard_with_callback};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
@@ -79,6 +79,8 @@ struct RootView {
     annotation_text_input_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     annotation_text_layout: Rc<RefCell<Option<ShapedLine>>>,
     annotation_text_armed: bool,
+    annotation_text_move_armed: bool,
+    annotation_selected_text: Option<usize>,
     annotation_text_font_size: u16,
     annotation_text_max_width: u32,
     capturable_windows: Vec<WindowInfo>,
@@ -576,6 +578,8 @@ impl RootView {
 
     fn open_annotation_editor(&mut self) {
         self.annotation_text_armed = false;
+        self.annotation_text_move_armed = false;
+        self.annotation_selected_text = None;
         let Some(path) = self.latest_capture_path.as_ref().map(|path| path.as_ref().to_path_buf()) else {
             self.annotation_status = "请先完成一张截图，再打开标注编辑器".to_owned();
             return;
@@ -621,6 +625,7 @@ impl RootView {
 
     fn set_annotation_tool(&mut self, tool: AnnotationTool) {
         self.annotation_text_armed = false;
+        self.annotation_text_move_armed = false;
         match self.annotation_editor.lock() {
             Ok(mut state) => match state.as_mut() {
                 Some(editor) => {
@@ -639,6 +644,90 @@ impl RootView {
         }
     
         self.render_annotation_preview();
+    }
+
+    fn select_annotation_text(&mut self, index: usize) {
+        let selected = self.annotation_editor.lock().ok().and_then(|state| {
+            let editor = state.as_ref()?;
+            match editor.document().operations().get(index)? {
+                Annotation::Text { x, y, text, font_size, max_width, color } => {
+                    Some((*x, *y, text.clone(), *font_size, *max_width, *color))
+                }
+                _ => None,
+            }
+        });
+        let Some((_x, _y, text, font_size, max_width, color)) = selected else {
+            self.annotation_selected_text = None;
+            self.annotation_status = "所选文字标注不存在或已被删除".to_owned();
+            return;
+        };
+
+        self.annotation_selected_text = Some(index);
+        self.annotation_text_armed = false;
+        self.annotation_text_move_armed = false;
+        self.annotation_text_font_size = font_size;
+        self.annotation_text_max_width = max_width;
+        if let Ok(mut input) = self.annotation_text_input.lock() {
+            input.text = text;
+            let end = utf16_len(&input.text);
+            input.selection = end..end;
+            input.selection_reversed = false;
+            input.marked_range = None;
+            end_text_mouse_selection(&mut input);
+        }
+        if let Ok(mut state) = self.annotation_editor.lock() {
+            if let Some(editor) = state.as_mut() {
+                editor.set_color(color);
+            }
+        }
+        self.annotation_status = format!("已选择文字标注 #{}，编辑内容或属性后点击“应用修改”", index + 1);
+    }
+
+    fn apply_selected_text_edit(&mut self) {
+        let Some(index) = self.annotation_selected_text else {
+            self.annotation_status = "请先从文字标注列表中选择一项".to_owned();
+            return;
+        };
+        let text = self.annotation_text_input.lock()
+            .map(|state| state.text.clone())
+            .unwrap_or_default();
+        if text.trim().is_empty() {
+            self.annotation_status = "文字内容不能为空".to_owned();
+            return;
+        }
+
+        let result = self.annotation_editor.lock()
+            .map_err(|_| anyhow::anyhow!("编辑器状态锁不可用"))
+            .and_then(|mut state| {
+                let editor = state.as_mut().ok_or_else(|| anyhow::anyhow!("请先打开截图"))?;
+                let (image_width, _) = editor.document().dimensions();
+                let current_x = match editor.document().operations().get(index) {
+                    Some(Annotation::Text { x, .. }) => *x,
+                    _ => anyhow::bail!("所选文字标注不存在或已被删除"),
+                };
+                let width = self.annotation_text_max_width.min(image_width.saturating_sub(current_x)).max(1);
+                let color = editor.color();
+                editor.update_text_annotation(index, text, self.annotation_text_font_size, width, color)?;
+                Ok(width)
+            });
+        match result {
+            Ok(width) => {
+                self.annotation_text_max_width = width;
+                self.annotation_status = "文字内容和属性已更新，正在刷新预览…".to_owned();
+                self.render_annotation_preview();
+            }
+            Err(error) => self.annotation_status = format!("文字修改失败：{error}"),
+        }
+    }
+
+    fn arm_selected_text_move(&mut self) {
+        if self.annotation_selected_text.is_none() {
+            self.annotation_status = "请先从文字标注列表中选择一项".to_owned();
+            return;
+        }
+        self.annotation_text_armed = false;
+        self.annotation_text_move_armed = true;
+        self.annotation_status = "请在截图上点击新的文字位置".to_owned();
     }
 
     fn annotation_text_index_for_point(&self, point: GpuiPoint<Pixels>) -> Option<usize> {
@@ -879,6 +968,28 @@ impl RootView {
 
     fn annotation_pointer_down(&mut self, point: (f32, f32)) {
         let Some(point) = self.annotation_point(point) else { return; };
+        if self.annotation_text_move_armed {
+            let Some(index) = self.annotation_selected_text else {
+                self.annotation_text_move_armed = false;
+                self.annotation_status = "请先选择要移动的文字标注".to_owned();
+                return;
+            };
+            let result = self.annotation_editor.lock()
+                .map_err(|_| anyhow::anyhow!("编辑器状态锁不可用"))
+                .and_then(|mut state| {
+                    let editor = state.as_mut().ok_or_else(|| anyhow::anyhow!("请先打开截图"))?;
+                    editor.move_text_annotation(index, point)
+                });
+            match result {
+                Ok(()) => {
+                    self.annotation_text_move_armed = false;
+                    self.annotation_status = "文字标注已移动，正在刷新预览…".to_owned();
+                    self.render_annotation_preview();
+                }
+                Err(error) => self.annotation_status = format!("移动文字失败：{error}"),
+            }
+            return;
+        }
         if self.annotation_text_armed {
             let text = self.annotation_text_input.lock().map(|state| state.text.clone()).unwrap_or_default();
             if text.trim().is_empty() {
@@ -890,12 +1001,15 @@ impl RootView {
                     let editor = state.as_mut().ok_or_else(|| anyhow::anyhow!("请先打开截图"))?;
                     let available_width = self.annotation_dimensions.map(|size| size.0.saturating_sub(point.0)).unwrap_or(0);
                     let width = self.annotation_text_max_width.min(available_width);
-                    editor.add_text(point, text, self.annotation_text_font_size, width)
+                    let index = editor.document().operations().len();
+                    editor.add_text(point, text, self.annotation_text_font_size, width)?;
+                    Ok(index)
                 });
             match result {
-                Ok(()) => {
+                Ok(index) => {
                     self.annotation_text_armed = false;
-                    self.annotation_status = "文字已放置，正在刷新预览…".to_owned();
+                    self.annotation_selected_text = Some(index);
+                    self.annotation_status = "文字已放置并选中，可继续修改内容或属性".to_owned();
                     self.render_annotation_preview();
                 }
                 Err(error) => self.annotation_status = format!("文字放置失败：{error}"),
@@ -1526,6 +1640,18 @@ impl Render for RootView {
             self.annotation_editor.lock().ok().and_then(|state| state.as_ref().map(|editor| (
                 editor.tool(), editor.color(), editor.thickness(), editor.mosaic_block_size(), editor.can_add_number()
             ))).unwrap_or((AnnotationTool::Rectangle, [239, 68, 68, 255], 3, 12, true));
+        let annotation_text_items = self.annotation_editor.lock().ok()
+            .and_then(|state| state.as_ref().map(|editor| {
+                editor.document().operations().iter().enumerate().filter_map(|(index, operation)| {
+                    if let Annotation::Text { text, .. } = operation {
+                        let label = text.lines().next().unwrap_or("").chars().take(24).collect::<String>();
+                        Some((index, label, self.annotation_selected_text == Some(index)))
+                    } else {
+                        None
+                    }
+                }).collect::<Vec<_>>()
+            }))
+            .unwrap_or_default();
         let capture_preview = self.latest_capture_path.clone()
             .map(|path| img(path).w(px(560.0)).into_any_element())
             .unwrap_or_else(|| div().text_color(muted).child("完成截图后将在此显示预览").into_any_element());
@@ -1898,11 +2024,40 @@ impl Render for RootView {
                                                         .bg(if self.annotation_text_armed { accent } else { panel_border })
                                                         .child(if self.annotation_text_armed { "点击画布放置文字…" } else { "放置文字" })
                                                         .on_click(cx.listener(|this, _, window, cx| {
+                                                            this.annotation_text_move_armed = false;
                                                             this.annotation_text_armed = true;
                                                             window.focus(&this.annotation_text_focus, cx);
                                                             this.annotation_status = "输入文字后，在截图上点击放置位置".to_owned();
                                                             cx.notify();
+                                                        })))
+                                                    .child(div().id("annotation-text-apply-edit").px_3().py_2().rounded_md()
+                                                        .bg(if self.annotation_selected_text.is_some() { accent } else { panel_border })
+                                                        .child("应用修改")
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.apply_selected_text_edit();
+                                                            cx.notify();
+                                                        })))
+                                                    .child(div().id("annotation-text-move-selected").px_3().py_2().rounded_md()
+                                                        .bg(if self.annotation_text_move_armed { accent } else { panel_border })
+                                                        .child(if self.annotation_text_move_armed { "点击画布移动…" } else { "移动所选文字" })
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.arm_selected_text_move();
+                                                            cx.notify();
                                                         }))))
+                                                .child(div().flex().items_center().gap_2().flex_wrap()
+                                                    .child("已放置文字")
+                                                    .children(annotation_text_items.iter().map(|(index, label, selected)| {
+                                                        let index = *index;
+                                                        div().id(format!("annotation-text-item-{index}")).px_3().py_2().rounded_md()
+                                                            .bg(if *selected { accent } else { panel_border })
+                                                            .child(label.clone())
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                this.select_annotation_text(index);
+                                                                cx.notify();
+                                                            }))
+                                                    }))
+                                                    .when(annotation_text_items.is_empty(), |row| row.child("暂无文字标注"))
+                                                )
                                                 .child(div().flex().gap_2().flex_wrap()
                                                     .child(div().id("annotation-color-red").px_3().py_2().rounded_md().bg(rgb(0xef4444)).border_2().border_color(if annotation_color == [239, 68, 68, 255] { foreground } else { panel_border }).child("红色")
                                                         .on_click(cx.listener(|this, _, _, cx| { this.set_annotation_color([239, 68, 68, 255]); cx.notify(); })))
@@ -2188,6 +2343,8 @@ fn main() {
                     annotation_text_input_bounds: Rc::new(RefCell::new(None)),
                     annotation_text_layout: Rc::new(RefCell::new(None)),
                     annotation_text_armed: false,
+                    annotation_text_move_armed: false,
+                    annotation_selected_text: None,
                     annotation_text_font_size: 24,
                     annotation_text_max_width: 480,
                     capturable_windows: Vec::new(),
