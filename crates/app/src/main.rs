@@ -1555,7 +1555,7 @@ impl Render for RootView {
                                                     div().relative().w(px(520.0)).min_h(px(40.0)).px_3().py_2()
                                                         .rounded_md().bg(panel).border_1().border_color(panel_border)
                                                         .track_focus(&self.annotation_text_focus)
-                                                        .on_mouse_down(cx.listener(|this, _, window, cx| {
+                                                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
                                                             window.focus(&this.annotation_text_focus, cx);
                                                         }))
                                                         .child(if annotation_text.is_empty() {
