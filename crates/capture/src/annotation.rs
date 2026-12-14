@@ -374,9 +374,14 @@ mod tests {
         let undone = document.render().unwrap();
         assert_eq!(undone.get_pixel(5, 2), &Rgba([255, 0, 0, 255]));
         assert_eq!(undone.get_pixel(5, 4), &Rgba([0, 0, 0, 255]));
+        assert!(document.redo());
+        assert_eq!(document.render().unwrap().get_pixel(5, 4), &Rgba([0, 255, 0, 255]));
+        assert!(document.undo());
         document.push(Annotation::Rectangle { x: 2, y: 8, width: 8, height: 8, color: [0, 0, 255, 255], thickness: 1 }).unwrap();
         assert!(!document.can_redo());
         assert_eq!(document.operations().len(), 2);
+        assert!(document.undo());
+        assert_eq!(document.render().unwrap().get_pixel(5, 2), &Rgba([255, 0, 0, 255]));
         assert!(document.undo());
         assert_eq!(document.render().unwrap(), original);
     }
