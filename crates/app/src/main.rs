@@ -663,6 +663,8 @@ impl RootView {
         let Some((x, y, text, font_size, max_width, color, bold, italic)) = selected else {
             self.annotation_selected_text = None;
             self.annotation_text_position = None;
+            self.annotation_text_bold = false;
+            self.annotation_text_italic = false;
             self.annotation_status = "所选文字标注不存在或已被删除".to_owned();
             return;
         };

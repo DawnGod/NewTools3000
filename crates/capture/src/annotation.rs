@@ -849,6 +849,27 @@ mod tests {
     }
 
     #[test]
+    fn text_emphasis_survives_edit_move_duplicate_and_history() {
+        let mut editor = super::AnnotationEditor::new(super::AnnotationDocument::new(RgbaImage::new(160, 100)));
+        editor.add_text((8, 8), "styled".to_owned(), 20, 120).unwrap();
+        editor.update_text_annotation_with_style(0, "styled text".to_owned(), 22, 110, [20, 80, 220, 255], true, true).unwrap();
+        assert!(matches!(editor.document().operations()[0], Annotation::Text { bold: true, italic: true, .. }));
+
+        editor.move_text_annotation(0, (16, 18)).unwrap();
+        let duplicate = editor.duplicate_text_annotation(0).unwrap();
+        assert!(matches!(editor.document().operations()[0], Annotation::Text { x: 16, y: 18, bold: true, italic: true, .. }));
+        assert!(matches!(editor.document().operations()[duplicate], Annotation::Text { bold: true, italic: true, .. }));
+
+        assert!(editor.undo());
+        assert_eq!(editor.document().operations().len(), 1);
+        assert!(matches!(editor.document().operations()[0], Annotation::Text { bold: true, italic: true, .. }));
+        editor.update_text_annotation(0, "updated".to_owned(), 22, 110, [20, 80, 220, 255]).unwrap();
+        assert!(matches!(editor.document().operations()[0], Annotation::Text { bold: true, italic: true, .. }));
+        assert!(editor.undo());
+        assert!(matches!(editor.document().operations()[0], Annotation::Text { bold: true, italic: true, .. }));
+    }
+
+    #[test]
     fn annotation_editor_renders_drag_preview_without_committing_history() {
         let mut editor = super::AnnotationEditor::new(super::AnnotationDocument::new(RgbaImage::new(64, 64)));
         editor.set_tool(super::AnnotationTool::Line);
