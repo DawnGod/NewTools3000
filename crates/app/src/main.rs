@@ -160,7 +160,7 @@ impl RootView {
         &self,
         label: &'static str,
         action: ClipboardAction,
-        id: &'static str,
+        id: String,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         div().id(id).px_2().py_1().rounded_md().bg(rgb(0x29364a)).text_xs().child(label)
@@ -360,19 +360,19 @@ impl Render for RootView {
                                                 )))
                                                 .child(
                                                     div().flex().gap_2()
-                                                        .child(self.clipboard_action_button("复制", ClipboardAction::Copy(entry.id), "clipboard-copy", cx))
+                                                        .child(self.clipboard_action_button("复制", ClipboardAction::Copy(entry.id), format!("clipboard-copy-{}", entry.id), cx))
                                                         .child(self.clipboard_action_button(
                                                             if entry.pinned { "取消固定" } else { "固定" },
                                                             ClipboardAction::Pin(entry.id, !entry.pinned),
-                                                            "clipboard-pin",
+                                                            format!("clipboard-pin-{}", entry.id),
                                                             cx,
                                                         ))
-                                                        .child(self.clipboard_action_button("删除", ClipboardAction::Delete(entry.id), "clipboard-delete", cx)),
+                                                        .child(self.clipboard_action_button("删除", ClipboardAction::Delete(entry.id), format!("clipboard-delete-{}", entry.id), cx)),
                                                 )
                                         }))
                                         .child(
                                             div().flex().justify_end()
-                                                .child(self.clipboard_action_button("清理未固定记录", ClipboardAction::ClearUnpinned, "clipboard-clear-unpinned", cx)),
+                                                .child(self.clipboard_action_button("清理未固定记录", ClipboardAction::ClearUnpinned, "clipboard-clear-unpinned".to_owned(), cx)),
                                         ),
                                 )
                             })
