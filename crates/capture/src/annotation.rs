@@ -257,7 +257,8 @@ mod tests {
         assert_eq!(image.get_pixel(5, 1), &Rgba([255, 0, 0, 255]));
         assert_eq!(image.get_pixel(2, 8), &Rgba([0, 255, 0, 255]));
         assert_eq!(image.get_pixel(42, 20), &Rgba([0, 0, 255, 255]));
-        assert_eq!(image.get_pixel(52, 30), &Rgba([255, 128, 0, 255]));
+        assert_eq!(image.get_pixel(52, 22), &Rgba([255, 128, 0, 255]));
+        assert_eq!(image.get_pixel(52, 30), &Rgba([255, 255, 255, 255]));
     }
 
     #[test]
