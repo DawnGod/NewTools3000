@@ -122,7 +122,10 @@ impl Render for SelectionOverlay {
                     if state.ready && !state.finished && !state.session.is_active() {
                         // Ignore an invalid down event; the user can retry
                         // without tearing down the prepared overlay windows.
-                        let _ = state.session.begin(display_index, point);
+                        match state.session.begin(display_index, point) {
+                            Ok(()) => tracing::debug!(display_index, x = point.0, y = point.1, "Desktop selection started"),
+                            Err(error) => tracing::warn!(display_index, %error, "Ignoring invalid desktop selection start"),
+                        }
                         cx.notify();
                     }
                 });
@@ -133,7 +136,9 @@ impl Render for SelectionOverlay {
                     if state.ready && !state.finished && state.session.is_active() {
                         // Retain the last valid point if a transient native
                         // event falls outside representable desktop coordinates.
-                        let _ = state.session.update(display_index, point);
+                        if let Err(error) = state.session.update(display_index, point) {
+                            tracing::debug!(display_index, %error, "Ignoring invalid desktop selection movement");
+                        }
                         cx.notify();
                     }
                 });
@@ -145,12 +150,17 @@ impl Render for SelectionOverlay {
                         return None;
                     }
                     if let Err(error) = state.session.update(this.display_index, point) {
+                        tracing::warn!(display_index = this.display_index, %error, "Desktop selection ended with an invalid pointer position");
                         state.session.cancel();
                         state.finished = true;
                         cx.notify();
                         return Some(Err(error));
                     }
                     let result = state.session.finish();
+                    match &result {
+                        Ok(selection) => tracing::info!(x = selection.x, y = selection.y, width = selection.width, height = selection.height, "Desktop selection completed"),
+                        Err(error) => tracing::warn!(%error, "Desktop selection could not be completed"),
+                    }
                     state.finished = true;
                     cx.notify();
                     Some(result)
@@ -205,6 +215,7 @@ impl Render for SelectionOverlay {
                         return;
                     }
                     let windows = this.coordinator.read(cx).windows.clone();
+                    tracing::info!(display_index = this.display_index, "Desktop selection cancelled");
                     this.coordinator.update(cx, |state, cx| {
                         state.session.cancel();
                         state.finished = true;
@@ -362,6 +373,7 @@ impl RootView {
 
     fn open_selection_overlay(&mut self, main_window: AnyWindowHandle, cx: &mut Context<Self>) {
         let displays = cx.displays();
+        tracing::info!(display_count = displays.len(), monitor_count = self.capturable_monitors.len(), "Preparing multi-display selection overlays");
         if displays.is_empty() {
             self.capture_status = "无法获取显示器信息".to_owned();
             return;
@@ -384,6 +396,7 @@ impl RootView {
         let coordinate_maps = match match_display_coordinate_maps(&logical_displays, &self.capturable_monitors) {
             Ok(maps) => maps,
             Err(error) => {
+                tracing::warn!(%error, "Unable to match GPUI displays with capture monitors");
                 self.capture_status = format!("无法建立完整的多显示器坐标映射：{error}");
                 return;
             }
@@ -460,6 +473,7 @@ impl RootView {
                             }
                             if let Some(root) = main_for_task.downcast::<RootView>() {
                                 let _ = root.update(cx, |root, main, cx| {
+                                    tracing::error!(%error, "Failed to create all multi-display selection overlays");
                                     root.capture_status = format!("创建多显示器遮罩失败：{error}");
                                     root.main_window_handle = None;
                                     main.activate_window();
@@ -474,11 +488,13 @@ impl RootView {
                 }
             }
             cx.update(|cx| {
+                let overlay_count = windows.len();
                 coordinator_for_task.update(cx, |state, cx| {
                     state.windows = windows;
                     state.ready = true;
                     cx.notify();
                 });
+                tracing::info!(overlay_count, "All multi-display selection overlays are ready");
                 if let Some(root) = main_for_task.downcast::<RootView>() {
                     let _ = root.update(cx, |root, _, cx| {
                         root.capture_status = "所有显示器选区遮罩已就绪，可从任意显示器开始拖动".to_owned();
