@@ -503,8 +503,8 @@ impl RootView {
                 }
 
                 match result {
-                    Ok(()) => context.report_progress(1.0, format!("annotation-preview-success:{}", path.display())),
-                    Err(error) => context.report_progress(1.0, format!("annotation-preview-error:{error}")),
+                    Ok(()) => context.report_progress(1.0, format!("annotation-preview-success:{target_generation}:{}", path.display())),
+                    Err(error) => context.report_progress(1.0, format!("annotation-preview-error:{target_generation}:{error}")),
                 }
 
                 running.store(false, Ordering::Release);
@@ -1761,15 +1761,29 @@ fn main() {
                                         }
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("annotation-preview-success:") => {
-                                        let path = message.trim_start_matches("annotation-preview-success:");
-                                        if let Some(previous) = view.annotation_preview_path.replace(PathBuf::from(path).into()) {
-                                            let _ = view.runtime.spawn("annotation-preview-cleanup", move |_| {
-                                                let _ = std::fs::remove_file(previous.as_ref());
-                                            });
+                                        let payload = message.trim_start_matches("annotation-preview-success:");
+                                        if let Some((generation, path)) = payload.split_once(':') {
+                                            let path: Arc<std::path::Path> = PathBuf::from(path).into();
+                                            if generation.parse::<u64>().ok() == Some(view.annotation_preview_generation.load(Ordering::Acquire)) {
+                                                if let Some(previous) = view.annotation_preview_path.replace(path) {
+                                                    let _ = view.runtime.spawn("annotation-preview-cleanup", move |_| {
+                                                        let _ = std::fs::remove_file(previous.as_ref());
+                                                    });
+                                                }
+                                            } else {
+                                                let _ = view.runtime.spawn("annotation-preview-cleanup", move |_| {
+                                                    let _ = std::fs::remove_file(path.as_ref());
+                                                });
+                                            }
                                         }
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("annotation-preview-error:") => {
-                                        view.annotation_status = format!("预览刷新失败：{}", message.trim_start_matches("annotation-preview-error:"));
+                                        let payload = message.trim_start_matches("annotation-preview-error:");
+                                        if let Some((generation, error)) = payload.split_once(':') {
+                                            if generation.parse::<u64>().ok() == Some(view.annotation_preview_generation.load(Ordering::Acquire)) {
+                                                view.annotation_status = format!("预览刷新失败：{error}");
+                                            }
+                                        }
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("annotation-open-error:") => {
                                         let payload = message.trim_start_matches("annotation-open-error:");
