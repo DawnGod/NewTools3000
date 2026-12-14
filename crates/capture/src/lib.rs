@@ -233,6 +233,68 @@ fn map_logical_point(point: (f32, f32), maps: &[DisplayCoordinateMap]) -> Result
     Ok(DesktopPoint { x: x.round() as i32, y: y.round() as i32 })
 }
 
+/// A monitor-local logical rectangle used to paint one segment of a
+/// desktop-wide selection overlay.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LogicalSelectionRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Intersects a physical desktop selection with one monitor and converts the
+/// visible segment into that monitor's logical window coordinates.
+pub fn logical_selection_for_display(
+    selection: DesktopSelection,
+    map: &DisplayCoordinateMap,
+) -> Result<Option<LogicalSelectionRect>> {
+    if !map.logical_x.is_finite()
+        || !map.logical_y.is_finite()
+        || !map.logical_width.is_finite()
+        || !map.logical_height.is_finite()
+        || map.logical_width <= 0.0
+        || map.logical_height <= 0.0
+        || map.physical.width == 0
+        || map.physical.height == 0
+        || map.physical.width > i32::MAX as u32
+        || map.physical.height > i32::MAX as u32
+        || selection.width == 0
+        || selection.height == 0
+    {
+        bail!("显示器选区映射参数无效");
+    }
+
+    let monitor_right = i64::from(map.physical.x) + i64::from(map.physical.width);
+    let monitor_bottom = i64::from(map.physical.y) + i64::from(map.physical.height);
+    let selection_right = i64::from(selection.x) + i64::from(selection.width);
+    let selection_bottom = i64::from(selection.y) + i64::from(selection.height);
+    let left = i64::from(selection.x).max(i64::from(map.physical.x));
+    let top = i64::from(selection.y).max(i64::from(map.physical.y));
+    let right = selection_right.min(monitor_right);
+    let bottom = selection_bottom.min(monitor_bottom);
+    if right <= left || bottom <= top {
+        return Ok(None);
+    }
+
+    let scale_x = map.logical_width as f64 / map.physical.width as f64;
+    let scale_y = map.logical_height as f64 / map.physical.height as f64;
+    let rect = LogicalSelectionRect {
+        x: ((left - i64::from(map.physical.x)) as f64 * scale_x) as f32,
+        y: ((top - i64::from(map.physical.y)) as f64 * scale_y) as f32,
+        width: ((right - left) as f64 * scale_x) as f32,
+        height: ((bottom - top) as f64 * scale_y) as f32,
+    };
+    if !rect.x.is_finite()
+        || !rect.y.is_finite()
+        || !rect.width.is_finite()
+        || !rect.height.is_finite()
+    {
+        bail!("显示器选区逻辑坐标转换溢出");
+    }
+    Ok(Some(rect))
+}
+
 /// Converts points relative to one capture window into physical desktop
 /// coordinates. Endpoints intentionally may lie outside the source display:
 /// native pointer capture keeps reporting drag coordinates relative to the
@@ -683,6 +745,37 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn desktop_selection_is_clipped_and_scaled_for_each_display() {
+        let left = super::DisplayCoordinateMap {
+            logical_x: 0.0, logical_y: 0.0, logical_width: 1920.0, logical_height: 1080.0,
+            physical: super::MonitorBounds { x: 0, y: 0, width: 1920, height: 1080 },
+        };
+        let right = super::DisplayCoordinateMap {
+            logical_x: 1920.0, logical_y: 0.0, logical_width: 1280.0, logical_height: 720.0,
+            physical: super::MonitorBounds { x: 1920, y: 0, width: 2560, height: 1440 },
+        };
+        let selection = super::DesktopSelection { x: 1600, y: 200, width: 1200, height: 600 };
+        assert_eq!(
+            super::logical_selection_for_display(selection, &left).unwrap(),
+            Some(super::LogicalSelectionRect { x: 1600.0, y: 200.0, width: 320.0, height: 600.0 })
+        );
+        assert_eq!(
+            super::logical_selection_for_display(selection, &right).unwrap(),
+            Some(super::LogicalSelectionRect { x: 0.0, y: 100.0, width: 440.0, height: 300.0 })
+        );
+    }
+
+    #[test]
+    fn desktop_selection_has_no_overlay_segment_on_uncovered_display() {
+        let map = super::DisplayCoordinateMap {
+            logical_x: 0.0, logical_y: 0.0, logical_width: 1920.0, logical_height: 1080.0,
+            physical: super::MonitorBounds { x: 0, y: 0, width: 1920, height: 1080 },
+        };
+        let selection = super::DesktopSelection { x: 2200, y: 100, width: 300, height: 400 };
+        assert_eq!(super::logical_selection_for_display(selection, &map).unwrap(), None);
+    }
 
     #[test]
     fn capture_window_drag_can_extend_beyond_originating_display() {
