@@ -1,7 +1,7 @@
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use crossbeam_channel::Receiver;
-use gpui::{div, rgb, App, Context, IntoElement, Render, Window, WindowOptions};
+use gpui::{div, img, px, rgb, App, Context, IntoElement, Render, Window, WindowOptions};
 use gpui::prelude::*;
 use gpui_platform::application;
 use newtools_capture::{capture_primary_region, capture_primary_screen};
@@ -65,6 +65,7 @@ struct RootView {
     action_tasks: Vec<TaskHandle>,
     watch_status: String,
     capture_status: String,
+    latest_capture_path: Option<Arc<std::path::Path>>,
     region_x: u32,
     region_y: u32,
     region_width: u32,
@@ -278,6 +279,9 @@ impl Render for RootView {
                 gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
             ),
         };
+        let capture_preview = self.latest_capture_path.clone()
+            .map(|path| img(path).w(px(560.0)).into_any_element())
+            .unwrap_or_else(|| div().text_color(muted).child("完成截图后将在此显示预览").into_any_element());
         let (background, panel, border, foreground, muted, secondary, accent, panel_border) =
             if dark {
                 (
@@ -477,6 +481,7 @@ impl Render for RootView {
                                                 ),
                                         )
                                         .child(self.capture_status.clone())
+                                        .child(capture_preview)
                                         .child(
                                             div()
                                                 .text_xs()
@@ -704,6 +709,7 @@ fn main() {
                     action_tasks: Vec::new(),
                     watch_status: "监听已关闭".to_owned(),
                     capture_status: "尚未截图".to_owned(),
+                    latest_capture_path: None,
                     region_x: 0,
                     region_y: 0,
                     region_width: 640,
@@ -739,7 +745,11 @@ fn main() {
                                         view.watch_status = format!("监听启动失败：{}", message.trim_start_matches("clipboard-error:"));
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("capture-success:") => {
-                                        view.capture_status = format!("截图已保存：{}", message.trim_start_matches("capture-success:"));
+                                        let details = message.trim_start_matches("capture-success:");
+                                        if let Some((path, _)) = details.split_once(" · ") {
+                                            view.latest_capture_path = Some(PathBuf::from(path).into());
+                                        }
+                                        view.capture_status = format!("截图已保存：{details}");
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("capture-error:") => {
                                         view.capture_status = format!("截图失败：{}", message.trim_start_matches("capture-error:"));
