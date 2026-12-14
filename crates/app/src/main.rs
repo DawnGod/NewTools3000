@@ -4,7 +4,7 @@ use crossbeam_channel::Receiver;
 use gpui::{div, img, px, rgb, rgba, App, Context, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, KeyDownEvent, Point, Pixels, Render, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, AnyWindowHandle};
 use gpui::prelude::*;
 use gpui_platform::application;
-use newtools_capture::{capture_primary_region, capture_primary_screen, capture_window_by_id, list_capturable_windows, selection_rect_from_points, WindowInfo};
+use newtools_capture::{capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, list_capturable_monitors, list_capturable_windows, selection_rect_from_points, MonitorInfo, WindowInfo};
 use newtools_clipboard::{ClipboardEntry, ClipboardStore, set_clipboard_text, watch_clipboard_with_callback};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
 
@@ -70,6 +70,8 @@ struct RootView {
     latest_capture_path: Option<Arc<std::path::Path>>,
     capturable_windows: Vec<WindowInfo>,
     window_status: String,
+    capturable_monitors: Vec<MonitorInfo>,
+    monitor_status: String,
     region_x: u32,
     region_y: u32,
     region_width: u32,
@@ -231,6 +233,38 @@ impl RootView {
             RegionAxis::Width => self.region_width = if increase { self.region_width.saturating_add(STEP) } else { self.region_width.saturating_sub(STEP).max(1) },
             RegionAxis::Height => self.region_height = if increase { self.region_height.saturating_add(STEP) } else { self.region_height.saturating_sub(STEP).max(1) },
         }
+    }
+
+    fn refresh_monitors(&mut self) {
+        self.monitor_status = "正在枚举显示器…".to_owned();
+        let task = self.runtime.spawn("monitor-list", move |context| {
+            let message = match list_capturable_monitors() {
+                Ok(monitors) => match serde_json::to_string(&monitors) {
+                    Ok(json) => format!("monitor-list-success:{json}"),
+                    Err(error) => format!("monitor-list-error:{error}"),
+                },
+                Err(error) => format!("monitor-list-error:{error}"),
+            };
+            context.report_progress(1.0, message);
+        });
+        self.action_tasks.retain(|task| !task.is_finished());
+        self.action_tasks.push(task);
+    }
+
+    fn start_monitor_capture(&mut self, monitor_id: u32) {
+        self.capture_status = format!("正在截取显示器 {monitor_id}…");
+        self.action_tasks.retain(|task| !task.is_finished());
+        let task = self.runtime.spawn("monitor-capture", move |context| {
+            let message = match capture_monitor_by_id(monitor_id) {
+                Ok(output) => format!(
+                    "capture-success:{} · {}×{} · {}",
+                    output.path.display(), output.width, output.height, output.monitor_name
+                ),
+                Err(error) => format!("capture-error:{error}"),
+            };
+            context.report_progress(1.0, message);
+        });
+        self.action_tasks.push(task);
     }
 
     fn refresh_windows(&mut self) {
@@ -667,6 +701,28 @@ impl Render for RootView {
                                                 ),
                                         )
                                         .child(
+                                            div().mt_3().p_4().rounded_lg().bg(background).border_1().border_color(panel_border).gap_3()
+                                                .child(div().flex().items_center().justify_between()
+                                                    .child("显示器")
+                                                    .child(div().id("refresh-capturable-monitors").px_3().py_2().rounded_md().bg(accent)
+                                                        .child("刷新显示器")
+                                                        .on_click(cx.listener(|this, _, _, cx| { this.refresh_monitors(); cx.notify(); }))))
+                                                .child(self.monitor_status.clone())
+                                                .when(self.capturable_monitors.is_empty(), |list| list.child(div().text_color(muted).child("未发现显示器信息，请刷新。")))
+                                                .children(self.capturable_monitors.iter().map(|monitor| {
+                                                    let id = monitor.id;
+                                                    div().p_3().rounded_md().bg(panel).border_1().border_color(panel_border).gap_1()
+                                                        .child(format!("{}{}", monitor.name, if monitor.is_primary { " · 主显示器" } else { "" }))
+                                                        .child(div().text_xs().text_color(muted).child(format!(
+                                                            "桌面位置 ({}, {}) · {}×{} · 缩放 {:.2}× · ID {}",
+                                                            monitor.x, monitor.y, monitor.width, monitor.height, monitor.scale_factor, monitor.id
+                                                        )))
+                                                        .child(div().id(format!("capture-monitor-{id}")).px_3().py_2().rounded_md().bg(accent)
+                                                            .child("截取此显示器")
+                                                            .on_click(cx.listener(move |this, _, _, cx| { this.start_monitor_capture(id); cx.notify(); })))
+                                                }))
+                                        )
+                                        .child(
                                              div().mt_3().p_4().rounded_lg().bg(background).border_1().border_color(panel_border).gap_3()
                                                  .child(div().flex().items_center().justify_between()
                                                      .child("窗口截图")
@@ -691,7 +747,7 @@ impl Render for RootView {
                                             div()
                                                 .text_xs()
                                                 .text_color(muted)
-                                                .child("当前版本支持全屏、坐标区域和应用窗口截图；拖拽选区、标注和滚动长截图仍在开发。"),
+                                                .child("当前版本支持主显示器全屏、坐标区域与拖拽选区截图，也支持枚举并单独捕获任意显示器和应用窗口；跨显示器统一拖拽、标注和滚动长截图仍在开发。"),
                                         ),
                                 )
                             })
@@ -919,6 +975,8 @@ fn main() {
                     latest_capture_path: None,
                     capturable_windows: Vec::new(),
                     window_status: "尚未刷新窗口列表".to_owned(),
+                    capturable_monitors: Vec::new(),
+                    monitor_status: "尚未刷新显示器列表".to_owned(),
                     region_x: 0,
                     region_y: 0,
                     region_width: 640,
@@ -928,6 +986,7 @@ fn main() {
                     view.start_clipboard_watch();
                 }
                 view.refresh_windows();
+                view.refresh_monitors();
 
                 cx.spawn(async move |this, cx| {
                     loop {
@@ -953,6 +1012,19 @@ fn main() {
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("clipboard-error:") => {
                                         view.watch_status = format!("监听启动失败：{}", message.trim_start_matches("clipboard-error:"));
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("monitor-list-success:") => {
+                                        let json = message.trim_start_matches("monitor-list-success:");
+                                        match serde_json::from_str::<Vec<MonitorInfo>>(json) {
+                                            Ok(monitors) => {
+                                                view.monitor_status = format!("已发现 {} 台显示器", monitors.len());
+                                                view.capturable_monitors = monitors;
+                                            }
+                                            Err(error) => view.monitor_status = format!("解析显示器列表失败：{error}"),
+                                        }
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("monitor-list-error:") => {
+                                        view.monitor_status = format!("显示器枚举失败：{}", message.trim_start_matches("monitor-list-error:"));
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("window-list-success:") => {
                                         let json = message.trim_start_matches("window-list-success:");
