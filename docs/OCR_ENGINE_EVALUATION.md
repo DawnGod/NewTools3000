@@ -26,7 +26,7 @@
 2. `ocr-rs` 提供 `OcrEngine::new(...)` 和 `recognize(...)` 高层接口，识别结果含文本、置信度与边界框；混合横排/竖排文本有按调用启用的旋转识别模式。
 3. `ocr-rs` 的文档说明 CPU 预编译 MNN 库在兼容平台可自动使用；Windows GNU 目标有额外 MinGW 运行库注意事项。本项目当前 CI 使用 Windows MSVC，因此必须以本仓库真实 Windows CI 构建为准，不能把 docs.rs Linux 构建视为 Windows 兼容证明。
 4. `ocr-rs` 与 PaddleOCR 项目采用 Apache-2.0。模型文件必须逐个固定来源和版本，并核对对应模型卡/发布包许可证；不得仅凭模型家族名称推断每个下载文件许可。
-5. Windows CI 已确认上游 MNN 预编译 ZIP 可用 `tar.exe` 解压，但静态包的 `/MT` 与项目 `/MD` CRT 不兼容；当前改用 MNN 动态库路径并将 DLL 纳入 CI 产物验证。运行时依赖、最终体积、macOS/Linux ABI 兼容性仍待验证。
+5. Windows CI 已确认上游 MNN 预编译 ZIP 可用 `tar.exe` 解压；CI 对归档文件固定 SHA-256（`24166165…1ab91a`）校验。静态包的 `/MT` 与项目 `/MD` CRT 不兼容；当前改用 MNN 动态库路径并将 DLL 纳入 CI 产物验证。运行时依赖、最终体积、macOS/Linux ABI 兼容性仍待验证。
 6. 当前没有经过本项目真实截图语料评估的准确率、延迟或内存数据。上游 benchmark 不等于本项目设备上的体验承诺。
 
 ## 集成约束

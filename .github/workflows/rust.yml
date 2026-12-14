@@ -28,6 +28,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path $extractRoot | Out-Null
           curl.exe --fail --location --retry 3 --output $archive $assetUrl
           if ($LASTEXITCODE -ne 0) { throw "Failed to download the pinned MNN prebuilt archive" }
+          $expectedSha256 = "24166165d7451423aef3ebe6694651bad117bcdfc32261652b8f8275961ab91a"
+          $actualSha256 = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha256 -ne $expectedSha256) { throw "MNN prebuilt archive SHA-256 mismatch: $actualSha256" }
           tar.exe -xf $archive -C $extractRoot
           if ($LASTEXITCODE -ne 0) { throw "Failed to extract the MNN prebuilt archive" }
           $mnnRoot = Join-Path $extractRoot "mnn-dev-windows-x86_64"
