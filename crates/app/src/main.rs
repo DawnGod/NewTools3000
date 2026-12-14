@@ -120,9 +120,9 @@ impl Render for SelectionOverlay {
                 let point = (event.position.x.as_f32(), event.position.y.as_f32());
                 begin_coordinator.update(cx, |state, cx| {
                     if state.ready && !state.finished && !state.session.is_active() {
-                        if let Err(error) = state.session.begin(display_index, point) {
-                            this.runtime.report_external(format!("capture-error:{error}"));
-                        }
+                        // Ignore an invalid down event; the user can retry
+                        // without tearing down the prepared overlay windows.
+                        let _ = state.session.begin(display_index, point);
                         cx.notify();
                     }
                 });
@@ -131,9 +131,9 @@ impl Render for SelectionOverlay {
                 let point = (event.position.x.as_f32(), event.position.y.as_f32());
                 move_coordinator.update(cx, |state, cx| {
                     if state.ready && !state.finished && state.session.is_active() {
-                        if let Err(error) = state.session.update(display_index, point) {
-                            this.runtime.report_external(format!("capture-error:{error}"));
-                        }
+                        // Retain the last valid point if a transient native
+                        // event falls outside representable desktop coordinates.
+                        let _ = state.session.update(display_index, point);
                         cx.notify();
                     }
                 });
@@ -217,6 +217,7 @@ impl Render for SelectionOverlay {
                     if let Some(root) = main_window.downcast::<RootView>() {
                         let _ = root.update(cx, |root, main, cx| {
                             root.capture_status = "截图选区已取消".to_owned();
+                            root.main_window_handle = None;
                             main.activate_window();
                             cx.notify();
                         });
@@ -460,6 +461,7 @@ impl RootView {
                             if let Some(root) = main_for_task.downcast::<RootView>() {
                                 let _ = root.update(cx, |root, main, cx| {
                                     root.capture_status = format!("创建多显示器遮罩失败：{error}");
+                                    root.main_window_handle = None;
                                     main.activate_window();
                                     cx.notify();
                                 });
