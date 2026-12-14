@@ -167,6 +167,13 @@ fn move_text_selection(state: &mut AnnotationTextInputState, direction: Option<b
     state.marked_range = None;
 }
 
+fn clear_text_input(state: &mut AnnotationTextInputState) {
+    state.text.clear();
+    state.selection = 0..0;
+    state.selection_reversed = false;
+    state.marked_range = None;
+}
+
 fn delete_text_selection(state: &mut AnnotationTextInputState, backward: bool) {
     let length = utf16_len(&state.text);
     let (start, end) = if state.selection.start != state.selection.end {
@@ -499,6 +506,7 @@ fn theme_label(theme: ThemeMode) -> &'static str {
 impl RootView {
 
     fn reset_annotation_for_new_capture(&mut self) {
+        self.annotation_text_armed = false;
         if let Ok(mut state) = self.annotation_editor.lock() {
             *state = None;
         }
@@ -513,6 +521,7 @@ impl RootView {
     }
 
     fn open_annotation_editor(&mut self) {
+        self.annotation_text_armed = false;
         let Some(path) = self.latest_capture_path.as_ref().map(|path| path.as_ref().to_path_buf()) else {
             self.annotation_status = "请先完成一张截图，再打开标注编辑器".to_owned();
             return;
@@ -557,6 +566,7 @@ impl RootView {
     }
 
     fn set_annotation_tool(&mut self, tool: AnnotationTool) {
+        self.annotation_text_armed = false;
         match self.annotation_editor.lock() {
             Ok(mut state) => match state.as_mut() {
                 Some(editor) => {
@@ -579,6 +589,13 @@ impl RootView {
 
     fn annotation_text_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
+        if key.eq_ignore_ascii_case("escape") && self.annotation_text_armed {
+            self.annotation_text_armed = false;
+            self.annotation_status = "已取消文字放置".to_owned();
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         let modifiers = event.keystroke.modifiers;
         let shift = modifiers.shift;
         let command = modifiers.control || modifiers.platform;
@@ -632,6 +649,13 @@ impl RootView {
             cx.notify();
             cx.stop_propagation();
         }
+    }
+
+    fn clear_annotation_text(&mut self) {
+        if let Ok(mut state) = self.annotation_text_input.lock() {
+            clear_text_input(&mut state);
+        }
+        self.annotation_status = "文字输入已清空".to_owned();
     }
 
     fn adjust_annotation_text_size(&mut self, increase: bool) {
@@ -1745,6 +1769,8 @@ impl Render for RootView {
                                                         })
                                                 )
                                                 .child(div().flex().items_center().gap_2()
+                                                    .child(div().id("annotation-text-clear").px_3().py_2().rounded_md().bg(panel_border).child("清空文字")
+                                                        .on_click(cx.listener(|this, _, _, cx| { this.clear_annotation_text(); cx.notify(); })))
                                                     .child("文字字号")
                                                     .child(div().id("annotation-text-size-minus").px_3().py_2().rounded_md().bg(panel_border).child("−")
                                                         .on_click(cx.listener(|this, _, _, cx| { this.adjust_annotation_text_size(false); cx.notify(); })))
@@ -2308,6 +2334,21 @@ mod annotation_text_input_tests {
         state.selection = 0..1;
         delete_text_selection(&mut state, false);
         assert!(state.text.is_empty());
+    }
+
+    #[test]
+    fn clearing_text_resets_selection_and_ime_marked_range() {
+        let mut state = AnnotationTextInputState {
+            text: "输入中的文字".to_owned(),
+            selection: 2..4,
+            selection_reversed: true,
+            marked_range: Some(2..4),
+        };
+        clear_text_input(&mut state);
+        assert!(state.text.is_empty());
+        assert_eq!(state.selection, 0..0);
+        assert!(!state.selection_reversed);
+        assert!(state.marked_range.is_none());
     }
 
     #[test]
