@@ -386,7 +386,7 @@ impl NewToolsApp {
     fn clipboard_page(&mut self, ui: &mut egui::Ui) {
         Self::page_heading(ui, "剪贴板历史", "本地保存最近复制的文本，支持固定、复制和删除。");
         ui.label(
-            RichText::new("隐私提醒：剪贴板可能包含密码、验证码和个人信息。记录默认关闭；启用后文本会保存在本机数据库中。")
+            RichText::new("隐私提醒：剪贴板可能包含密码、验证码和个人信息。记录默认关闭；启用后文本会以明文保存在本机 SQLite 数据库中，当前不会自动识别或排除密码内容。")
                 .size(11.0)
                 .color(theme::AMBER),
         );
