@@ -324,6 +324,7 @@ impl RootView {
         }
         self.annotation_dimensions = None;
         self.annotation_preview_path = None;
+        self.annotation_preview_generation.fetch_add(1, Ordering::AcqRel);
         let editor_state = self.annotation_editor.clone();
         let task = self.runtime.spawn("annotation-open", move |context| {
             let result = AnnotationDocument::open(&path);
@@ -502,6 +503,7 @@ impl RootView {
                 }
             }
             self.annotation_status = "指针释放位置超出图片范围，已取消本次标注".to_owned();
+            self.render_annotation_preview();
             return;
         };
         let result = match self.annotation_editor.lock() {
