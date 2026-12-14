@@ -1,0 +1,12 @@
+[package]
+name = "newtools-search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+dirs = "6"
+fuzzy-matcher = "0.3"
+ignore = "0.4"
