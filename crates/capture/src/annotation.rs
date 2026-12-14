@@ -1,4 +1,4 @@
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use image::{Rgba, RgbaImage};
 
 /// A serializable-by-caller annotation operation in screenshot pixel coordinates.
@@ -46,8 +46,7 @@ pub fn annotate_capture(
 ) -> Result<super::CaptureOutput> {
     let source = source.as_ref();
     let mut image = image::open(source)
-        .map_err(anyhow::Error::from)
-        .map_err(|error| error.context(format!("无法读取待标注截图：{}", source.display())))?
+        .with_context(|| format!("无法读取待标注截图：{}", source.display()))?
         .to_rgba8();
     apply_annotations(&mut image, annotations)?;
     super::save_capture(image, "标注截图".to_owned())
