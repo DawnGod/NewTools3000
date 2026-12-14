@@ -434,11 +434,10 @@ impl NewToolsApp {
         ui.add_space(12.0);
         egui::ScrollArea::vertical().show(ui, |ui| {
             for entry in self.clipboard_entries.clone() {
-                let preview: String = entry.text.chars().take(180).collect();
-                let preview = if entry.text.chars().count() > 180 {
-                    format!("{preview}…")
+                let preview = if entry.text_length > 180 {
+                    format!("{}…", entry.preview.chars().take(180).collect::<String>())
                 } else {
-                    preview
+                    entry.preview.clone()
                 };
                 egui::Frame::new()
                     .fill(theme::PANEL)
@@ -469,9 +468,14 @@ impl NewToolsApp {
                                     }
                                 }
                                 if ui.small_button("复制").clicked() {
-                                    match set_clipboard_text(&entry.text) {
-                                        Ok(()) => self.clipboard_status = "已复制到系统剪贴板".to_owned(),
-                                        Err(error) => self.clipboard_status = format!("复制失败：{error}"),
+                                    if let Some(path) = &self.clipboard_store_path {
+                                        match ClipboardStore::open(path).and_then(|store| store.get_text(entry.id)) {
+                                            Ok(text) => match set_clipboard_text(&text) {
+                                                Ok(()) => self.clipboard_status = "已复制到系统剪贴板".to_owned(),
+                                                Err(error) => self.clipboard_status = format!("复制失败：{error}"),
+                                            },
+                                            Err(error) => self.clipboard_status = format!("读取记录失败：{error}"),
+                                        }
                                     }
                                 }
                             });
