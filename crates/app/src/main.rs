@@ -116,7 +116,7 @@ impl Render for SelectionOverlay {
         div()
             .size_full()
             .bg(rgba(0x990b1220))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+            .on_mouse_down(MouseButton::Left, cx.listener(move |_this, event: &MouseDownEvent, _window, cx| {
                 let point = (event.position.x.as_f32(), event.position.y.as_f32());
                 begin_coordinator.update(cx, |state, cx| {
                     if state.ready && !state.finished && !state.session.is_active() {
@@ -127,7 +127,7 @@ impl Render for SelectionOverlay {
                     }
                 });
             }))
-            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
+            .on_mouse_move(cx.listener(move |_this, event: &MouseMoveEvent, _window, cx| {
                 let point = (event.position.x.as_f32(), event.position.y.as_f32());
                 move_coordinator.update(cx, |state, cx| {
                     if state.ready && !state.finished && state.session.is_active() {
