@@ -24,12 +24,12 @@ pub struct ModuleInfo {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModuleStatus {
-    EnginePending,
+    Available,\n    EnginePending,
     NeedsWindowsBackend,
 }
 
 pub const MODULES: &[ModuleInfo] = &[
-    ModuleInfo { page: Page::Search, icon: "⌕", title: "极速搜索", subtitle: "文件、应用、命令与书签", status: ModuleStatus::EnginePending },
+    ModuleInfo { page: Page::Search, icon: "⌕", title: "极速搜索", subtitle: "文件与文件夹模糊搜索", status: ModuleStatus::Available },
     ModuleInfo { page: Page::Clipboard, icon: "▤", title: "剪贴板历史", subtitle: "持久化记录、分组与快速粘贴", status: ModuleStatus::EnginePending },
     ModuleInfo { page: Page::Capture, icon: "▣", title: "截图与录屏", subtitle: "区域捕获、标注、录制与工作室", status: ModuleStatus::NeedsWindowsBackend },
     ModuleInfo { page: Page::Ocr, icon: "文", title: "OCR 与翻译", subtitle: "离线识别、文本提取与原位翻译", status: ModuleStatus::EnginePending },
