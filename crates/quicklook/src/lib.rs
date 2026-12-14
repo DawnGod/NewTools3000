@@ -136,11 +136,11 @@ pub fn inspect_file(path: PathBuf) -> Result<PreviewDocument> {
         FileKind::Image => {
             let mut reader = image::ImageReader::open(&path).context("无法打开图片文件")?;
             reader = reader.with_guessed_format().context("无法识别图片格式")?;
-            reader.limits(image::Limits {
-                max_image_width: Some(MAX_IMAGE_DIMENSION),
-                max_image_height: Some(MAX_IMAGE_DIMENSION),
-                max_alloc: Some(MAX_IMAGE_DECODE_BYTES),
-            });
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(MAX_IMAGE_DIMENSION);
+            limits.max_image_height = Some(MAX_IMAGE_DIMENSION);
+            limits.max_alloc = Some(MAX_IMAGE_DECODE_BYTES);
+            reader.limits(limits);
             let decoded = reader.decode().context("图片解码失败或超出安全尺寸限制")?;
             let (width, height) = (decoded.width(), decoded.height());
             if u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS {
