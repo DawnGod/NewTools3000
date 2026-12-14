@@ -1,6 +1,3 @@
-        let capture_preview = self.latest_capture_path.clone()
-            .map(|path| img(path).w(px(560.0)).into_any_element())
-            .unwrap_or_else(|| div().text_color(muted).child("完成截图后将在此显示预览").into_any_element());
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use crossbeam_channel::Receiver;
@@ -294,6 +291,9 @@ impl Render for RootView {
                     rgb(0x667085), rgb(0x475467), rgb(0xe6ebf2), rgb(0xe1e6ee),
                 )
             };
+        let capture_preview = self.latest_capture_path.clone()
+            .map(|path| img(path).w(px(560.0)).into_any_element())
+            .unwrap_or_else(|| div().text_color(muted).child("完成截图后将在此显示预览").into_any_element());
         div()
             .flex()
             .flex_col()
