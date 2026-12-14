@@ -166,8 +166,31 @@ impl DesktopSelectionSession {
     }
 
     fn map_local_point(&self, display_index: usize, point: (f32, f32)) -> Result<DesktopPoint> {
-        let map = self.maps.get(display_index).context("选区事件来自未知显示器")?;
-        desktop_point_from_capture_window_local(point, map)
+        let source = self.maps.get(display_index).context("选区事件来自未知显示器")?;
+        if !point.0.is_finite() || !point.1.is_finite() {
+            bail!("拖拽窗口坐标不是有效数字");
+        }
+        // A captured pointer may keep delivering events to the originating
+        // window after crossing onto a monitor with a different DPI. Convert
+        // its local point to global logical desktop coordinates first, then
+        // select the physical scale map that actually owns that desktop point.
+        let global = (source.logical_x + point.0, source.logical_y + point.1);
+        if !global.0.is_finite() || !global.1.is_finite() {
+            bail!("拖拽窗口逻辑桌面坐标溢出");
+        }
+        let has_display = self.maps.iter().any(|map| {
+            global.0 >= map.logical_x
+                && global.1 >= map.logical_y
+                && global.0 <= map.logical_x + map.logical_width
+                && global.1 <= map.logical_y + map.logical_height
+        });
+        if has_display {
+            map_logical_point(global, &self.maps)
+        } else {
+            // Virtual desktop gaps have no owning monitor. Preserve continuous
+            // dragging by extrapolating with the source display's scale there.
+            desktop_point_from_capture_window_local(point, source)
+        }
     }
 
     pub fn begin(&mut self, display_index: usize, point: (f32, f32)) -> Result<()> {
@@ -973,6 +996,36 @@ mod tests {
             x: 1600, y: 200, width: 1200, height: 400,
         });
         assert!(!session.is_active());
+    }
+
+    #[test]
+    fn desktop_session_uses_destination_dpi_when_source_window_keeps_pointer_capture() {
+        let maps = vec![
+            super::DisplayCoordinateMap {
+                logical_x: 0.0, logical_y: 0.0, logical_width: 1920.0, logical_height: 1080.0,
+                physical: super::MonitorBounds { x: 0, y: 0, width: 1920, height: 1080 },
+            },
+            super::DisplayCoordinateMap {
+                logical_x: 1920.0, logical_y: 0.0, logical_width: 1280.0, logical_height: 720.0,
+                physical: super::MonitorBounds { x: 1920, y: 0, width: 2560, height: 1440 },
+            },
+        ];
+        // First path: the OS keeps sending movement to the primary overlay;
+        // its local x coordinate travels beyond the primary window bounds.
+        let mut captured_source = super::DesktopSelectionSession::new(maps.clone()).unwrap();
+        captured_source.begin(0, (1600.0, 200.0)).unwrap();
+        captured_source.update(0, (2140.0, 300.0)).unwrap();
+        assert_eq!(captured_source.finish().unwrap(), super::DesktopSelection {
+            x: 1600, y: 200, width: 760, height: 400,
+        });
+
+        // Second path: the pointer event is routed to the secondary overlay.
+        let mut routed_target = super::DesktopSelectionSession::new(maps).unwrap();
+        routed_target.begin(0, (1600.0, 200.0)).unwrap();
+        routed_target.update(1, (220.0, 300.0)).unwrap();
+        assert_eq!(routed_target.finish().unwrap(), super::DesktopSelection {
+            x: 1600, y: 200, width: 760, height: 400,
+        });
     }
 
     #[test]
