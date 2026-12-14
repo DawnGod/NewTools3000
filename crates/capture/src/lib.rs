@@ -233,6 +233,56 @@ fn map_logical_point(point: (f32, f32), maps: &[DisplayCoordinateMap]) -> Result
     Ok(DesktopPoint { x: x.round() as i32, y: y.round() as i32 })
 }
 
+/// Converts points relative to one capture window into physical desktop
+/// coordinates. Endpoints intentionally may lie outside the source display:
+/// native pointer capture keeps reporting drag coordinates relative to the
+/// originating window while the pointer crosses monitor boundaries.
+pub fn desktop_point_from_capture_window_local(
+    point: (f32, f32),
+    map: &DisplayCoordinateMap,
+) -> Result<DesktopPoint> {
+    if !point.0.is_finite()
+        || !point.1.is_finite()
+        || !map.logical_x.is_finite()
+        || !map.logical_y.is_finite()
+        || !map.logical_width.is_finite()
+        || !map.logical_height.is_finite()
+        || map.logical_width <= 0.0
+        || map.logical_height <= 0.0
+        || map.physical.width == 0
+        || map.physical.height == 0
+        || map.physical.width > i32::MAX as u32
+        || map.physical.height > i32::MAX as u32
+    {
+        bail!("拖拽窗口坐标映射无效");
+    }
+
+    let x = map.physical.x as f64
+        + point.0 as f64 * map.physical.width as f64 / map.logical_width as f64;
+    let y = map.physical.y as f64
+        + point.1 as f64 * map.physical.height as f64 / map.logical_height as f64;
+    if !x.is_finite() || !y.is_finite()
+        || x < i32::MIN as f64 || x > i32::MAX as f64
+        || y < i32::MIN as f64 || y > i32::MAX as f64
+    {
+        bail!("拖拽窗口坐标转换溢出");
+    }
+    Ok(DesktopPoint { x: x.round() as i32, y: y.round() as i32 })
+}
+
+/// Converts a drag in the originating capture window into a desktop-wide
+/// physical selection. The end point may be beyond that window's display.
+pub fn desktop_selection_from_capture_window_points(
+    start: (f32, f32),
+    end: (f32, f32),
+    map: &DisplayCoordinateMap,
+) -> Result<DesktopSelection> {
+    desktop_selection_from_points(
+        desktop_point_from_capture_window_local(start, map)?,
+        desktop_point_from_capture_window_local(end, map)?,
+    )
+}
+
 /// Converts GPUI desktop-space endpoints to XCap physical desktop coordinates.
 /// Each endpoint is mapped using the scale ratio of the display it belongs to.
 pub fn desktop_selection_from_logical_points(
@@ -633,6 +683,46 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn capture_window_drag_can_extend_beyond_originating_display() {
+        let map = super::DisplayCoordinateMap {
+            logical_x: 0.0,
+            logical_y: 0.0,
+            logical_width: 1920.0,
+            logical_height: 1080.0,
+            physical: super::MonitorBounds { x: 0, y: 0, width: 1920, height: 1080 },
+        };
+        let selection = super::desktop_selection_from_capture_window_points(
+            (1600.0, 300.0),
+            (2400.0, 900.0),
+            &map,
+        ).unwrap();
+        assert_eq!(
+            selection,
+            super::DesktopSelection { x: 1600, y: 300, width: 800, height: 600 }
+        );
+    }
+
+    #[test]
+    fn capture_window_drag_supports_negative_coordinates_on_left_and_top() {
+        let map = super::DisplayCoordinateMap {
+            logical_x: 0.0,
+            logical_y: 0.0,
+            logical_width: 1920.0,
+            logical_height: 1080.0,
+            physical: super::MonitorBounds { x: 0, y: 0, width: 3840, height: 2160 },
+        };
+        let selection = super::desktop_selection_from_capture_window_points(
+            (100.0, 100.0),
+            (-200.0, -50.0),
+            &map,
+        ).unwrap();
+        assert_eq!(
+            selection,
+            super::DesktopSelection { x: -400, y: -100, width: 600, height: 300 }
+        );
+    }
 
     #[test]
     fn matches_displays_by_geometry_and_per_monitor_scale_not_order() {
