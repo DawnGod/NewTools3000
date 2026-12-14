@@ -195,11 +195,17 @@ impl Render for SelectionOverlay {
                                         DesktopPoint { x: selection.x, y: selection.y },
                                         DesktopPoint { x, y },
                                     ) {
-                                        Ok(output) => format!(
-                                            "selection-capture-success:{} · {}×{} · {}",
-                                            output.path.display(), output.width, output.height, output.monitor_name
-                                        ),
-                                        Err(error) => format!("selection-capture-error:{error}"),
+                                        Ok(output) => {
+                                            tracing::info!(path = %output.path.display(), width = output.width, height = output.height, "Saved desktop selection screenshot");
+                                            format!(
+                                                "selection-capture-success:{} · {}×{} · {}",
+                                                output.path.display(), output.width, output.height, output.monitor_name
+                                            )
+                                        }
+                                        Err(error) => {
+                                            tracing::error!(%error, "Failed to capture desktop selection");
+                                            format!("selection-capture-error:{error}")
+                                        },
                                     },
                                     _ => "selection-capture-error:选区坐标溢出".to_owned(),
                                 };
