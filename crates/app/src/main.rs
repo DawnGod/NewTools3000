@@ -4,7 +4,7 @@ use crossbeam_channel::Receiver;
 use gpui::{div, rgb, App, Context, IntoElement, Render, Window, WindowOptions};
 use gpui::prelude::*;
 use gpui_platform::application;
-use newtools_capture::capture_primary_screen;
+use newtools_capture::{capture_primary_region, capture_primary_screen};
 use newtools_clipboard::{ClipboardEntry, ClipboardStore, set_clipboard_text, watch_clipboard_with_callback};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
 
@@ -65,10 +65,17 @@ struct RootView {
     action_tasks: Vec<TaskHandle>,
     watch_status: String,
     capture_status: String,
+    region_x: u32,
+    region_y: u32,
+    region_width: u32,
+    region_height: u32,
 }
 
 #[derive(Clone, Copy)]
 enum ClipboardAction { Copy(i64), Pin(i64, bool), Delete(i64), ClearUnpinned }
+
+#[derive(Clone, Copy)]
+enum RegionAxis { X, Y, Width, Height }
 
 fn theme_label(theme: ThemeMode) -> &'static str {
     match theme {
@@ -109,6 +116,30 @@ impl RootView {
         }
         self.watch_task_id = None;
         self.watch_status = "监听已关闭".to_owned();
+    }
+
+    fn adjust_region(&mut self, axis: RegionAxis, increase: bool) {
+        const STEP: u32 = 50;
+        match axis {
+            RegionAxis::X => self.region_x = if increase { self.region_x.saturating_add(STEP) } else { self.region_x.saturating_sub(STEP) },
+            RegionAxis::Y => self.region_y = if increase { self.region_y.saturating_add(STEP) } else { self.region_y.saturating_sub(STEP) },
+            RegionAxis::Width => self.region_width = if increase { self.region_width.saturating_add(STEP) } else { self.region_width.saturating_sub(STEP).max(1) },
+            RegionAxis::Height => self.region_height = if increase { self.region_height.saturating_add(STEP) } else { self.region_height.saturating_sub(STEP).max(1) },
+        }
+    }
+
+    fn start_region_capture(&mut self) {
+        let (x, y, width, height) = (self.region_x, self.region_y, self.region_width, self.region_height);
+        self.action_tasks.retain(|task| !task.is_finished());
+        self.capture_status = format!("正在截取区域 ({x}, {y}) {width}×{height}…");
+        let task = self.runtime.spawn("screen-region-capture", move |context| {
+            let message = match capture_primary_region(x, y, width, height) {
+                Ok(output) => format!("capture-success:{} · {}×{} · {}", output.path.display(), output.width, output.height, output.monitor_name),
+                Err(error) => format!("capture-error:{error}"),
+            };
+            context.report_progress(1.0, message);
+        });
+        self.action_tasks.push(task);
     }
 
     fn start_screen_capture(&mut self) {
@@ -615,6 +646,10 @@ fn main() {
                     action_tasks: Vec::new(),
                     watch_status: "监听已关闭".to_owned(),
                     capture_status: "尚未截图".to_owned(),
+                    region_x: 0,
+                    region_y: 0,
+                    region_width: 640,
+                    region_height: 360,
                 };
                 if view.config.clipboard_history_enabled {
                     view.start_clipboard_watch();
