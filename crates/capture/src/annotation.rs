@@ -37,6 +37,15 @@ pub enum Annotation {
         value: u8,
         color: [u8; 4],
     },
+    /// Multi-line text rendered with system-font discovery and script fallback.
+    Text {
+        x: u32,
+        y: u32,
+        text: String,
+        font_size: u16,
+        max_width: u32,
+        color: [u8; 4],
+    },
 }
 
 /// An editable, non-destructive annotation document with undo/redo history.
@@ -136,30 +145,39 @@ pub fn annotate_capture(
 
 /// Validate the complete annotation batch before mutating the screenshot.
 pub fn apply_annotations(image: &mut RgbaImage, annotations: &[Annotation]) -> Result<()> {
+    // Validate the whole batch before allocating font resources or mutating pixels.
     for annotation in annotations {
         validate_annotation(image, annotation)?;
     }
+
+    let has_text = annotations.iter().any(|annotation| matches!(annotation, Annotation::Text { .. }));
+    let mut text_renderer = has_text.then(|| (cosmic_text::FontSystem::new(), cosmic_text::SwashCache::new()));
+
     for annotation in annotations {
-        match *annotation {
+        match annotation {
             Annotation::Line { start, end, color, thickness } => {
-                draw_line(image, start, end, Rgba(color), thickness);
+                draw_line(image, *start, *end, Rgba(*color), *thickness);
             }
             Annotation::Rectangle { x, y, width, height, color, thickness } => {
-                let right = x + width - 1;
-                let bottom = y + height - 1;
-                draw_line(image, (x, y), (right, y), Rgba(color), thickness);
-                draw_line(image, (right, y), (right, bottom), Rgba(color), thickness);
-                draw_line(image, (right, bottom), (x, bottom), Rgba(color), thickness);
-                draw_line(image, (x, bottom), (x, y), Rgba(color), thickness);
+                let right = *x + *width - 1;
+                let bottom = *y + *height - 1;
+                draw_line(image, (*x, *y), (right, *y), Rgba(*color), *thickness);
+                draw_line(image, (right, *y), (right, bottom), Rgba(*color), *thickness);
+                draw_line(image, (right, bottom), (*x, bottom), Rgba(*color), *thickness);
+                draw_line(image, (*x, bottom), (*x, *y), Rgba(*color), *thickness);
             }
             Annotation::Arrow { start, end, color, thickness } => {
-                draw_arrow(image, start, end, Rgba(color), thickness);
+                draw_arrow(image, *start, *end, Rgba(*color), *thickness);
             }
             Annotation::Mosaic { x, y, width, height, block_size } => {
-                apply_mosaic(image, x, y, width, height, block_size);
+                apply_mosaic(image, *x, *y, *width, *height, *block_size);
             }
             Annotation::Number { center, value, color } => {
-                draw_number(image, center, value, Rgba(color));
+                draw_number(image, *center, *value, Rgba(*color));
+            }
+            Annotation::Text { x, y, text, font_size, max_width, color } => {
+                let (font_system, cache) = text_renderer.as_mut().expect("text renderer initialized");
+                draw_text(image, *x, *y, text, *font_size, *max_width, *color, font_system, cache)?;
             }
         }
     }
@@ -176,26 +194,26 @@ fn validate_annotation(image: &RgbaImage, annotation: &Annotation) -> Result<()>
     };
     let stroke_valid = |thickness: u32| (1..=64).contains(&thickness);
 
-    match *annotation {
+    match annotation {
         Annotation::Line { start, end, thickness, .. }
         | Annotation::Arrow { start, end, thickness, .. } => {
-            if !point_valid(start) || !point_valid(end) || !stroke_valid(thickness) {
+            if !point_valid(*start) || !point_valid(*end) || !stroke_valid(*thickness) {
                 bail!("标注线条坐标或笔画宽度无效");
             }
         }
         Annotation::Rectangle { x, y, width, height, thickness, .. } => {
-            if !rect_valid(x, y, width, height) || !stroke_valid(thickness) {
+            if !rect_valid(*x, *y, *width, *height) || !stroke_valid(*thickness) {
                 bail!("矩形标注范围或笔画宽度无效");
             }
         }
         Annotation::Mosaic { x, y, width, height, block_size } => {
-            if !rect_valid(x, y, width, height) || !(2..=256).contains(&block_size) {
+            if !rect_valid(*x, *y, *width, *height) || !(2..=256).contains(block_size) {
                 bail!("马赛克区域或像素块尺寸无效");
             }
         }
         Annotation::Number { center, value, .. } => {
             const RADIUS: u32 = 10;
-            if value == 0 || value > 99
+            if *value == 0 || *value > 99
                 || center.0 < RADIUS || center.1 < RADIUS
                 || center.0.checked_add(RADIUS).is_none_or(|right| right >= image_width)
                 || center.1.checked_add(RADIUS).is_none_or(|bottom| bottom >= image_height)
@@ -203,8 +221,91 @@ fn validate_annotation(image: &RgbaImage, annotation: &Annotation) -> Result<()>
                 bail!("序号标注必须为 1–99，且标记完整位于截图范围内");
             }
         }
+        Annotation::Text { x, y, text, font_size, max_width, color } => {
+            let line_count = text.lines().count();
+            if *x >= image_width || *y >= image_height
+                || text.trim().is_empty()
+                || text.len() > 16 * 1024
+                || text.chars().count() > 4096
+                || line_count > 128
+                || text.chars().any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
+                || !(8..=256).contains(font_size)
+                || *max_width == 0
+                || x.checked_add(*max_width).is_none_or(|right| right > image_width)
+                || color[3] == 0
+            {
+                bail!("文字标注内容、位置、字号或宽度无效");
+            }
+        }
     }
     Ok(())
+}
+
+
+/// Rasterize a text annotation through COSMIC Text. It performs shaping and
+/// system-font fallback, including complex scripts, before compositing glyph
+/// coverage into the screenshot.
+fn draw_text(
+    image: &mut RgbaImage,
+    x: u32,
+    y: u32,
+    text: &str,
+    font_size: u16,
+    max_width: u32,
+    color: [u8; 4],
+    font_system: &mut cosmic_text::FontSystem,
+    cache: &mut cosmic_text::SwashCache,
+) -> Result<()> {
+    let available_height = image.height().saturating_sub(y);
+    let size = f32::from(font_size);
+    let mut buffer = cosmic_text::Buffer::new(
+        font_system,
+        cosmic_text::Metrics::new(size, (size * 1.25).ceil()),
+    );
+    let mut buffer = buffer.borrow_with(font_system);
+    buffer.set_size(Some(max_width as f32), Some(available_height as f32));
+    buffer.set_text(text, &cosmic_text::Attrs::new(), cosmic_text::Shaping::Advanced);
+
+    let mut rendered_pixels = 0usize;
+    buffer.draw(cache, cosmic_text::Color::rgba(255, 255, 255, 255), |px, py, _, _, glyph_color| {
+        let Some(target_x) = i64::from(x).checked_add(i64::from(px)) else { return; };
+        let Some(target_y) = i64::from(y).checked_add(i64::from(py)) else { return; };
+        if target_x < 0 || target_y < 0
+            || target_x >= i64::from(image.width())
+            || target_y >= i64::from(image.height())
+        {
+            return;
+        }
+        let [red, green, blue, alpha] = glyph_color.as_rgba();
+        if alpha == 0 { return; }
+        let destination = image.get_pixel_mut(target_x as u32, target_y as u32);
+        composite_pixel(destination, [red, green, blue, alpha]);
+        rendered_pixels = rendered_pixels.saturating_add(1);
+    });
+
+    if rendered_pixels == 0 && !text.chars().all(char::is_whitespace) {
+        bail!("系统字体未能渲染文字标注；请确认系统已安装可用字体");
+    }
+    Ok(())
+}
+
+fn composite_pixel(destination: &mut Rgba<u8>, source: [u8; 4]) {
+    let source_alpha = u32::from(source[3]);
+    let destination_alpha = u32::from(destination[3]);
+    let inverse_source_alpha = 255 - source_alpha;
+    let output_alpha = source_alpha + (destination_alpha * inverse_source_alpha + 127) / 255;
+    if output_alpha == 0 {
+        *destination = Rgba([0, 0, 0, 0]);
+        return;
+    }
+    for channel in 0..3 {
+        let source_premultiplied = u32::from(source[channel]) * source_alpha;
+        let destination_premultiplied =
+            u32::from(destination[channel]) * destination_alpha * inverse_source_alpha / 255;
+        destination[channel] = ((source_premultiplied + destination_premultiplied + output_alpha / 2)
+            / output_alpha).min(255) as u8;
+    }
+    destination[3] = output_alpha.min(255) as u8;
 }
 
 fn draw_line(image: &mut RgbaImage, start: (u32, u32), end: (u32, u32), color: Rgba<u8>, thickness: u32) {
@@ -506,6 +607,18 @@ impl AnnotationEditor {
         self.render_preview()?.save(path.as_ref())
             .with_context(|| format!("无法写入标注预览：{}", path.as_ref().display()))
     }
+    /// Add a text label at a source-image coordinate. Rendering and export remain
+    /// non-destructive; callers should refresh the preview on a background worker.
+    pub fn add_text(&mut self, position: (u32, u32), text: String, font_size: u16, max_width: u32) -> Result<()> {
+        self.document.push(Annotation::Text {
+            x: position.0,
+            y: position.1,
+            text,
+            font_size,
+            max_width,
+            color: self.color,
+        })
+    }
     /// Export to a new PNG. Interactive apps should call this from a background worker.
     pub fn save(&self) -> Result<super::CaptureOutput> { self.document.save() }
 }
@@ -638,6 +751,50 @@ mod tests {
         assert!(super::AnnotationCanvasTransform::fit((10, 10), (0.0, 0.0, f32::INFINITY, 100.0)).is_err());
         assert_eq!(transform.map_point((f32::NAN, 10.0)), None);
         assert_eq!(transform.map_point((305.0 + 200.0, 100.0)), None);
+    }
+
+    #[test]
+    fn text_annotation_renders_into_the_image_and_respects_its_origin() {
+        let mut image = RgbaImage::from_pixel(320, 120, Rgba([0, 0, 0, 255]));
+        apply_annotations(&mut image, &[Annotation::Text {
+            x: 12,
+            y: 10,
+            text: "Screenshot text".to_owned(),
+            font_size: 28,
+            max_width: 280,
+            color: [255, 40, 20, 255],
+        }]).unwrap();
+        let changed = image.pixels().filter(|pixel| **pixel != Rgba([0, 0, 0, 255])).count();
+        assert!(changed > 10, "text rasterization should change visible pixels");
+        assert_eq!(image.get_pixel(0, 0), &Rgba([0, 0, 0, 255]));
+    }
+
+    #[test]
+    fn text_annotation_rejects_invalid_content_and_bounds_before_mutation() {
+        let mut image = RgbaImage::from_pixel(80, 60, Rgba([10, 20, 30, 255]));
+        let before = image.clone();
+        assert!(apply_annotations(&mut image, &[Annotation::Text {
+            x: 10, y: 10, text: "   ".to_owned(), font_size: 20, max_width: 40, color: [255, 255, 255, 255],
+        }]).is_err());
+        assert!(apply_annotations(&mut image, &[Annotation::Text {
+            x: 70, y: 10, text: "outside".to_owned(), font_size: 20, max_width: 20, color: [255, 255, 255, 255],
+        }]).is_err());
+        assert!(apply_annotations(&mut image, &[Annotation::Text {
+            x: 10, y: 10, text: "bad size".to_owned(), font_size: 7, max_width: 40, color: [255, 255, 255, 255],
+        }]).is_err());
+        assert_eq!(image, before);
+    }
+
+    #[test]
+    fn editor_can_add_text_as_a_non_destructive_history_operation() {
+        let mut editor = super::AnnotationEditor::new(super::AnnotationDocument::new(RgbaImage::new(240, 100)));
+        editor.set_color([20, 120, 240, 255]);
+        editor.add_text((8, 8), "A label".to_owned(), 18, 180).unwrap();
+        assert!(matches!(editor.document().operations().first(), Some(Annotation::Text { color: [20, 120, 240, 255], .. })));
+        assert!(editor.undo());
+        assert!(editor.document().operations().is_empty());
+        assert!(editor.redo());
+        assert_eq!(editor.document().operations().len(), 1);
     }
 
     #[test]

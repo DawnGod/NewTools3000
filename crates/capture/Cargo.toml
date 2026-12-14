@@ -10,4 +10,5 @@ anyhow.workspace = true
 serde.workspace = true
 dirs = "6"
 image = { version = "0.25", default-features = false, features = ["png"] }
+cosmic-text = { version = "=0.14.2", default-features = false, features = ["std", "swash"] }
 xcap = "=0.8.3"
