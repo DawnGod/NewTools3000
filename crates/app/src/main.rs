@@ -155,6 +155,9 @@ impl Render for SelectionOverlay {
                     cx.notify();
                     Some(result)
                 }).ok().flatten();
+                let Some(completed) = completed else {
+                    return;
+                };
                 let windows = this.coordinator.read(cx).windows.clone();
                 for handle in windows {
                     let _ = handle.update(cx, |_, overlay_window, _| overlay_window.remove_window());
@@ -162,9 +165,8 @@ impl Render for SelectionOverlay {
                 let main_window = this.main_window;
                 let _ = main_window.update(cx, |_, main, _| main.activate_window());
                 window.remove_window();
-                if let Some(result) = completed {
-                    match result {
-                        Ok(selection) => {
+                match completed {
+                    Ok(selection) => {
                             let runtime = this.runtime.clone();
                             std::thread::spawn(move || {
                                 std::thread::sleep(Duration::from_millis(150));
@@ -188,12 +190,14 @@ impl Render for SelectionOverlay {
                                 runtime.report_external(message);
                             });
                         }
-                        Err(error) => this.runtime.report_external(format!("capture-error:{error}")),
-                    }
+                    Err(error) => this.runtime.report_external(format!("capture-error:{error}")),
                 }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key.eq_ignore_ascii_case("escape") {
+                    if !this.coordinator.read(cx).ready {
+                        return;
+                    }
                     let windows = this.coordinator.read(cx).windows.clone();
                     this.coordinator.update(cx, |state, cx| {
                         state.session.cancel();
