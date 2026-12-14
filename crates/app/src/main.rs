@@ -581,6 +581,7 @@ impl RootView {
         self.annotation_text_armed = false;
         self.annotation_text_move_armed = false;
         self.annotation_selected_text = None;
+        self.annotation_text_position = None;
         let Some(path) = self.latest_capture_path.as_ref().map(|path| path.as_ref().to_path_buf()) else {
             self.annotation_status = "请先完成一张截图，再打开标注编辑器".to_owned();
             return;
