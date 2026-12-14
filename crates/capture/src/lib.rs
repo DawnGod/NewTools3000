@@ -255,12 +255,20 @@ pub fn logical_selection_for_display(
         || !map.logical_height.is_finite()
         || map.logical_width <= 0.0
         || map.logical_height <= 0.0
+        || !(map.logical_x + map.logical_width).is_finite()
+        || !(map.logical_y + map.logical_height).is_finite()
         || map.physical.width == 0
         || map.physical.height == 0
         || map.physical.width > i32::MAX as u32
         || map.physical.height > i32::MAX as u32
+        || map.physical.x.checked_add(map.physical.width as i32).is_none()
+        || map.physical.y.checked_add(map.physical.height as i32).is_none()
         || selection.width == 0
         || selection.height == 0
+        || i32::try_from(selection.width).is_err()
+        || i32::try_from(selection.height).is_err()
+        || selection.x.checked_add(selection.width as i32).is_none()
+        || selection.y.checked_add(selection.height as i32).is_none()
     {
         bail!("显示器选区映射参数无效");
     }
@@ -765,6 +773,25 @@ mod tests {
             super::logical_selection_for_display(selection, &right).unwrap(),
             Some(super::LogicalSelectionRect { x: 0.0, y: 100.0, width: 440.0, height: 300.0 })
         );
+    }
+
+    #[test]
+    fn desktop_selection_rejects_overflowing_display_or_selection_bounds() {
+        let valid = super::DisplayCoordinateMap {
+            logical_x: 0.0, logical_y: 0.0, logical_width: 1920.0, logical_height: 1080.0,
+            physical: super::MonitorBounds { x: 0, y: 0, width: 1920, height: 1080 },
+        };
+        let invalid_display = super::DisplayCoordinateMap {
+            physical: super::MonitorBounds { x: i32::MAX - 10, y: 0, width: 1920, height: 1080 },
+            ..valid
+        };
+        let selection = super::DesktopSelection { x: 0, y: 0, width: 100, height: 100 };
+        assert!(super::logical_selection_for_display(selection, &invalid_display).is_err());
+
+        let overflowing_selection = super::DesktopSelection {
+            x: i32::MAX - 10, y: 0, width: 100, height: 100,
+        };
+        assert!(super::logical_selection_for_display(overflowing_selection, &valid).is_err());
     }
 
     #[test]
