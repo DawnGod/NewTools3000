@@ -129,6 +129,78 @@ impl DesktopSelectionState {
     }
 }
 
+/// A desktop-wide selection session shared by all per-display overlay windows.
+/// Input coordinates are local to the display that received the pointer event;
+/// selection geometry and output segments are always kept in physical desktop space.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DesktopSelectionSession {
+    maps: Vec<DisplayCoordinateMap>,
+    state: DesktopSelectionState,
+}
+
+impl DesktopSelectionSession {
+    pub fn new(maps: Vec<DisplayCoordinateMap>) -> Result<Self> {
+        if maps.is_empty() {
+            bail!("没有可用于桌面选区的显示器映射");
+        }
+        for map in &maps {
+            if !map.logical_x.is_finite()
+                || !map.logical_y.is_finite()
+                || !map.logical_width.is_finite()
+                || !map.logical_height.is_finite()
+                || map.logical_width <= 0.0
+                || map.logical_height <= 0.0
+                || !(map.logical_x + map.logical_width).is_finite()
+                || !(map.logical_y + map.logical_height).is_finite()
+                || map.physical.width == 0
+                || map.physical.height == 0
+                || map.physical.width > i32::MAX as u32
+                || map.physical.height > i32::MAX as u32
+                || map.physical.x.checked_add(map.physical.width as i32).is_none()
+                || map.physical.y.checked_add(map.physical.height as i32).is_none()
+            {
+                bail!("桌面选区包含无效的显示器映射");
+            }
+        }
+        Ok(Self { maps, state: DesktopSelectionState::default() })
+    }
+
+    fn map_local_point(&self, display_index: usize, point: (f32, f32)) -> Result<DesktopPoint> {
+        let map = self.maps.get(display_index).context("选区事件来自未知显示器")?;
+        desktop_point_from_capture_window_local(point, map)
+    }
+
+    pub fn begin(&mut self, display_index: usize, point: (f32, f32)) -> Result<()> {
+        let point = self.map_local_point(display_index, point)?;
+        self.state.begin(point)
+    }
+
+    pub fn update(&mut self, display_index: usize, point: (f32, f32)) -> Result<()> {
+        let point = self.map_local_point(display_index, point)?;
+        self.state.update(point)
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.state.is_active()
+    }
+
+    pub fn selection(&self) -> Result<Option<DesktopSelection>> {
+        self.state.selection()
+    }
+
+    pub fn display_segments(&self) -> Result<Vec<(usize, LogicalSelectionRect)>> {
+        self.state.display_segments(&self.maps)
+    }
+
+    pub fn finish(&mut self) -> Result<DesktopSelection> {
+        self.state.finish()
+    }
+
+    pub fn cancel(&mut self) {
+        self.state.cancel();
+    }
+}
+
 /// A GPUI logical display rectangle paired with its XCap physical desktop bounds.
 /// Logical rectangles must be taken from the same GPUI display snapshot.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -846,6 +918,46 @@ mod tests {
             (0, super::LogicalSelectionRect { x: 1600.0, y: 200.0, width: 320.0, height: 600.0 }),
             (1, super::LogicalSelectionRect { x: 0.0, y: 100.0, width: 440.0, height: 300.0 }),
         ]);
+    }
+
+    #[test]
+    #[test]
+    fn desktop_session_accepts_pointer_events_from_secondary_display() {
+        let maps = vec![
+            super::DisplayCoordinateMap {
+                logical_x: 0.0, logical_y: 0.0, logical_width: 1920.0, logical_height: 1080.0,
+                physical: super::MonitorBounds { x: 0, y: 0, width: 1920, height: 1080 },
+            },
+            super::DisplayCoordinateMap {
+                logical_x: -1280.0, logical_y: -200.0, logical_width: 1280.0, logical_height: 720.0,
+                physical: super::MonitorBounds { x: -2560, y: -400, width: 2560, height: 1440 },
+            },
+        ];
+        let mut session = super::DesktopSelectionSession::new(maps).unwrap();
+        session.begin(1, (320.0, 150.0)).unwrap();
+        session.update(1, (1320.0, 650.0)).unwrap();
+        assert_eq!(session.selection().unwrap(), Some(super::DesktopSelection {
+            x: -1920, y: -100, width: 2000, height: 1000,
+        }));
+        assert_eq!(session.display_segments().unwrap().len(), 2);
+        assert_eq!(session.finish().unwrap(), super::DesktopSelection {
+            x: -1920, y: -100, width: 2000, height: 1000,
+        });
+        assert!(!session.is_active());
+    }
+
+    #[test]
+    fn desktop_session_rejects_unknown_display_and_invalid_maps() {
+        let mut session = super::DesktopSelectionSession::new(vec![super::DisplayCoordinateMap {
+            logical_x: 0.0, logical_y: 0.0, logical_width: 100.0, logical_height: 100.0,
+            physical: super::MonitorBounds { x: 0, y: 0, width: 100, height: 100 },
+        }]).unwrap();
+        assert!(session.begin(1, (1.0, 1.0)).is_err());
+        assert!(session.update(0, (2.0, 2.0)).is_err());
+        assert!(super::DesktopSelectionSession::new(vec![super::DisplayCoordinateMap {
+            logical_x: f32::NAN, logical_y: 0.0, logical_width: 100.0, logical_height: 100.0,
+            physical: super::MonitorBounds { x: 0, y: 0, width: 100, height: 100 },
+        }]).is_err());
     }
 
     #[test]
