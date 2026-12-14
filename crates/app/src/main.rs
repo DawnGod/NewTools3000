@@ -186,17 +186,17 @@ impl Render for SelectionOverlay {
                                         DesktopPoint { x, y },
                                     ) {
                                         Ok(output) => format!(
-                                            "capture-success:{} · {}×{} · {}",
+                                            "selection-capture-success:{} · {}×{} · {}",
                                             output.path.display(), output.width, output.height, output.monitor_name
                                         ),
-                                        Err(error) => format!("capture-error:{error}"),
+                                        Err(error) => format!("selection-capture-error:{error}"),
                                     },
-                                    _ => "capture-error:选区坐标溢出".to_owned(),
+                                    _ => "selection-capture-error:选区坐标溢出".to_owned(),
                                 };
                                 runtime.report_external(message);
                             });
                     }
-                    Err(error) => this.runtime.report_external(format!("capture-error:{error}")),
+                    Err(error) => this.runtime.report_external(format!("selection-capture-error:{error}")),
                 }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
@@ -1194,10 +1194,23 @@ fn main() {
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("window-list-error:") => {
                                         view.window_status = format!("窗口枚举失败：{}", message.trim_start_matches("window-list-error:"));
                                     }
-                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("capture-success:") => {
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("selection-capture-success:") => {
                                         if let Some(handle) = view.main_window_handle.take() {
                                             let _ = handle.update(cx, |_, window, _| window.activate_window());
                                         }
+                                        let details = message.trim_start_matches("selection-capture-success:");
+                                        if let Some((path, _)) = details.split_once(" · ") {
+                                            view.latest_capture_path = Some(PathBuf::from(path).into());
+                                        }
+                                        view.capture_status = format!("截图已保存：{details}");
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("selection-capture-error:") => {
+                                        if let Some(handle) = view.main_window_handle.take() {
+                                            let _ = handle.update(cx, |_, window, _| window.activate_window());
+                                        }
+                                        view.capture_status = format!("截图失败：{}", message.trim_start_matches("selection-capture-error:"));
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("capture-success:") => {
                                         let details = message.trim_start_matches("capture-success:");
                                         if let Some((path, _)) = details.split_once(" · ") {
                                             view.latest_capture_path = Some(PathBuf::from(path).into());
@@ -1205,9 +1218,6 @@ fn main() {
                                         view.capture_status = format!("截图已保存：{details}");
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("capture-error:") => {
-                                        if let Some(handle) = view.main_window_handle.take() {
-                                            let _ = handle.update(cx, |_, window, _| window.activate_window());
-                                        }
                                         view.capture_status = format!("截图失败：{}", message.trim_start_matches("capture-error:"));
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("clipboard-action:") => {
