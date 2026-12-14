@@ -93,6 +93,16 @@ impl CoreRuntime {
         self.receiver.clone()
     }
 
+    /// Publish a completion or error produced by an externally managed worker.
+    /// External workers use task id 0 so the UI can consume them through the same event stream.
+    pub fn report_external(&self, message: impl Into<String>) {
+        let _ = self.events.send(CoreEvent::TaskProgress {
+            id: 0,
+            fraction: 1.0,
+            message: message.into(),
+        });
+    }
+
     pub fn spawn<F>(&self, name: impl Into<String>, operation: F) -> TaskHandle
     where
         F: FnOnce(TaskContext) + Send + 'static,
