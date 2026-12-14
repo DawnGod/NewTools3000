@@ -73,17 +73,34 @@ fn map_logical_point(point: (f32, f32), maps: &[DisplayCoordinateMap]) -> Result
     if !point.0.is_finite() || !point.1.is_finite() {
         bail!("拖拽坐标不是有效数字");
     }
-    let map = maps.iter().find(|map| {
-        map.logical_width > 0.0 && map.logical_height > 0.0
-            && point.0 >= map.logical_x && point.1 >= map.logical_y
+    let mut matching = maps.iter().filter(|map| {
+        map.logical_x.is_finite()
+            && map.logical_y.is_finite()
+            && map.logical_width.is_finite()
+            && map.logical_height.is_finite()
+            && map.logical_width > 0.0
+            && map.logical_height > 0.0
+            && map.physical.width > 0
+            && map.physical.height > 0
+            && map.physical.x.checked_add(map.physical.width as i32).is_some()
+            && map.physical.y.checked_add(map.physical.height as i32).is_some()
+            && point.0 >= map.logical_x
+            && point.1 >= map.logical_y
             && point.0 <= map.logical_x + map.logical_width
             && point.1 <= map.logical_y + map.logical_height
-    }).context("鼠标位置不在任何可捕获显示器内")?;
-    let x_ratio = map.physical.width as f32 / map.logical_width;
-    let y_ratio = map.physical.height as f32 / map.logical_height;
-    let x = map.physical.x as f64 + ((point.0 - map.logical_x) as f64 * x_ratio as f64);
-    let y = map.physical.y as f64 + ((point.1 - map.logical_y) as f64 * y_ratio as f64);
-    if x < i32::MIN as f64 || x > i32::MAX as f64 || y < i32::MIN as f64 || y > i32::MAX as f64 {
+    });
+    let map = matching.next().context("鼠标位置不在任何可捕获显示器内")?;
+    if matching.next().is_some() {
+        bail!("鼠标位置同时匹配多个显示器，显示器坐标映射存在重叠");
+    }
+    let x_ratio = map.physical.width as f64 / map.logical_width as f64;
+    let y_ratio = map.physical.height as f64 / map.logical_height as f64;
+    let x = map.physical.x as f64 + (point.0 - map.logical_x) as f64 * x_ratio;
+    let y = map.physical.y as f64 + (point.1 - map.logical_y) as f64 * y_ratio;
+    if !x.is_finite() || !y.is_finite()
+        || x < i32::MIN as f64 || x > i32::MAX as f64
+        || y < i32::MIN as f64 || y > i32::MAX as f64
+    {
         bail!("显示器坐标转换溢出");
     }
     Ok(DesktopPoint { x: x.round() as i32, y: y.round() as i32 })
@@ -470,6 +487,15 @@ mod tests {
             super::desktop_selection_from_logical_points((-480.0, 100.0), (800.0, 700.0), &maps).unwrap(),
             super::DesktopSelection { x: -960, y: 200, width: 1760, height: 500 }
         );
+    }
+
+    #[test]
+    fn rejects_overlapping_logical_display_maps() {
+        let map = super::DisplayCoordinateMap {
+            logical_x: 0.0, logical_y: 0.0, logical_width: 100.0, logical_height: 100.0,
+            physical: super::MonitorBounds { x: 0, y: 0, width: 100, height: 100 },
+        };
+        assert!(super::desktop_selection_from_logical_points((10.0, 10.0), (90.0, 90.0), &[map, map]).is_err());
     }
 
     #[test]
