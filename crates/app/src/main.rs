@@ -943,6 +943,49 @@ impl Render for RootView {
         let capture_preview = self.latest_capture_path.clone()
             .map(|path| img(path).w(px(560.0)).into_any_element())
             .unwrap_or_else(|| div().text_color(muted).child("完成截图后将在此显示预览").into_any_element());
+        let annotation_canvas = match (
+            self.annotation_dimensions,
+            self.annotation_preview_path.clone().or_else(|| self.latest_capture_path.clone()),
+        ) {
+            (Some((source_width, source_height)), Some(path)) if source_width > 0 && source_height > 0 => {
+                let scale = (560.0_f32 / source_width as f32).min(680.0_f32 / source_height as f32);
+                let canvas_width = source_width as f32 * scale;
+                let canvas_height = source_height as f32 * scale;
+                let bounds_store = self.annotation_canvas_bounds.clone();
+                Some(
+                    div()
+                        .relative()
+                        .w(px(canvas_width))
+                        .h(px(canvas_height))
+                        .bg(rgb(0x080b10))
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                            this.annotation_pointer_down((event.position.x.as_f32(), event.position.y.as_f32()));
+                            cx.notify();
+                        }))
+                        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
+                            this.annotation_pointer_move((event.position.x.as_f32(), event.position.y.as_f32()));
+                            cx.notify();
+                        }))
+                        .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _window, cx| {
+                            this.annotation_pointer_up((event.position.x.as_f32(), event.position.y.as_f32()));
+                            cx.notify();
+                        }))
+                        .child(img(path).w(px(canvas_width)).h(px(canvas_height)))
+                        .child(
+                            canvas(
+                                move |bounds, _, _| { *bounds_store.borrow_mut() = Some(bounds); },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .w(px(canvas_width))
+                            .h(px(canvas_height)),
+                        )
+                )
+            }
+            _ => div().text_color(muted).child("打开当前截图后，此处显示可交互标注画布").into_any_element(),
+        };
         div()
             .flex()
             .flex_col()
@@ -1214,6 +1257,7 @@ impl Render for RootView {
                                                     .child(div().id("annotation-tool-number").px_3().py_2().rounded_md().bg(panel_border).child("序号")
                                                         .on_click(cx.listener(|this, _, _, cx| { this.set_annotation_tool(AnnotationTool::Number); cx.notify(); }))))
                                                 .child(self.annotation_status.clone())
+                                                .child(annotation_canvas.unwrap_or_else(|| div().text_color(muted).child("标注画布尚未准备好").into_any_element()))
                                         )
                                         .child(
                                             div()
