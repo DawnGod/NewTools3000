@@ -1,6 +1,8 @@
 use egui::{Align, Color32, Context, Layout, RichText, Sense, Stroke, Vec2};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle};
 use crossbeam_channel::Receiver;
+use newtools_search::{SearchOptions, SearchResult, SearchSummary, search_files};
+use std::sync::mpsc::{self, Receiver as SearchReceiver, TryRecvError};
 
 use crate::{modules::{self, ModuleStatus, Page}, theme};
 
@@ -49,7 +51,7 @@ impl eframe::App for NewToolsApp {
                 CoreEvent::TaskFailed { message, .. } => self.runtime_status = format!("后台任务失败：{message}"),
             }
         }
-        self.tasks.retain(|task| !task.is_finished());
+        let completion = self.search_receiver.as_ref().and_then(|receiver| match receiver.try_recv() {\n            Ok(result) => Some(result),\n            Err(TryRecvError::Disconnected) => Some(Err("搜索任务通道已关闭".to_owned())),\n            Err(TryRecvError::Empty) => None,\n        });\n        if let Some(result) = completion {\n            self.search_receiver = None;\n            match result {\n                Ok(summary) => {\n                    self.search_status = format!("扫描 {} 个条目，找到 {} 个匹配项{}", summary.scanned_entries, summary.results.len(), if summary.truncated { "（已截取前 100 项）" } else { "" });\n                    self.search_results = summary.results;\n                }\n                Err(error) => self.search_status = format!("搜索失败：{error}"),\n            }\n        }\n        self.tasks.retain(|task| !task.is_finished());
         self.top_bar(ctx);
         self.sidebar(ctx);
         egui::CentralPanel::default()
@@ -126,7 +128,7 @@ impl NewToolsApp {
     fn content(&mut self, ui: &mut egui::Ui) {
         match self.page {
             Page::Overview => self.overview(ui),
-            Page::Settings => self.settings(ui),
+            Page::Settings => self.settings(ui),\n            Page::Search => self.search_page(ui),
             page => self.module_page(ui, page),
         }
     }
@@ -191,7 +193,89 @@ impl NewToolsApp {
         if response.response.interact(Sense::click()).clicked() { self.page = module.page; }
     }
 
-    fn module_page(&mut self, ui: &mut egui::Ui, page: Page) {
+
+    fn start_search(&mut self) {
+        let query = self.search_query.trim().to_owned();
+        if query.is_empty() {
+            self.search_status = "请输入要查找的文件名或路径片段".to_owned();
+            return;
+        }
+
+        for task in &self.tasks {
+            task.cancel();
+        }
+        let (sender, receiver) = mpsc::channel();
+        self.search_receiver = Some(receiver);
+        self.search_results.clear();
+        self.search_status = "正在扫描用户目录…".to_owned();
+        let options = SearchOptions::user_locations();
+        self.tasks.push(self.runtime.spawn("File search", move |context| {
+            let result = search_files(&query, &options, || context.is_cancelled())
+                .map_err(|error| error.to_string());
+            let _ = sender.send(result);
+        }));
+    }
+
+    fn search_page(&mut self, ui: &mut egui::Ui) {
+        Self::page_heading(ui, "极速搜索", "在用户目录中查找文件和文件夹。搜索在后台执行，可随时取消。");
+        ui.horizontal(|ui| {
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.search_query)
+                    .hint_text("输入文件名、应用名或路径片段")
+                    .desired_width(480.0),
+            );
+            let enter = response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            if ui.button("搜索").clicked() || enter {
+                self.start_search();
+            }
+            if ui.button("取消").clicked() {
+                for task in &self.tasks {
+                    task.cancel();
+                }
+                self.search_status = "正在取消搜索…".to_owned();
+            }
+        });
+        ui.add_space(10.0);
+        ui.label(RichText::new(&self.search_status).size(12.0).color(theme::MUTED));
+        ui.add_space(12.0);
+
+        egui::Frame::new()
+            .fill(theme::PANEL)
+            .corner_radius(10)
+            .stroke(Stroke::new(1.0, theme::BORDER))
+            .inner_margin(12)
+            .show(ui, |ui| {
+                if self.search_results.is_empty() {
+                    ui.add_space(12.0);
+                    ui.label(RichText::new("暂无搜索结果").color(theme::MUTED));
+                    ui.add_space(12.0);
+                } else {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        for result in &self.search_results {
+                            let path = result.path.clone();
+                            let name = result.name.clone();
+                            let is_directory = result.is_directory;
+                            ui.horizontal(|ui| {
+                                ui.label(if is_directory { "▰" } else { "▤" });
+                                ui.vertical(|ui| {
+                                    ui.label(RichText::new(&name).strong());
+                                    ui.label(RichText::new(path.display().to_string()).size(10.0).color(theme::MUTED));
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.button("打开").clicked() {
+                                        if let Err(error) = open::that(&path) {
+                                            self.search_status = format!("无法打开：{error}");
+                                        }
+                                    }
+                                });
+                            });
+                            ui.separator();
+                        }
+                    });
+                }
+            });
+    }
+\n    fn module_page(&mut self, ui: &mut egui::Ui, page: Page) {
         if let Some(module) = modules::module_for(page) {
             Self::page_heading(ui, module.title, module.subtitle);
             egui::Frame::new().fill(theme::PANEL).corner_radius(12).stroke(Stroke::new(1.0, theme::BORDER))
