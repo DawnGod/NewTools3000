@@ -40,7 +40,7 @@ pub enum Annotation {
 
 /// An editable, non-destructive annotation document with undo/redo history.
 /// The original pixels are retained and every preview is rendered from that source.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct AnnotationDocument {
     original: RgbaImage,
     operations: Vec<Annotation>,
@@ -407,7 +407,7 @@ pub enum AnnotationTool { Line, Rectangle, Arrow, Mosaic, Number }
 /// Stateful interaction controller. The UI maps pointer coordinates with
 /// AnnotationCanvasTransform and feeds source-image pixels to this controller.
 /// It deliberately performs no file IO.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct AnnotationEditor {
     document: AnnotationDocument,
     tool: AnnotationTool,

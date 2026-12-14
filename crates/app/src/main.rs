@@ -1,8 +1,9 @@
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::{Arc, Mutex}, time::Duration};
 
 use gpui::{div, img, px, rgb, rgba, App, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, KeyDownEvent, Render, Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, AnyWindowHandle, WindowHandle};
 use gpui::prelude::*;
 use gpui_platform::application;
+use newtools_capture::annotation::{AnnotationDocument, AnnotationEditor, AnnotationTool};
 use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, DesktopPoint, DesktopSelectionSession, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
 use newtools_clipboard::{ClipboardEntry, ClipboardStore, set_clipboard_text, watch_clipboard_with_callback};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
@@ -35,7 +36,7 @@ impl AppPage {
         match self {
             Self::Overview => "统一管理日常效率工具。选择左侧功能进入对应工作区。",
             Self::Clipboard => "管理本机文本历史：复制、固定或删除记录。监听默认关闭，可在设置中主动启用。",
-            Self::Capture => "支持主显示器全屏、坐标区域、多显示器拖拽选区和应用窗口截图；多平台指针路由仍需实机验收，标注编辑器和滚动长截图仍在开发。",
+            Self::Capture => "支持主显示器全屏、坐标区域、多显示器拖拽选区和应用窗口截图；多平台指针路由仍需实机验收，标注编辑器已接入文件打开、工具切换、撤销/重做和后台导出；交互式画布绘制仍在开发。",
             Self::Ocr => "离线文字识别、文本提取与翻译尚未实现。",
             Self::Input => "文本扩展、鼠标手势和键盘映射尚未实现。",
             Self::Downloads => "下载引擎仍在评估阶段，尚未接入 FluxDown。",
@@ -66,6 +67,8 @@ struct RootView {
     watch_status: String,
     capture_status: String,
     latest_capture_path: Option<Arc<std::path::Path>>,
+    annotation_editor: Arc<Mutex<Option<AnnotationEditor>>>,
+    annotation_status: String,
     capturable_windows: Vec<WindowInfo>,
     window_status: String,
     capturable_monitors: Vec<MonitorInfo>,
@@ -304,6 +307,88 @@ fn theme_label(theme: ThemeMode) -> &'static str {
 }
 
 impl RootView {
+
+    fn open_annotation_editor(&mut self) {
+        let Some(path) = self.latest_capture_path.as_ref().map(|path| path.as_ref().to_path_buf()) else {
+            self.annotation_status = "请先完成一张截图，再打开标注编辑器".to_owned();
+            return;
+        };
+        self.annotation_status = "正在后台加载截图…".to_owned();
+        let editor_state = self.annotation_editor.clone();
+        let task = self.runtime.spawn("annotation-open", move |context| {
+            let result = AnnotationDocument::open(&path);
+            match result {
+                Ok(document) => {
+                    let dimensions = document.dimensions();
+                    match editor_state.lock() {
+                        Ok(mut state) => {
+                            *state = Some(AnnotationEditor::new(document));
+                            context.report_progress(1.0, format!("annotation-open-success:{}×{}", dimensions.0, dimensions.1));
+                        }
+                        Err(_) => context.report_progress(1.0, "annotation-open-error:编辑器状态锁不可用"),
+                    }
+                }
+                Err(error) => context.report_progress(1.0, format!("annotation-open-error:{error}")),
+            }
+        });
+        self.action_tasks.retain(|task| !task.is_finished());
+        self.action_tasks.push(task);
+    }
+
+    fn set_annotation_tool(&mut self, tool: AnnotationTool) {
+        match self.annotation_editor.lock() {
+            Ok(mut state) => match state.as_mut() {
+                Some(editor) => {
+                    editor.set_tool(tool);
+                    self.annotation_status = format!("当前工具：{tool:?}");
+                }
+                None => self.annotation_status = "请先打开一张截图进行标注".to_owned(),
+            },
+            Err(_) => self.annotation_status = "编辑器状态锁不可用".to_owned(),
+        }
+    }
+
+    fn change_annotation_history(&mut self, undo: bool) {
+        match self.annotation_editor.lock() {
+            Ok(mut state) => match state.as_mut() {
+                Some(editor) => {
+                    let changed = if undo { editor.undo() } else { editor.redo() };
+                    self.annotation_status = if changed {
+                        if undo { "已撤销上一步标注" } else { "已恢复下一步标注" }.to_owned()
+                    } else if undo { "没有可撤销的操作".to_owned() } else { "没有可恢复的操作".to_owned() };
+                }
+                None => self.annotation_status = "请先打开一张截图进行标注".to_owned(),
+            },
+            Err(_) => self.annotation_status = "编辑器状态锁不可用".to_owned(),
+        }
+    }
+
+    fn save_annotation(&mut self) {
+        let editor = match self.annotation_editor.lock() {
+            Ok(state) => match state.as_ref() {
+                Some(editor) => editor.clone(),
+                None => {
+                    self.annotation_status = "请先打开一张截图进行标注".to_owned();
+                    return;
+                }
+            },
+            Err(_) => {
+                self.annotation_status = "编辑器状态锁不可用".to_owned();
+                return;
+            }
+        };
+        self.annotation_status = "正在后台渲染并导出标注截图…".to_owned();
+        let task = self.runtime.spawn("annotation-save", move |context| {
+            let message = match editor.save() {
+                Ok(output) => format!("annotation-save-success:{} · {}×{}", output.path.display(), output.width, output.height),
+                Err(error) => format!("annotation-save-error:{error}"),
+            };
+            context.report_progress(1.0, message);
+        });
+        self.action_tasks.retain(|task| !task.is_finished());
+        self.action_tasks.push(task);
+    }
+
     fn start_clipboard_watch(&mut self) {
         if self.watch_task.is_some() {
             return;
@@ -1005,6 +1090,36 @@ impl Render for RootView {
                                          .child(self.capture_status.clone())
                                         .child(capture_preview)
                                         .child(
+                                            div().mt_3().p_4().rounded_lg().bg(background).border_1().border_color(panel_border).gap_3()
+                                                .child("截图标注")
+                                                .child("从当前截图创建独立编辑文档。原始截图保持不变，导出会生成新的 PNG 文件。")
+                                                .child(div().flex().gap_2().flex_wrap()
+                                                    .child(div().id("annotation-open").px_3().py_2().rounded_md().bg(accent)
+                                                        .child("打开当前截图")
+                                                        .on_click(cx.listener(|this, _, _, cx| { this.open_annotation_editor(); cx.notify(); })))
+                                                    .child(div().id("annotation-undo").px_3().py_2().rounded_md().bg(panel_border)
+                                                        .child("撤销")
+                                                        .on_click(cx.listener(|this, _, _, cx| { this.change_annotation_history(true); cx.notify(); })))
+                                                    .child(div().id("annotation-redo").px_3().py_2().rounded_md().bg(panel_border)
+                                                        .child("重做")
+                                                        .on_click(cx.listener(|this, _, _, cx| { this.change_annotation_history(false); cx.notify(); })))
+                                                    .child(div().id("annotation-save").px_3().py_2().rounded_md().bg(accent)
+                                                        .child("导出 PNG")
+                                                        .on_click(cx.listener(|this, _, _, cx| { this.save_annotation(); cx.notify(); }))))
+                                                .child(div().flex().gap_2().flex_wrap()
+                                                    .child(div().id("annotation-tool-line").px_3().py_2().rounded_md().bg(panel_border).child("直线")
+                                                        .on_click(cx.listener(|this, _, _, cx| { this.set_annotation_tool(AnnotationTool::Line); cx.notify(); })))
+                                                    .child(div().id("annotation-tool-rectangle").px_3().py_2().rounded_md().bg(panel_border).child("矩形")
+                                                        .on_click(cx.listener(|this, _, _, cx| { this.set_annotation_tool(AnnotationTool::Rectangle); cx.notify(); })))
+                                                    .child(div().id("annotation-tool-arrow").px_3().py_2().rounded_md().bg(panel_border).child("箭头")
+                                                        .on_click(cx.listener(|this, _, _, cx| { this.set_annotation_tool(AnnotationTool::Arrow); cx.notify(); })))
+                                                    .child(div().id("annotation-tool-mosaic").px_3().py_2().rounded_md().bg(panel_border).child("马赛克")
+                                                        .on_click(cx.listener(|this, _, _, cx| { this.set_annotation_tool(AnnotationTool::Mosaic); cx.notify(); })))
+                                                    .child(div().id("annotation-tool-number").px_3().py_2().rounded_md().bg(panel_border).child("序号")
+                                                        .on_click(cx.listener(|this, _, _, cx| { this.set_annotation_tool(AnnotationTool::Number); cx.notify(); }))))
+                                                .child(self.annotation_status.clone())
+                                        )
+                                        .child(
                                             div()
                                                 .text_xs()
                                                 .text_color(muted)
@@ -1233,6 +1348,8 @@ fn main() {
                     watch_status: "监听已关闭".to_owned(),
                     capture_status: "尚未截图".to_owned(),
                     latest_capture_path: None,
+                    annotation_editor: Arc::new(Mutex::new(None)),
+                    annotation_status: "选择一张截图后即可打开标注编辑器".to_owned(),
                     capturable_windows: Vec::new(),
                     window_status: "尚未刷新窗口列表".to_owned(),
                     capturable_monitors: Vec::new(),
@@ -1324,6 +1441,22 @@ fn main() {
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("capture-error:") => {
                                         view.capture_status = format!("截图失败：{}", message.trim_start_matches("capture-error:"));
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("annotation-open-success:") => {
+                                        view.annotation_status = format!("截图已载入：{}", message.trim_start_matches("annotation-open-success:"));
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("annotation-open-error:") => {
+                                        view.annotation_status = format!("打开标注编辑器失败：{}", message.trim_start_matches("annotation-open-error:"));
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("annotation-save-success:") => {
+                                        let details = message.trim_start_matches("annotation-save-success:");
+                                        if let Some((path, _)) = details.split_once(" · ") {
+                                            view.latest_capture_path = Some(PathBuf::from(path).into());
+                                        }
+                                        view.annotation_status = format!("标注图片已导出：{details}");
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("annotation-save-error:") => {
+                                        view.annotation_status = format!("导出标注图片失败：{}", message.trim_start_matches("annotation-save-error:"));
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("clipboard-action:") => {
                                         let status = message.trim_start_matches("clipboard-action:");
