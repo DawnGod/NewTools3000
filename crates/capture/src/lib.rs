@@ -264,6 +264,8 @@ pub fn match_display_coordinate_maps(
             || !display.height.is_finite()
             || display.width <= 0.0
             || display.height <= 0.0
+            || !(display.x + display.width).is_finite()
+            || !(display.y + display.height).is_finite()
         {
             bail!("GPUI 返回了无效的显示器逻辑边界");
         }
@@ -330,6 +332,8 @@ fn map_logical_point(point: (f32, f32), maps: &[DisplayCoordinateMap]) -> Result
             && map.logical_height.is_finite()
             && map.logical_width > 0.0
             && map.logical_height > 0.0
+            && (map.logical_x + map.logical_width).is_finite()
+            && (map.logical_y + map.logical_height).is_finite()
             && map.physical.width > 0
             && map.physical.height > 0
             && map.physical.width <= i32::MAX as u32
@@ -468,10 +472,14 @@ pub fn desktop_point_from_capture_window_local(
         || !map.logical_height.is_finite()
         || map.logical_width <= 0.0
         || map.logical_height <= 0.0
+        || !(map.logical_x + map.logical_width).is_finite()
+        || !(map.logical_y + map.logical_height).is_finite()
         || map.physical.width == 0
         || map.physical.height == 0
         || map.physical.width > i32::MAX as u32
         || map.physical.height > i32::MAX as u32
+        || map.physical.x.checked_add(map.physical.width as i32).is_none()
+        || map.physical.y.checked_add(map.physical.height as i32).is_none()
     {
         bail!("拖拽窗口坐标映射无效");
     }
@@ -1395,4 +1403,58 @@ mod tests {
         assert!(validate_region(1800, 0, 200, 100, 1920, 1080).is_err());
         assert!(validate_region(0, 1000, 100, 100, 1920, 1080).is_err());
     }
+    #[test]
+    fn rejects_logical_display_bounds_that_overflow_f32() {
+        let displays = [super::LogicalDisplayBounds {
+            x: f32::MAX,
+            y: 0.0,
+            width: f32::MAX,
+            height: 100.0,
+        }];
+        let monitors = [super::MonitorInfo {
+            id: 1,
+            name: "Display".to_owned(),
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 100,
+            scale_factor: 1.0,
+            is_primary: true,
+        }];
+        assert!(super::match_display_coordinate_maps(&displays, &monitors).is_err());
+    }
+
+    #[test]
+    fn rejects_overflowing_logical_bounds_when_mapping_pointer() {
+        let map = super::DisplayCoordinateMap {
+            logical_x: f32::MAX,
+            logical_y: 0.0,
+            logical_width: f32::MAX,
+            logical_height: 100.0,
+            physical: super::MonitorBounds { x: 0, y: 0, width: 100, height: 100 },
+        };
+        assert!(super::desktop_selection_from_logical_points(
+            (f32::MAX, 10.0),
+            (f32::MAX, 20.0),
+            &[map],
+        ).is_err());
+    }
+
+    #[test]
+    fn rejects_overflowing_physical_bounds_for_capture_window_mapping() {
+        let map = super::DisplayCoordinateMap {
+            logical_x: 0.0,
+            logical_y: 0.0,
+            logical_width: 100.0,
+            logical_height: 100.0,
+            physical: super::MonitorBounds {
+                x: i32::MAX,
+                y: 0,
+                width: 2,
+                height: 100,
+            },
+        };
+        assert!(super::desktop_point_from_capture_window_local((10.0, 10.0), &map).is_err());
+    }
+
 }
