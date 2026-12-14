@@ -733,7 +733,6 @@ impl AnnotationEditor {
             color: self.color,
             bold: false,
             italic: false,
-        font_family: TextFontFamily::SansSerif,
             font_family: TextFontFamily::SansSerif,
         })
     }
@@ -1015,6 +1014,7 @@ mod tests {
         
             bold: false,
             italic: false,
+            font_family: TextFontFamily::SansSerif,
         }]).unwrap();
         let changed = image.pixels().filter(|pixel| **pixel != Rgba([0, 0, 0, 255])).count();
         assert!(changed > 10, "text rasterization should change visible pixels");
@@ -1034,6 +1034,7 @@ mod tests {
         
             bold: false,
             italic: false,
+            font_family: TextFontFamily::SansSerif,
         }]).unwrap();
         assert!(image.pixels().any(|pixel| {
             pixel[1] > 120 && pixel[1] > pixel[0] * 2 && pixel[1] > pixel[2]
@@ -1049,18 +1050,21 @@ mod tests {
         
             bold: false,
             italic: false,
+            font_family: TextFontFamily::SansSerif,
         }]).is_err());
         assert!(apply_annotations(&mut image, &[Annotation::Text {
             x: 70, y: 10, text: "outside".to_owned(), font_size: 20, max_width: 20, color: [255, 255, 255, 255],
         
             bold: false,
             italic: false,
+            font_family: TextFontFamily::SansSerif,
         }]).is_err());
         assert!(apply_annotations(&mut image, &[Annotation::Text {
             x: 10, y: 10, text: "bad size".to_owned(), font_size: 7, max_width: 40, color: [255, 255, 255, 255],
         
             bold: false,
             italic: false,
+            font_family: TextFontFamily::SansSerif,
         }]).is_err());
         assert_eq!(image, before);
     }
@@ -1218,6 +1222,7 @@ mod tests {
         
             bold: false,
             italic: false,
+            font_family: TextFontFamily::SansSerif,
         }).unwrap();
         document.replace(0, Annotation::Text {
             x: 8, y: 9, text: "after".to_owned(), font_size: 22, max_width: 48,
@@ -1225,6 +1230,7 @@ mod tests {
         
             bold: false,
             italic: false,
+            font_family: TextFontFamily::SansSerif,
         }).unwrap();
         assert!(matches!(
             document.operations().first(),
@@ -1258,6 +1264,7 @@ mod tests {
         
             bold: false,
             italic: false,
+            font_family: TextFontFamily::SansSerif,
         }).unwrap();
         document.push(Annotation::Number {
             center: (30, 30), value: 1, color: [255, 0, 0, 255],
@@ -1270,6 +1277,7 @@ mod tests {
         
             bold: false,
             italic: false,
+            font_family: TextFontFamily::SansSerif,
         }).is_err());
         assert_eq!(document.operations(), before);
         assert!(document.can_redo());
