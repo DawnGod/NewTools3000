@@ -1,4 +1,4 @@
-use gpui::{button, div, rgb, App, Context, IntoElement, Render, Window, WindowOptions};
+use gpui::{div, rgb, App, Context, IntoElement, Render, Window, WindowOptions};
 use gpui::prelude::*;
 use gpui_platform::application;
 
@@ -55,10 +55,14 @@ impl RootView {
         id: &'static str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        button(id)
+        div()
+            .id(id)
             .w_full()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .when(self.page == page, |item| item.bg(rgb(0x29364a)))
             .child(label)
-            .when(self.page == page, |button| button.bg(rgb(0x29364a)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.page = page;
                 cx.notify();
