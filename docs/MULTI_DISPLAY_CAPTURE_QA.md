@@ -25,6 +25,7 @@ This checklist is the acceptance gate for the GPUI multi-window selection overla
 | Cancel while preparing | Press Escape as soon as the primary overlay appears, before all secondary overlays are ready | The primary overlay closes immediately; any secondary window that finishes opening later is removed without enabling selection or overwriting the cancelled status. The main window is restored. |
 | Cancel while selecting | Press Escape before releasing the mouse | All registered overlays close and the main window is restored. |
 | Invalid/zero-area selection | Click without creating a non-zero rectangle | No image is saved; overlays close and the main window is restored with an error status. |
+| Overlay creation failure | Force one display overlay window to fail while other display windows are still opening | Every open task is drained; already-created windows and late-arriving windows are removed, and the main window is restored with an error. |
 | Capture failure | Make the capture operation fail (for example, revoke required desktop capture permission) | All overlays close, the main window is restored, and a useful error is shown and logged. |
 | App exclusion | Select an area that includes the app's former window location | The main application and selection overlays are not present in the captured image. |
 | Repeated use | Complete or cancel several selections in succession | No stale overlay windows remain; each new selection starts with clean state. |
