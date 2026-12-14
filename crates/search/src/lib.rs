@@ -17,8 +17,8 @@ impl SearchOptions {
     }
 
     pub fn user_locations() -> Self {
-        let roots = dirs::UserDirs::new()
-            .map(|user| vec![user.home_dir().to_path_buf()])
+        let roots = dirs::home_dir()
+            .map(|user| vec![home])
             .unwrap_or_else(|| std::env::current_dir().into_iter().collect());
         Self::new(roots)
     }
@@ -114,10 +114,6 @@ fn score_entry(matcher: &SkimMatcherV2, entry: &DirEntry, query: &str) -> Option
         is_directory,
         score,
     })
-}
-
-pub fn default_open_target(path: &Path) -> &Path {
-    path
 }
 
 #[cfg(test)]
