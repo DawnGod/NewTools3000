@@ -6,6 +6,8 @@ use std::{
 use anyhow::{Context, Result, bail};
 use xcap::{Monitor, Window};
 
+pub mod annotation;
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MonitorInfo {
     pub id: u32,
