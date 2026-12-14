@@ -3,7 +3,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use gpui::{div, img, px, rgb, rgba, App, Context, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, KeyDownEvent, Point, Pixels, Render, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, AnyWindowHandle};
 use gpui::prelude::*;
 use gpui_platform::application;
-use newtools_capture::{capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, list_capturable_monitors, list_capturable_windows, selection_rect_from_points, MonitorInfo, WindowInfo};
+use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, desktop_selection_from_capture_window_points, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
 use newtools_clipboard::{ClipboardEntry, ClipboardStore, set_clipboard_text, watch_clipboard_with_callback};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
 
@@ -80,6 +80,7 @@ struct SelectionOverlay {
     start: Option<Point<Pixels>>,
     current: Point<Pixels>,
     scale_factor: f32,
+    coordinate_map: newtools_capture::DisplayCoordinateMap,
     runtime: Arc<CoreRuntime>,
     main_window: AnyWindowHandle,
 }
@@ -124,20 +125,25 @@ impl Render for SelectionOverlay {
                     return;
                 };
                 this.current = event.position;
-                let scale = this.scale_factor;
-                let rect = selection_rect_from_points(
-                    (start.x.as_f32() * scale).round() as i32,
-                    (start.y.as_f32() * scale).round() as i32,
-                    (event.position.x.as_f32() * scale).round() as i32,
-                    (event.position.y.as_f32() * scale).round() as i32,
+                let coordinate_map = this.coordinate_map;
+                let selection = desktop_selection_from_capture_window_points(
+                    (start.x.as_f32(), start.y.as_f32()),
+                    (event.position.x.as_f32(), event.position.y.as_f32()),
+                    &coordinate_map,
                 );
                 let runtime = this.runtime.clone();
-                match rect {
-                    Ok(rect) => {
+                match selection {
+                    Ok(selection) => {
                         std::thread::spawn(move || {
                             // Let the transparent overlay finish closing before reading the desktop.
                             std::thread::sleep(Duration::from_millis(150));
-                            let message = match capture_primary_region(rect.x, rect.y, rect.width, rect.height) {
+                            let message = match capture_desktop_region(
+                                newtools_capture::DesktopPoint { x: selection.x, y: selection.y },
+                                newtools_capture::DesktopPoint {
+                                    x: selection.x + selection.width as i32,
+                                    y: selection.y + selection.height as i32,
+                                },
+                            ) {
                                 Ok(output) => format!(
                                     "capture-success:{} · {}×{} · {}",
                                     output.path.display(), output.width, output.height, output.monitor_name
@@ -170,7 +176,7 @@ impl Render for SelectionOverlay {
                     .rounded_md()
                     .bg(rgb(0x1e293b))
                     .text_color(rgb(0xffffff))
-                    .child("拖动鼠标选择截图区域 · 松开完成 · Esc 取消"),
+                    .child("拖动选择区域 · 可跨显示器 · 松开完成 · Esc 取消"),
             )
             .children(selection)
     }
@@ -301,9 +307,29 @@ impl RootView {
         };
         let bounds = display.bounds();
         let display_id = display.id();
+        let Some(primary_monitor) = self.capturable_monitors.iter().find(|monitor| monitor.is_primary) else {
+            self.capture_status = "无法匹配主显示器的物理坐标，请先刷新显示器列表".to_owned();
+            return;
+        };
+        let logical_display = LogicalDisplayBounds {
+            x: bounds.origin.x.as_f32(),
+            y: bounds.origin.y.as_f32(),
+            width: bounds.size.width.as_f32(),
+            height: bounds.size.height.as_f32(),
+        };
+        let coordinate_map = match match_display_coordinate_maps(
+            &[logical_display],
+            std::slice::from_ref(primary_monitor),
+        ) {
+            Ok(mut maps) => maps.remove(0),
+            Err(error) => {
+                self.capture_status = format!("无法建立主显示器坐标映射：{error}");
+                return;
+            }
+        };
         let runtime = self.runtime.clone();
         self.main_window_handle = Some(main_window);
-        self.capture_status = "请在主显示器上拖动鼠标选择截图区域，按 Esc 取消".to_owned();
+        self.capture_status = "拖动鼠标选择区域（可跨显示器），松开完成，Esc 取消".to_owned();
         let task = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Fullscreen(bounds)),
@@ -325,6 +351,7 @@ impl RootView {
                     start: None,
                     current: Point::default(),
                     scale_factor,
+                    coordinate_map,
                     runtime,
                     main_window,
                 })
