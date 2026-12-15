@@ -2418,15 +2418,23 @@ impl RootView {
         }
     }
 
-    fn persist_input_rules(&mut self) {
+    fn persist_input_rules(&mut self, candidate: RuleSet) {
+        if let Err(error) = candidate.validate() {
+            self.input_status = format!("规则校验失败，原规则保持不变：{error}");
+            return;
+        }
+        if let Some(store) = &self.input_rule_store {
+            if let Err(error) = store.save(&candidate) {
+                self.input_status = format!("规则保存失败，原规则保持不变：{error}");
+                return;
+            }
+        }
+        self.input_rules = candidate;
         if let Some(adapter) = self.input_adapter.as_ref() {
             adapter.update_rules(self.input_rules.clone());
         }
         self.input_status = match &self.input_rule_store {
-            Some(store) => match store.save(&self.input_rules) {
-                Ok(()) => format!("规则已保存到 {}", store.path().display()),
-                Err(error) => format!("规则保存失败：{error}"),
-            },
+            Some(store) => format!("规则已保存到 {}", store.path().display()),
             None => "规则目录不可用，修改仅在本次运行期间有效。".to_owned(),
         };
     }
@@ -2501,21 +2509,24 @@ impl RootView {
             replacement: "name@example.com".to_owned(), mode: TriggerMode::Abbreviation,
             end: TriggerEnd::SpaceOrEnter, enabled: true, applications: Vec::new(), excluded_applications: Vec::new(),
         };
-        match self.input_rules.upsert(rule) {
-            Ok(()) => self.persist_input_rules(),
+        let mut candidate = self.input_rules.clone();
+        match candidate.upsert(rule) {
+            Ok(()) => self.persist_input_rules(candidate),
             Err(error) => self.input_status = format!("添加失败：{error}"),
         }
     }
 
     fn toggle_input_rule(&mut self, id: &str) {
-        if let Some(rule) = self.input_rules.rules.iter_mut().find(|rule| rule.id == id) {
+        let mut candidate = self.input_rules.clone();
+        if let Some(rule) = candidate.rules.iter_mut().find(|rule| rule.id == id) {
             rule.enabled = !rule.enabled;
-            self.persist_input_rules();
+            self.persist_input_rules(candidate);
         }
     }
 
     fn delete_input_rule(&mut self, id: &str) {
-        if self.input_rules.remove(id) { self.persist_input_rules(); }
+        let mut candidate = self.input_rules.clone();
+        if candidate.remove(id) { self.persist_input_rules(candidate); }
     }
 
     fn add_input_manual_example(&mut self) {
@@ -2530,8 +2541,9 @@ impl RootView {
             applications: Vec::new(),
             excluded_applications: Vec::new(),
         };
-        match self.input_rules.upsert(rule) {
-            Ok(()) => self.persist_input_rules(),
+        let mut candidate = self.input_rules.clone();
+        match candidate.upsert(rule) {
+            Ok(()) => self.persist_input_rules(candidate),
             Err(error) => self.input_status = format!("添加失败：{error}"),
         }
     }
@@ -2583,26 +2595,29 @@ impl RootView {
             applications: Vec::new(),
             excluded_applications: Vec::new(),
         };
-        match self.input_rules.upsert(rule) {
-            Ok(()) => self.persist_input_rules(),
+        let mut candidate = self.input_rules.clone();
+        match candidate.upsert(rule) {
+            Ok(()) => self.persist_input_rules(candidate),
             Err(error) => self.input_status = format!("添加失败：{error}"),
         }
     }
 
     fn cycle_input_end(&mut self, id: &str) {
-        if let Some(rule) = self.input_rules.rules.iter_mut().find(|rule| rule.id == id) {
+        let mut candidate = self.input_rules.clone();
+        if let Some(rule) = candidate.rules.iter_mut().find(|rule| rule.id == id) {
             rule.end = match rule.end {
                 TriggerEnd::SpaceOrEnter => TriggerEnd::SpaceEnterOrPunctuation,
                 TriggerEnd::SpaceEnterOrPunctuation => TriggerEnd::Tab,
                 TriggerEnd::Tab => TriggerEnd::Immediate,
                 TriggerEnd::Immediate => TriggerEnd::SpaceOrEnter,
             };
-            self.persist_input_rules();
+            self.persist_input_rules(candidate);
         }
     }
 
     fn toggle_input_trigger_mode(&mut self, id: &str) {
-        if let Some(rule) = self.input_rules.rules.iter_mut().find(|rule| rule.id == id) {
+        let mut candidate = self.input_rules.clone();
+        if let Some(rule) = candidate.rules.iter_mut().find(|rule| rule.id == id) {
             match rule.mode {
                 TriggerMode::Abbreviation => {
                     rule.mode = TriggerMode::Prefix;
@@ -2614,7 +2629,7 @@ impl RootView {
                 }
                 TriggerMode::Hotkey | TriggerMode::Manual => return,
             }
-            self.persist_input_rules();
+            self.persist_input_rules(candidate);
         }
     }
 
