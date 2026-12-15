@@ -1868,13 +1868,14 @@ impl RootView {
             return;
         };
         match store.import_json(&json) {
-            Ok(rules) => {
-                self.input_rules = rules;
-                self.persist_input_rules();
-                if self.input_status.starts_with("规则已保存") {
+            Ok(rules) => match store.save(&rules) {
+                Ok(()) => {
+                    self.input_rules = rules;
+                    self.input_status = format!("规则已保存到 {}", store.path().display());
                     self.input_json_editing = false;
                 }
-            }
+                Err(error) => self.input_status = format!("规则保存失败，原规则未更改：{error}"),
+            },
             Err(error) => self.input_status = format!("JSON 校验失败，原规则未更改：{error}"),
         }
     }
@@ -1892,6 +1893,49 @@ impl RootView {
             },
             None => "规则目录不可用，修改仅在本次运行期间有效。".to_owned(),
         };
+    }
+
+    fn import_input_rules_file(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("JSON 规则文件", &["json"])
+            .pick_file()
+        else {
+            self.input_status = "已取消导入。".to_owned();
+            return;
+        };
+        let Some(store) = self.input_rule_store.clone() else {
+            self.input_status = "规则配置目录不可用，无法导入。".to_owned();
+            return;
+        };
+        match store.import_file(&path) {
+            Ok(rules) => match store.save(&rules) {
+                Ok(()) => {
+                    self.input_rules = rules;
+                    self.input_status = format!("已从 {} 导入并保存规则", path.display());
+                }
+                Err(error) => self.input_status = format!("导入校验通过，但保存失败；当前规则未更改：{error}"),
+            },
+            Err(error) => self.input_status = format!("导入失败，当前规则未更改：{error}"),
+        }
+    }
+
+    fn export_input_rules_file(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("JSON 规则文件", &["json"])
+            .set_file_name("input-rules.json")
+            .save_file()
+        else {
+            self.input_status = "已取消导出。".to_owned();
+            return;
+        };
+        let Some(store) = self.input_rule_store.clone() else {
+            self.input_status = "规则配置目录不可用，无法导出。".to_owned();
+            return;
+        };
+        match store.export_file(&self.input_rules, &path) {
+            Ok(()) => self.input_status = format!("规则已导出到 {}", path.display()),
+            Err(error) => self.input_status = format!("导出失败：{error}"),
+        }
     }
 
     fn copy_input_rules_json(&mut self) {
@@ -2794,6 +2838,10 @@ impl Render for RootView {
                                                     .on_click(cx.listener(|this, _, _, cx| { this.add_input_prefix_example(); cx.notify(); })))
                                                 .child(div().id("input-export-json").px_3().py_2().rounded_md().bg(panel).child("复制规则 JSON")
                                                     .on_click(cx.listener(|this, _, _, cx| { this.copy_input_rules_json(); cx.notify(); })))
+                                                .child(div().id("input-import-file").px_3().py_2().rounded_md().bg(panel).child("导入 JSON 文件")
+                                                    .on_click(cx.listener(|this, _, _, cx| { this.import_input_rules_file(); cx.notify(); })))
+                                                .child(div().id("input-export-file").px_3().py_2().rounded_md().bg(panel).child("导出 JSON 文件")
+                                                    .on_click(cx.listener(|this, _, _, cx| { this.export_input_rules_file(); cx.notify(); })))
                                         ))
                                         .when(self.input_json_editing, |panel_content| {
                                             let text = self.annotation_text_input.lock().map(|state| state.text.clone()).unwrap_or_default();
