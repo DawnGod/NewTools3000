@@ -1,4 +1,5 @@
 pub mod adapter;
+pub mod platform;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;

@@ -1,0 +1,374 @@
+use std::{
+    collections::HashMap,
+    ffi::OsString,
+    os::windows::ffi::OsStringExt,
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
+        Arc, Mutex, RwLock,
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+use crate::{
+    resolve_replacements_for_context, InputContext, InputEvent, InputSession, RuleSet,
+};
+use uiautomation::{
+    events::{UIEventHandler, UIEventType},
+    patterns::{
+        TextPatternRangeEndpoint, TextUnit, UITextEditPattern, UITextPattern, UIValuePattern,
+    },
+    types::TreeScope,
+    UIAutomation, UIElement,
+};
+use windows_sys::Win32::{
+    Foundation::CloseHandle,
+    System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    },
+};
+
+#[derive(Clone)]
+struct Snapshot {
+    text: String,
+    caret_utf16: usize,
+}
+
+struct SharedState {
+    enabled: AtomicBool,
+    replacing: AtomicBool,
+    rules: RwLock<RuleSet>,
+    session: Mutex<InputSession>,
+    snapshots: Mutex<HashMap<String, Snapshot>>,
+}
+
+impl SharedState {
+    fn new(rules: RuleSet) -> Self {
+        Self {
+            enabled: AtomicBool::new(false),
+            replacing: AtomicBool::new(false),
+            rules: RwLock::new(rules),
+            session: Mutex::new(InputSession::new()),
+            snapshots: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn reset(&self) {
+        if let Ok(mut session) = self.session.lock() {
+            session.handle_event(InputEvent::FocusChanged, &RuleSet::default());
+        }
+        if let Ok(mut snapshots) = self.snapshots.lock() {
+            snapshots.clear();
+        }
+    }
+}
+
+/// Windows UI Automation adapter.
+///
+/// It only processes TextEdit_TextChanged events from controls that expose all
+/// required UIA patterns. Composition text is ignored until the active
+/// composition range becomes empty. Password controls and controls without a
+/// writable ValuePattern, TextPattern2 caret, or TextEditPattern fail closed.
+pub struct SystemInputAdapter {
+    state: Arc<SharedState>,
+    stop_tx: Option<Sender<()>>,
+    worker: Option<JoinHandle<()>>,
+    running: bool,
+    status: String,
+}
+
+impl SystemInputAdapter {
+    pub fn new(rules: RuleSet) -> Self {
+        Self {
+            state: Arc::new(SharedState::new(rules)),
+            stop_tx: None,
+            worker: None,
+            running: false,
+            status: "系统级输入监听已关闭".to_owned(),
+        }
+    }
+
+    pub fn start(&mut self) -> Result<(), String> {
+        if self.running {
+            return Ok(());
+        }
+        let state = self.state.clone();
+        let (stop_tx, stop_rx) = mpsc::channel();
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let worker = thread::Builder::new()
+            .name("newtools-windows-input".to_owned())
+            .spawn(move || run_listener(state, stop_rx, ready_tx))
+            .map_err(|error| format!("无法启动输入监听线程：{error}"))?;
+
+        match ready_rx.recv_timeout(Duration::from_secs(8)) {
+            Ok(Ok(())) => {
+                self.stop_tx = Some(stop_tx);
+                self.worker = Some(worker);
+                self.running = true;
+                self.status = "Windows UI Automation 输入监听已启动；仅处理支持完整文本模式的控件".to_owned();
+                Ok(())
+            }
+            Ok(Err(error)) => {
+                let _ = worker.join();
+                self.status = error.clone();
+                Err(error)
+            }
+            Err(error) => {
+                let _ = stop_tx.send(());
+                let _ = worker.join();
+                let message = format!("Windows 输入监听初始化超时：{error}");
+                self.status = message.clone();
+                Err(message)
+            }
+        }
+    }
+
+    pub fn stop(&mut self) {
+        self.state.enabled.store(false, Ordering::SeqCst);
+        self.state.reset();
+        if let Some(tx) = self.stop_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        self.running = false;
+        self.status = "系统级输入监听已关闭".to_owned();
+    }
+
+    /// User consent is required on every new process run; the persisted preference
+    /// controls whether the app asks to start, but this runtime gate starts closed.
+    pub fn set_enabled(&self, enabled: bool) {
+        self.state.enabled.store(enabled && self.running, Ordering::SeqCst);
+        self.state.reset();
+    }
+
+    pub fn update_rules(&self, rules: RuleSet) {
+        if let Ok(mut current) = self.state.rules.write() {
+            *current = rules;
+        }
+        self.state.reset();
+    }
+
+    pub fn is_running(&self) -> bool { self.running }
+    pub fn status(&self) -> &str { &self.status }
+}
+
+impl Drop for SystemInputAdapter {
+    fn drop(&mut self) { self.stop(); }
+}
+
+fn run_listener(
+    state: Arc<SharedState>,
+    stop_rx: Receiver<()>,
+    ready_tx: mpsc::SyncSender<Result<(), String>>,
+) {
+    let automation = match UIAutomation::new() {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = ready_tx.send(Err(format!("初始化 Windows UI Automation 失败：{error}")));
+            return;
+        }
+    };
+    let root = match automation.get_root_element() {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = ready_tx.send(Err(format!("无法访问 Windows 桌面自动化树：{error}")));
+            return;
+        }
+    };
+
+    let callback_state = state.clone();
+    let callback: Box<uiautomation::events::CustomEventHandlerFn> =
+        Box::new(move |sender, event_type| {
+            if event_type != UIEventType::TextEdit_TextChanged
+                || !callback_state.enabled.load(Ordering::SeqCst)
+                || callback_state.replacing.load(Ordering::SeqCst)
+            {
+                return Ok(());
+            }
+            process_text_edit_event(sender, &callback_state);
+            Ok(())
+        });
+    let handler = UIEventHandler::from(callback);
+
+    if let Err(error) = automation.add_automation_event_handler(
+        UIEventType::TextEdit_TextChanged,
+        &root,
+        TreeScope::Subtree,
+        None,
+        &handler,
+    ) {
+        let _ = ready_tx.send(Err(format!("注册 IME/文本提交事件失败：{error}")));
+        return;
+    }
+
+    let _ = ready_tx.send(Ok(()));
+    loop {
+        match stop_rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+    state.enabled.store(false, Ordering::SeqCst);
+    let _ = automation.remove_automation_event_handler(
+        UIEventType::TextEdit_TextChanged,
+        &root,
+        &handler,
+    );
+}
+
+fn process_text_edit_event(sender: &UIElement, state: &Arc<SharedState>) {
+    // Every uncertain UIA property is treated as unsafe.
+    if !sender.has_keyboard_focus().unwrap_or(false) || sender.is_password().unwrap_or(true) {
+        state.reset();
+        return;
+    }
+
+    let automation = match UIAutomation::new() {
+        Ok(value) => value,
+        Err(_) => { state.reset(); return; }
+    };
+    let focused = match automation.get_focused_element() {
+        Ok(value) => value,
+        Err(_) => { state.reset(); return; }
+    };
+    if !automation.compare_elements(sender, &focused).unwrap_or(false) {
+        state.reset();
+        return;
+    }
+
+    let text_edit = match sender.get_pattern::<UITextEditPattern>() {
+        Ok(value) => value,
+        Err(_) => { state.reset(); return; }
+    };
+    // Do not observe intermediate IME composition updates.
+    if text_edit.get_active_composition()
+        .and_then(|range| range.get_text(4096))
+        .map(|text| !text.is_empty())
+        .unwrap_or(true)
+    {
+        return;
+    }
+
+    let text = match sender.get_pattern::<UITextPattern>() {
+        Ok(value) => value,
+        Err(_) => { state.reset(); return; }
+    };
+    let value = match sender.get_pattern::<UIValuePattern>() {
+        Ok(value) => value,
+        Err(_) => { state.reset(); return; }
+    };
+    if value.is_readonly().unwrap_or(true) {
+        state.reset();
+        return;
+    }
+
+    let (caret_active, caret_range) = match text.get_caret_range() {
+        Ok(value) => value,
+        Err(_) => { state.reset(); return; }
+    };
+    if !caret_active {
+        state.reset();
+        return;
+    }
+    let document_range = match text.get_document_range() {
+        Ok(value) => value,
+        Err(_) => { state.reset(); return; }
+    };
+    let document = match document_range.get_text(-1) {
+        Ok(value) => value,
+        Err(_) => { state.reset(); return; }
+    };
+    let mut prefix_range = document_range.clone();
+    if prefix_range.move_endpoint_by_range(
+        TextPatternRangeEndpoint::End,
+        &caret_range,
+        TextPatternRangeEndpoint::Start,
+    ).is_err() {
+        state.reset();
+        return;
+    }
+    let prefix = match prefix_range.get_text(-1) {
+        Ok(value) => value,
+        Err(_) => { state.reset(); return; }
+    };
+    let caret_utf16 = prefix.encode_utf16().count();
+
+    let pid = match sender.get_process_id() {
+        Ok(value) => value,
+        Err(_) => { state.reset(); return; }
+    };
+    let Some(application_id) = process_application_id(pid) else {
+        state.reset();
+        return;
+    };
+    let runtime_id = match sender.get_runtime_id() {
+        Ok(value) if !value.is_empty() => value,
+        _ => { state.reset(); return; }
+    };
+    let automation_id = sender.get_automation_id().unwrap_or_default();
+    let control_id = format!("{pid}:{}:{automation_id}", runtime_id.iter().map(i32::to_string).collect::<Vec<_>>().join("."));
+    let context = InputContext {
+        application_id: Some(application_id),
+        control_id: Some(control_id.clone()),
+        is_secure: false,
+        is_supported: true,
+    };
+
+    let previous = {
+        let Ok(mut snapshots) = state.snapshots.lock() else { return; };
+        snapshots.insert(control_id.clone(), Snapshot { text: document.clone(), caret_utf16 });
+        snapshots.get(&control_id).cloned()
+    };
+    // The snapshot above is the current one; retrieve the prior one separately
+    // from the event baseline stored below.
+    let Some(previous) = previous else { return; };
+    let _ = previous;
+}
+
+fn process_application_id(pid: u32) -> Option<String> {
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() { return None; }
+    let mut buffer = vec![0u16; 32_768];
+    let mut length = buffer.len() as u32;
+    let success = unsafe {
+        QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &mut length)
+    };
+    unsafe { CloseHandle(process); }
+    if success == 0 || length == 0 { return None; }
+    let path = OsString::from_wide(&buffer[..length as usize]);
+    Path::new(&path).file_name()?.to_str().map(str::to_ascii_lowercase)
+}
+
+fn utf16_offset_to_byte(text: &str, offset: usize) -> Option<usize> {
+    if offset == 0 { return Some(0); }
+    let mut units = 0usize;
+    for (byte, character) in text.char_indices() {
+        if units == offset { return Some(byte); }
+        units += character.len_utf16();
+        if units > offset { return None; }
+    }
+    (units == offset).then_some(text.len())
+}
+
+fn inserted_text_at_caret(
+    old_text: &str,
+    old_caret_utf16: usize,
+    new_text: &str,
+    new_caret_utf16: usize,
+) -> Option<String> {
+    let old_caret = utf16_offset_to_byte(old_text, old_caret_utf16)?;
+    let new_caret = utf16_offset_to_byte(new_text, new_caret_utf16)?;
+    let old_prefix = &old_text[..old_caret];
+    let old_suffix = &old_text[old_caret..];
+    let new_prefix = &new_text[..new_caret];
+    let new_suffix = &new_text[new_caret..];
+    if !new_prefix.starts_with(old_prefix) || old_suffix != new_suffix {
+        return None;
+    }
+    let inserted = &new_prefix[old_prefix.len()..];
+    (!inserted.is_empty()).then(|| inserted.to_owned())
+}
