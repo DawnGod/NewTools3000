@@ -22,8 +22,8 @@ Before forwarding committed text, an adapter must provide an `InputContext` conf
 
 - Abbreviation: match the configured suffix when the user enters its configured terminator.
 - Prefix: same matching mechanics, but the configured trigger is expected to include the user's chosen prefix (for example `;;addr`). No prefix character is reserved globally.
-- Hotkey and manual: represented in the rule model, but not executed by the text-session matcher.
-- Longer exact triggers win. Duplicate enabled triggers in overlapping application scopes are rejected.
+- Hotkey: configured as a modifier chord plus one key; on Windows it is registered with the native global hotkey API and inserts the selected rule's template at the focused caret. Manual: selected from the searchable template picker and copied after explicit template action.
+- Longer exact triggers win. Duplicate enabled text triggers or normalized hotkey chords in overlapping application scopes are rejected.
 - Triggers must begin at the start of the current input buffer or after whitespace/punctuation. This prevents accidental expansion inside a larger word.
 - The terminator is preserved; the adapter replaces only the trigger text before the cursor.
 
@@ -39,7 +39,7 @@ Before forwarding committed text, an adapter must provide an `InputContext` conf
 
 ## Platform considerations
 
-- Windows: the first native adapter uses UI Automation `TextEdit_TextChanged` events and `GetActiveComposition` to defer processing while an IME composition range is active. It requires a focused element exposing `TextEditPattern`, `TextPattern2` caret ranges, and writable `ValuePattern`; it checks `IsPassword`, foreground focus identity, process image name, and runtime control ID before matching. Replacement updates the control through `ValuePattern.SetValue` and restores the caret through a text range. Controls that do not expose every required pattern are skipped. This is intentionally a narrow compatibility subset, not universal Windows input support.
+- Windows: the native adapter uses UI Automation `TextEdit_TextChanged` events and `GetActiveComposition` to defer processing while an IME composition range is active. It requires a focused element exposing `TextEditPattern`, `TextPattern2` caret ranges, and writable `ValuePattern`; it checks `IsPassword`, foreground focus identity, process image name, and runtime control ID before matching. Replacement updates the control through `ValuePattern.SetValue` and restores the caret through a text range. Global hotkeys use `RegisterHotKey`/`UnregisterHotKey`; configured templates are inserted through the focused element's UIA value/text patterns, with secure/unsupported controls rejected. Supported chords are Ctrl/Alt/Shift/Win plus one alphanumeric, F1-F24, Space, Tab, Enter, or Escape key. Registration conflicts are surfaced in the input settings. Controls that do not expose every required pattern are skipped. This is intentionally a narrow compatibility subset, not universal Windows input support.
 - macOS: Accessibility permission is required for observing and modifying other applications' text. Explain the permission and provide an immediate disable switch.
 - Linux/X11: desktop input APIs differ by environment and compositor.
 - Linux/Wayland: global input observation is intentionally restricted by many compositors. Do not bypass compositor security; support only an approved portal/compositor integration where available.
@@ -55,6 +55,7 @@ Implemented:
 - Verified focus-context gate in the core; secure/unknown/unsupported contexts and missing application/control identities fail closed. Application and control identities are compared on every committed-text event, and lock/suspend events clear the pending suffix buffer.
 - Adapter conformance layer: explicit capability, permission, lifecycle, and user opt-in reporting; each new adapter instance starts opted out, and dispatch is blocked until explicit opt-in.
 - Windows UI Automation adapter: listens for text-edit change events, ignores non-empty active IME composition ranges, checks current focus against the event sender, rejects password/readonly/unsupported controls, resolves application identity from the process image and control identity from UIA runtime IDs, performs value-pattern replacement and restores the caret with a text range. It retains only per-control text snapshots needed to identify insertions; it does not persist or log typed text.
+- Windows global hotkeys: validated chord parser, duplicate-scope conflict detection, native registration/unregistration, template insertion at the current caret, and live registration-conflict status.
 - App settings integration: system-level expansion is disabled by default, can be enabled/disabled explicitly, and the selected preference is persisted. The listener is stopped when the app adapter is dropped.
 - GPUI basic rule actions, advanced validated JSON editor, and file-picker-based JSON import/export. Import files are size-limited and validated before replacing active rules; exports use a temporary file before final placement.
 - Basic manual snippet workflow: create a manual rule example and copy its replacement text through the background task runtime.
@@ -65,6 +66,5 @@ Implemented:
 
 Not yet implemented:
 - macOS/Linux native adapters and platform permission integrations. Windows UIA adapter currently supports only controls exposing TextEditPattern, TextPattern2 caret ranges, and writable ValuePattern; unsupported controls fail closed. Windows lock/suspend notification integration and real-application compatibility verification also remain.
-- Global hotkey rules are represented in the rule model but do not yet have a key-chord editor or native registration/insertion path.
-- Global hotkey execution and a user-controlled clipboard-variable permission/context provider.
+- macOS/Linux native adapters and their platform permission integrations; Windows lock/suspend notification integration and real-application compatibility verification remain.
 - Manual template copy supplies local date/time snapshots. The app also offers a separate, default-off clipboard-variable permission; when enabled, it reads one clipboard snapshot only after the user explicitly copies a template, without background monitoring or history writes.
