@@ -5,7 +5,7 @@ use gpui::prelude::*;
 use gpui_platform::application;
 use newtools_capture::annotation::{Annotation, AnnotationCanvasTransform, AnnotationDocument, AnnotationEditor, AnnotationTool, TextAlignment, TextEmphasis, TextFontFamily};
 use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, stitch_vertical_capture_files, DesktopPoint, DesktopSelectionSession, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
-use newtools_clipboard::{ClipboardEntry, ClipboardStore, get_clipboard_text, set_clipboard_text, watch_clipboard_with_callback};
+use newtools_clipboard::{ClipboardCaptureOptions, ClipboardEntry, ClipboardGroup, ClipboardStore, get_clipboard_text, set_clipboard_text, watch_clipboard_with_options_and_callback};
 use newtools_download::{DownloadManager, DownloadRecord, DownloadStatus, spawn_download};
 use newtools_ocr::{OcrDocument, OcrModelBundleManifest, OcrModelFiles, OcrTask, PP_OCR_V6_SMALL_MODEL_ID, PP_OCR_V6_SMALL_MODEL_VERSION, download_and_install_model_bundle_with_manager, spawn_ocr_file, spawn_ocr_region_file};
 use newtools_input::{RuleSet, RuleStore, TemplateContext, TextRule, TriggerEnd, TriggerMode, render_template};
@@ -64,7 +64,7 @@ impl AppPage {
     fn description(self) -> &'static str {
         match self {
             Self::Overview => "统一管理日常效率工具。选择左侧功能进入对应工作区。",
-            Self::Clipboard => "管理本机文本历史：复制、固定或删除记录。监听默认关闭，可在设置中主动启用。",
+            Self::Clipboard => "管理本机文本、富文本、图片与文件历史；支持搜索、固定、收藏、分组和合并粘贴。各类内容采集权限独立控制，默认只记录文本。",
             Self::Capture => "支持主显示器全屏、坐标区域、多显示器拖拽选区、窗口截图和手动滚动长截图；标注编辑器支持五种绘图工具、文字输入法输入、文字对象编辑/移动/复制/删除/图层管理、字体预设、字间距、对齐、颜色、字号、换行宽度、撤销/重做和后台导出；跨平台指针路由仍需实机验收。",
             Self::Ocr => "使用本地 PP-OCRv6 small 模型识别最近截图；支持后台进度/取消、逐条或全部复制、TXT/JSON 导出，以及对单个文本区域裁剪后重新识别。图片和文本不会上传。",
             Self::Input => "管理文本扩展规则与手动模板。支持应用范围、规则校验、搜索与变量模板；Windows 支持 UI Automation 自动缩写展开和快捷键模板；macOS、Linux X11 支持全局快捷键模板插入；Linux Wayland 通过 XDG Global Shortcuts Portal 注册全局快捷键。macOS/Linux 自动缩写展开因缺少可靠 IME 组合态信号而保持关闭。",
@@ -95,6 +95,9 @@ struct RootView {
     config_path: String,
     config_status: String,
     clipboard_entries: Vec<ClipboardEntry>,
+    clipboard_groups: Vec<ClipboardGroup>,
+    clipboard_selected_ids: Vec<i64>,
+    clipboard_group_filter: Option<Option<i64>>,
     clipboard_status: String,
     clipboard_search_active: bool,
     clipboard_search_previous_text_state: Option<AnnotationTextInputState>,
@@ -615,8 +618,8 @@ impl Render for SelectionOverlay {
     }
 }
 
-#[derive(Clone, Copy)]
-enum ClipboardAction { Copy(i64), Pin(i64, bool), Delete(i64), ClearUnpinned }
+#[derive(Clone)]
+enum ClipboardAction { Copy(i64), Pin(i64, bool), Favorite(i64, bool), AssignGroup(i64, Option<i64>), Delete(i64), ClearUnpinned, CreateGroup, MergeSelected(Vec<i64>) }
 
 #[derive(Clone, Copy)]
 enum RegionAxis { X, Y, Width, Height }
@@ -1411,9 +1414,15 @@ impl RootView {
         };
 
         self.watch_status = "正在启动监听…".to_owned();
+        let options = ClipboardCaptureOptions {
+            rich_text: self.config.clipboard_capture_rich_text_enabled,
+            images: self.config.clipboard_capture_images_enabled,
+            files: self.config.clipboard_capture_files_enabled,
+        };
         let task = self.runtime.spawn("clipboard-watch", move |context| {
-            let result = watch_clipboard_with_callback(
+            let result = watch_clipboard_with_options_and_callback(
                 database_path,
+                options,
                 || context.is_cancelled(),
                 || context.report_progress(0.0, "clipboard-captured"),
             );
@@ -2143,18 +2152,41 @@ impl RootView {
                 let store = ClipboardStore::open(path)?;
                 let message = match action {
                     ClipboardAction::Copy(id) => {
-                        let text = store.get_text(id)?;
-                        set_clipboard_text(&text)?;
-                        "已复制到系统剪贴板".to_owned()
+                        store.copy_to_system_clipboard(id)?;
+                        "已按原始内容类型复制到系统剪贴板".to_owned()
                     }
                     ClipboardAction::Pin(id, pinned) => {
                         store.set_pinned(id, pinned)?;
                         if pinned { "已固定记录" } else { "已取消固定" }.to_owned()
                     }
+                    ClipboardAction::Favorite(id, favorite) => {
+                        store.set_favorite(id, favorite)?;
+                        if favorite { "已加入收藏" } else { "已取消收藏" }.to_owned()
+                    }
+                    ClipboardAction::AssignGroup(id, group_id) => {
+                        store.assign_group(id, group_id)?;
+                        if group_id.is_some() { "已加入分组" } else { "已移出分组" }.to_owned()
+                    }
+                    ClipboardAction::CreateGroup => {
+                        let groups = store.list_groups()?;
+                        let mut suffix = groups.len() + 1;
+                        let name = loop {
+                            let candidate = format!("分组 {suffix}");
+                            if !groups.iter().any(|group| group.name == candidate) { break candidate; }
+                            suffix += 1;
+                        };
+                        store.create_group(&name)?;
+                        format!("已创建 {name}")
+                    }
+                    ClipboardAction::MergeSelected(ids) => {
+                        let merged = store.merge_text_entries(&ids, "\n\n")?;
+                        set_clipboard_text(&merged)?;
+                        format!("已合并 {} 条文本并复制", ids.len())
+                    }
                     ClipboardAction::Delete(id) => { store.delete(id)?; "记录已删除".to_owned() }
                     ClipboardAction::ClearUnpinned => {
                         let count = store.clear_unpinned()?;
-                        format!("已清理 {count} 条未固定记录")
+                        format!("已清理 {count} 条未固定且未收藏的记录")
                     }
                 };
                 Ok(message)
@@ -2800,7 +2832,7 @@ impl RootView {
     ) -> impl IntoElement {
         div().id(id).px_2().py_1().rounded_md().bg(rgb(0x29364a)).text_xs().child(label)
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.run_clipboard_action(action);
+                this.run_clipboard_action(action.clone());
                 cx.notify();
             }))
     }
@@ -3531,8 +3563,14 @@ impl Render for RootView {
                                 let clipboard_query = if self.clipboard_search_active {
                                     self.annotation_text_input.lock().map(|state| state.text.to_lowercase()).unwrap_or_default()
                                 } else { String::new() };
+                                let group_filter = self.clipboard_group_filter;
                                 let filtered_entries: Vec<_> = self.clipboard_entries.iter()
                                     .filter(|entry| clipboard_query.is_empty() || entry.preview.to_lowercase().contains(&clipboard_query))
+                                    .filter(|entry| match group_filter {
+                                        None => true,
+                                        Some(None) => entry.group_id.is_none(),
+                                        Some(Some(group_id)) => entry.group_id == Some(group_id),
+                                    })
                                     .collect();
                                 content.child(
                                     div()
@@ -3548,6 +3586,8 @@ impl Render for RootView {
                                                 .text_color(secondary)
                                                 .child(format!("{}  ·  {}", self.clipboard_status, self.watch_status))
                                                 .child(div().flex().gap_2()
+                                                    .child(self.clipboard_action_button("新建分组", ClipboardAction::CreateGroup, "clipboard-create-group".to_owned(), cx))
+                                                    .child(self.clipboard_action_button("合并所选并复制", ClipboardAction::MergeSelected(self.clipboard_selected_ids.clone()), "clipboard-merge-selected".to_owned(), cx))
                                                     .child(div().id("clipboard-search-toggle").px_3().py_2().rounded_md().bg(panel_border)
                                                         .child(if self.clipboard_search_active { "关闭搜索" } else { "搜索历史" })
                                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -3555,7 +3595,15 @@ impl Render for RootView {
                                                             else { this.begin_clipboard_search(); window.focus(&this.annotation_text_focus, cx); }
                                                             cx.notify();
                                                         })))
-                                                    .when(self.clipboard_search_active, |row| row.child(div().text_xs().text_color(muted).child(format!("匹配 {} 条", filtered_entries.len()))))),
+                                                    .when(self.clipboard_search_active, |row| row.child(div().text_xs().text_color(muted).child(format!("匹配 {} 条", filtered_entries.len()))))
+                                                    .child(div().px_2().py_1().rounded_md().bg(panel_border).child("全部").on_click(cx.listener(|this, _, _, cx| { this.clipboard_group_filter = None; cx.notify(); })))
+                                                    .child(div().px_2().py_1().rounded_md().bg(panel_border).child("未分组").on_click(cx.listener(|this, _, _, cx| { this.clipboard_group_filter = Some(None); cx.notify(); })))
+                                                    .children(self.clipboard_groups.iter().map(|group| {
+                                                        let group_id = group.id;
+                                                        let label = group.name.clone();
+                                                        div().id(("clipboard-group-filter", group_id)).px_2().py_1().rounded_md().bg(panel_border).child(label)
+                                                            .on_click(cx.listener(move |this, _, _, cx| { this.clipboard_group_filter = Some(Some(group_id)); cx.notify(); }))
+                                                    }))),
                                         )
                                         .when(self.clipboard_search_active, |container| {
                                             let text = self.annotation_text_input.lock().map(|state| state.text.clone()).unwrap_or_default();
@@ -3595,13 +3643,38 @@ impl Render for RootView {
                                                 .gap_2()
                                                 .child(entry.preview.clone())
                                                 .child(div().text_xs().text_color(muted).child(format!(
-                                                    "{} 字符 · {}",
+                                                    "{} · {} 字符 · {} · {}{}",
+                                                    entry.kind.label(),
                                                     entry.text_length,
-                                                    if entry.pinned { "已固定" } else { "普通记录" }
+                                                    if entry.pinned { "已固定" } else { "普通记录" },
+                                                    if entry.favorite { "已收藏" } else { "未收藏" },
+                                                    entry.group_id.and_then(|id| self.clipboard_groups.iter().find(|group| group.id == id).map(|group| format!(" · {}", group.name))).unwrap_or_default()
                                                 )))
                                                 .child(
                                                     div().flex().gap_2()
                                                         .child(self.clipboard_action_button("复制", ClipboardAction::Copy(entry.id), format!("clipboard-copy-{}", entry.id), cx))
+                                                        .child(div().id(format!("clipboard-select-{}", entry.id)).px_2().py_1().rounded_md().bg(rgb(0x29364a))
+                                                            .child(if self.clipboard_selected_ids.contains(&entry.id) { "取消选择" } else { "选择合并" })
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                if this.clipboard_selected_ids.contains(&entry.id) {
+                                                                    this.clipboard_selected_ids.retain(|id| *id != entry.id);
+                                                                } else if this.clipboard_selected_ids.len() < 100 {
+                                                                    this.clipboard_selected_ids.push(entry.id);
+                                                                }
+                                                                cx.notify();
+                                                            })))
+                                                        .child(self.clipboard_action_button(
+                                                            if entry.favorite { "取消收藏" } else { "收藏" },
+                                                            ClipboardAction::Favorite(entry.id, !entry.favorite),
+                                                            format!("clipboard-favorite-{}", entry.id),
+                                                            cx,
+                                                        ))
+                                                        .child(self.clipboard_action_button(
+                                                            "加入首个分组",
+                                                            ClipboardAction::AssignGroup(entry.id, self.clipboard_groups.first().map(|group| group.id)),
+                                                            format!("clipboard-assign-group-{}", entry.id),
+                                                            cx,
+                                                        ))
                                                         .child(self.clipboard_action_button(
                                                             if entry.pinned { "取消固定" } else { "固定" },
                                                             ClipboardAction::Pin(entry.id, !entry.pinned),
@@ -4230,6 +4303,10 @@ fn main() {
                     config_path: config_path.clone(),
                     config_status,
                     clipboard_entries,
+                    clipboard_groups: ClipboardStore::open_existing_platform().ok().flatten()
+                        .and_then(|store| store.list_groups().ok()).unwrap_or_default(),
+                    clipboard_selected_ids: Vec::new(),
+                    clipboard_group_filter: None,
                     clipboard_status,
                     clipboard_search_active: false,
                     clipboard_search_previous_text_state: None,
@@ -4732,8 +4809,16 @@ fn main() {
                                     _ => Vec::new(),
                                 }
                             }).await;
+                            let groups = cx.background_executor().spawn(async move {
+                                match ClipboardStore::open_existing_platform() {
+                                    Ok(Some(store)) => store.list_groups().unwrap_or_default(),
+                                    _ => Vec::new(),
+                                }
+                            }).await;
                             if this.update(cx, |view: &mut RootView, cx: &mut Context<RootView>| {
                                 view.clipboard_entries = entries;
+                                view.clipboard_groups = groups;
+                                view.clipboard_selected_ids.retain(|id| view.clipboard_entries.iter().any(|entry| entry.id == *id));
                                 cx.notify();
                             }).is_err() {
                                 break;
