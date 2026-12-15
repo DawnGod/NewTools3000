@@ -5,7 +5,7 @@ use std::{
     path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver},
+        mpsc::{self, Receiver, Sender},
         Arc, Mutex, OnceLock, RwLock, Weak,
     },
     thread::{self, JoinHandle},
@@ -289,6 +289,13 @@ fn run_listener(
         None,
         &handler,
     ) {
+        unsafe {
+            UnhookWinEvent(foreground_hook);
+            UnhookWinEvent(desktop_hook);
+        }
+        if let Ok(mut slot) = global_state.lock() {
+            *slot = None;
+        }
         let _ = ready_tx.send(Err(format!("注册 IME/文本提交事件失败：{error}")));
         return;
     }
