@@ -348,7 +348,8 @@ impl InputSession {
         &self.buffer
     }
 
-    pub(crate) fn handle_event(
+    #[cfg(test)]
+    fn handle_event(
         &mut self,
         event: InputEvent,
         rules: &RuleSet,
