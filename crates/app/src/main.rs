@@ -1844,10 +1844,6 @@ impl RootView {
 
 
     fn install_ocr_model_bundle(&mut self) {
-        if self.ocr_model_install_task.as_ref().is_some_and(|task| !task.is_finished()) {
-            self.ocr_status = "模型安装任务正在执行。".to_owned();
-            return;
-        }
         let Some(manifest_path) = rfd::FileDialog::new()
             .set_title("选择经过审核的 OCR 模型清单")
             .add_filter("JSON", &["json"])
@@ -1869,6 +1865,27 @@ impl RootView {
                 return;
             }
         };
+        self.install_ocr_model_manifest(manifest);
+    }
+
+    fn install_default_ocr_model_bundle(&mut self) {
+        let manifest = match serde_json::from_str::<OcrModelBundleManifest>(include_str!(
+            "../../../docs/PP_OCRV6_SMALL_MANIFEST.json"
+        )) {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                self.ocr_status = format!("内置 PP-OCRv6 small 清单无效：{error}");
+                return;
+            }
+        };
+        self.install_ocr_model_manifest(manifest);
+    }
+
+    fn install_ocr_model_manifest(&mut self, manifest: OcrModelBundleManifest) {
+        if self.ocr_model_install_task.as_ref().is_some_and(|task| !task.is_finished()) {
+            self.ocr_status = "模型安装任务正在执行。".to_owned();
+            return;
+        }
         if manifest.id != PP_OCR_V6_SMALL_MODEL_ID || manifest.version != PP_OCR_V6_SMALL_MODEL_VERSION {
             self.ocr_status = "模型清单 ID 或版本与当前 PP-OCRv6 small 配置不匹配。".to_owned();
             return;
@@ -3525,7 +3542,9 @@ impl Render for RootView {
                                         .child(format!("模型目录：{}", self.ocr_model_directory.display()))
                                         .child(format!("模型状态：{}", if self.ocr_model_available { "已安装（文件检查通过）" } else { "未检测或文件不完整；点击识别时会校验" }))
                                         .child(div().flex().gap_2()
-                                            .child(div().id("ocr-install-model").px_3().py_2().rounded_md().bg(panel_border).child("从清单安装模型")
+                                            .child(div().id("ocr-install-default-model").px_3().py_2().rounded_md().bg(accent).child("安装默认 PP-OCRv6 small")
+                                                .on_click(cx.listener(|this, _, _, cx| { this.install_default_ocr_model_bundle(); cx.notify(); })))
+                                            .child(div().id("ocr-install-model").px_3().py_2().rounded_md().bg(panel_border).child("导入其他模型清单")
                                                 .on_click(cx.listener(|this, _, _, cx| { this.install_ocr_model_bundle(); cx.notify(); })))
                                             .when(self.ocr_model_install_task.is_some(), |panel| panel.child(div().id("ocr-cancel-model-install").px_3().py_2().rounded_md().bg(panel_border).child("取消模型安装")
                                                 .on_click(cx.listener(|this, _, _, cx| {
