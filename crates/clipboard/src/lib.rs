@@ -183,6 +183,29 @@ impl ClipboardStore {
                 )?;
             }
         }
+        // The old text-only schema hashed raw text. Re-key those rows with
+        // the typed fingerprint so copying an existing item refreshes it
+        // instead of creating a second entry after the schema upgrade.
+        {
+            let mut statement = connection.prepare(
+                "SELECT id, text, content_hash FROM clipboard_entries WHERE kind = 'text'",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+            })?;
+            let legacy_rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(statement);
+            for (id, text, old_hash) in legacy_rows {
+                let legacy_hash = blake3::hash(text.as_bytes()).to_hex().to_string();
+                if old_hash == legacy_hash {
+                    let typed_hash = ClipboardPayload::Text(text).fingerprint();
+                    connection.execute(
+                        "UPDATE clipboard_entries SET content_hash = ?1 WHERE id = ?2",
+                        params![typed_hash, id],
+                    )?;
+                }
+            }
+        }
         connection.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_clipboard_entries_recent
                  ON clipboard_entries(pinned DESC, favorite DESC, captured_at DESC);
@@ -602,6 +625,8 @@ mod tests {
         assert!(entry.pinned);
         assert!(!entry.favorite);
         assert_eq!(entry.kind, ClipboardKind::Text);
+        assert!(!store.add_text("legacy item").unwrap());
+        assert_eq!(store.list(10).unwrap().len(), 1);
     }
 
     #[test]
