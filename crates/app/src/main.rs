@@ -30,6 +30,7 @@ enum InputRuleField {
     Replacement,
     Applications,
     ExcludedApplications,
+    Hotkey,
     OcrText,
 }
 
@@ -41,6 +42,7 @@ impl InputRuleField {
             Self::Replacement => "展开内容",
             Self::Applications => "适用应用（每行一个）",
             Self::ExcludedApplications => "排除应用（每行一个）",
+            Self::Hotkey => "快捷键（例如 Ctrl+Shift+M）",
             Self::OcrText => "OCR 识别文本",
         }
     }
@@ -65,7 +67,7 @@ impl AppPage {
             Self::Clipboard => "管理本机文本历史：复制、固定或删除记录。监听默认关闭，可在设置中主动启用。",
             Self::Capture => "支持主显示器全屏、坐标区域、多显示器拖拽选区、窗口截图和手动滚动长截图；标注编辑器支持五种绘图工具、文字输入法输入、文字对象编辑/移动/复制/删除/图层管理、字体预设、字间距、对齐、颜色、字号、换行宽度、撤销/重做和后台导出；跨平台指针路由仍需实机验收。",
             Self::Ocr => "使用本地 PP-OCRv6 small 模型识别最近截图；支持后台进度/取消、逐条或全部复制、TXT/JSON 导出，以及对单个文本区域裁剪后重新识别。图片和文本不会上传。",
-            Self::Input => "管理文本扩展规则与手动模板。支持应用范围、规则校验、搜索与变量模板；Windows 已接入可主动启停的 UI Automation 自动展开，严格跳过不兼容控件。其他平台暂不提供系统级自动展开。",
+            Self::Input => "管理文本扩展规则与手动模板。支持应用范围、规则校验、搜索与变量模板；Windows 支持可主动启停的 UI Automation 自动展开及快捷键规则。其他平台的系统级自动展开仍在适配。",
             Self::Downloads => "管理 HTTP/HTTPS 下载任务：持久化队列、断点续传、后台进度、暂停恢复与文件安全保护；并发调度和限速仍在完善。",
             Self::Settings => "修改应用偏好并立即保存到 Core 配置存储。",
         }
@@ -2214,6 +2216,7 @@ impl RootView {
             InputRuleField::Replacement => rule.replacement.clone(),
             InputRuleField::Applications => rule.applications.join("\n"),
             InputRuleField::ExcludedApplications => rule.excluded_applications.join("\n"),
+            InputRuleField::Hotkey => rule.hotkey.clone().unwrap_or_default(),
             InputRuleField::OcrText => unreachable!("OCR text editing is handled before rule lookup"),
         };
         self.input_field_previous_text_state = self.annotation_text_input.lock().ok().map(|state| state.clone());
@@ -2260,6 +2263,7 @@ impl RootView {
             InputRuleField::Replacement => rule.replacement = value,
             InputRuleField::Applications => rule.applications = value.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect(),
             InputRuleField::ExcludedApplications => rule.excluded_applications = value.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect(),
+            InputRuleField::Hotkey => rule.hotkey = if value.trim().is_empty() { None } else { Some(value.trim().to_owned()) },
             InputRuleField::OcrText => unreachable!("OCR text editing is handled before rule lookup"),
         }
         let mut candidate = self.input_rules.clone();
@@ -2507,7 +2511,7 @@ impl RootView {
         let rule = TextRule {
             id: "example-email".to_owned(), name: "邮箱地址示例".to_owned(), trigger: "myemail".to_owned(),
             replacement: "name@example.com".to_owned(), mode: TriggerMode::Abbreviation,
-            end: TriggerEnd::SpaceOrEnter, enabled: true, applications: Vec::new(), excluded_applications: Vec::new(),
+            end: TriggerEnd::SpaceOrEnter, enabled: true, applications: Vec::new(), excluded_applications: Vec::new(), hotkey: None,
         };
         let mut candidate = self.input_rules.clone();
         match candidate.upsert(rule) {
@@ -2529,6 +2533,26 @@ impl RootView {
         if candidate.remove(id) { self.persist_input_rules(candidate); }
     }
 
+    fn add_input_hotkey_example(&mut self) {
+        let rule = TextRule {
+            id: "example-hotkey-template".to_owned(),
+            name: "快捷键模板示例".to_owned(),
+            trigger: String::new(),
+            replacement: "此致\\nDream".to_owned(),
+            mode: TriggerMode::Hotkey,
+            end: TriggerEnd::Immediate,
+            enabled: false,
+            applications: Vec::new(),
+            excluded_applications: Vec::new(),
+            hotkey: Some("Ctrl+Shift+M".to_owned()),
+        };
+        let mut candidate = self.input_rules.clone();
+        match candidate.upsert(rule) {
+            Ok(()) => self.persist_input_rules(candidate),
+            Err(error) => self.input_status = format!("添加失败：{error}"),
+        }
+    }
+
     fn add_input_manual_example(&mut self) {
         let rule = TextRule {
             id: "example-manual-signature".to_owned(),
@@ -2540,6 +2564,7 @@ impl RootView {
             enabled: true,
             applications: Vec::new(),
             excluded_applications: Vec::new(),
+            hotkey: None,
         };
         let mut candidate = self.input_rules.clone();
         match candidate.upsert(rule) {
@@ -3929,6 +3954,11 @@ impl Render for RootView {
                                                         let edit_trigger_id = id.clone();
                                                         actions.child(div().id(format!("input-edit-trigger-{id}")).px_3().py_2().rounded_md().bg(panel).child("编辑触发词")
                                                             .on_click(cx.listener(move |this, _, window, cx| { this.begin_input_rule_field_edit(&edit_trigger_id, InputRuleField::Trigger); window.focus(&this.annotation_text_focus, cx); cx.notify(); })))
+                                                    })
+                                                    .when(rule.mode == TriggerMode::Hotkey, |actions| {
+                                                        let edit_hotkey_id = id.clone();
+                                                        actions.child(div().id(format!("input-edit-hotkey-{id}")).px_3().py_2().rounded_md().bg(panel).child("配置快捷键")
+                                                            .on_click(cx.listener(move |this, _, window, cx| { this.begin_input_rule_field_edit(&edit_hotkey_id, InputRuleField::Hotkey); window.focus(&this.annotation_text_focus, cx); cx.notify(); })))
                                                     })
                                                     .child({
                                                         let edit_id = id.clone();
