@@ -846,6 +846,17 @@ mod tests {
     }
 
     #[test]
+    fn same_hotkey_is_allowed_for_disjoint_application_scopes() {
+        let mut editor = rule("editor", "", TriggerMode::Hotkey);
+        editor.hotkey = Some("Ctrl+Shift+M".into());
+        editor.applications = vec!["editor.exe".into()];
+        let mut browser = rule("browser", "", TriggerMode::Hotkey);
+        browser.hotkey = Some("Shift+Control+M".into());
+        browser.applications = vec!["browser.exe".into()];
+        assert!(RuleSet { rules: vec![editor, browser] }.validate().is_ok());
+    }
+
+    #[test]
     fn hotkey_parser_accepts_supported_chords_and_rejects_ambiguous_input() {
         assert_eq!(parse_hotkey("Ctrl+Shift+M"), Some(ParsedHotkey { modifiers: 5, key: "M".into() }));
         assert_eq!(parse_hotkey("Alt+F12").unwrap().key, "F12");
