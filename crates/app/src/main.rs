@@ -717,7 +717,7 @@ impl RootView {
         let selected = self.annotation_editor.lock().ok().and_then(|state| {
             let editor = state.as_ref()?;
             match editor.document().operations().get(index)? {
-                Annotation::Text { x, y, text, font_size, max_width, color, bold, italic, font_family } => {
+                Annotation::Text { x, y, text, font_size, max_width, color, bold, italic, font_family, letter_spacing, alignment } => {
                     Some((*x, *y, text.clone(), *font_size, *max_width, *color, *bold, *italic, *font_family, *letter_spacing, *alignment))
                 }
                 _ => None,
@@ -729,6 +729,8 @@ impl RootView {
             self.annotation_text_bold = false;
             self.annotation_text_italic = false;
             self.annotation_text_font_family = TextFontFamily::SansSerif;
+            self.annotation_text_letter_spacing = 0;
+            self.annotation_text_alignment = TextAlignment::Left;
             self.annotation_status = "所选文字标注不存在或已被删除".to_owned();
             return;
         };
@@ -867,6 +869,25 @@ impl RootView {
             }
             Err(error) => self.annotation_status = format!("调整文字图层失败：{error}"),
         }
+    }
+
+    fn adjust_annotation_text_letter_spacing(&mut self, increase: bool) {
+        self.annotation_text_letter_spacing = if increase {
+            self.annotation_text_letter_spacing.saturating_add(5).min(300)
+        } else {
+            self.annotation_text_letter_spacing.saturating_sub(5).max(-100)
+        };
+        self.annotation_status = "字间距已更改，点击“应用修改”写入标注历史".to_owned();
+    }
+
+    fn set_annotation_text_alignment(&mut self, alignment: TextAlignment) {
+        self.annotation_text_alignment = alignment;
+        self.annotation_status = "对齐方式已更改，点击“应用修改”写入标注历史".to_owned();
+    }
+
+    fn set_annotation_text_font_family(&mut self, family: TextFontFamily) {
+        self.annotation_text_font_family = family;
+        self.annotation_status = "字体已更改；若当前系统未安装该字体，将使用字体回退".to_owned();
     }
 
     fn toggle_selected_text_style(&mut self, bold: bool) {
@@ -3139,7 +3160,31 @@ impl Render for RootView {
                                                             .bg(if self.annotation_text_font_family == TextFontFamily::Monospace { accent } else { panel_border })
                                                             .child("等宽")
                                                             .on_click(cx.listener(|this, _, _, cx| { this.annotation_text_font_family = TextFontFamily::Monospace; this.annotation_status = "字体族已更改，点击“应用修改”写入标注历史".to_owned(); cx.notify(); }))))
-                                                    .child("文本宽度")
+                                                    .child(div().flex().items_center().gap_2().flex_wrap()
+                                                        .child("字间距")
+                                                        .child(div().id("annotation-letter-spacing-minus").px_2().py_1().rounded_md().bg(panel_border).child("−")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.adjust_annotation_text_letter_spacing(false); cx.notify(); })))
+                                                        .child(div().id("annotation-letter-spacing-value").child(format!("{:.2} em", self.annotation_text_letter_spacing as f32 / 100.0)))
+                                                        .child(div().id("annotation-letter-spacing-plus").px_2().py_1().rounded_md().bg(panel_border).child("+")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.adjust_annotation_text_letter_spacing(true); cx.notify(); })))
+                                                        .child("对齐")
+                                                        .child(div().id("annotation-align-left").px_2().py_1().rounded_md().bg(if self.annotation_text_alignment == TextAlignment::Left { accent } else { panel_border }).child("左")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.set_annotation_text_alignment(TextAlignment::Left); cx.notify(); })))
+                                                        .child(div().id("annotation-align-center").px_2().py_1().rounded_md().bg(if self.annotation_text_alignment == TextAlignment::Center { accent } else { panel_border }).child("中")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.set_annotation_text_alignment(TextAlignment::Center); cx.notify(); })))
+                                                        .child(div().id("annotation-align-right").px_2().py_1().rounded_md().bg(if self.annotation_text_alignment == TextAlignment::Right { accent } else { panel_border }).child("右")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.set_annotation_text_alignment(TextAlignment::Right); cx.notify(); }))))
+                                                    .child(div().flex().items_center().gap_2().flex_wrap()
+                                                        .child("字体预设")
+                                                        .child(div().id("annotation-font-arial").px_2().py_1().rounded_md().bg(if self.annotation_text_font_family == TextFontFamily::Arial { accent } else { panel_border }).child("Arial")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.set_annotation_text_font_family(TextFontFamily::Arial); cx.notify(); })))
+                                                        .child(div().id("annotation-font-segoe").px_2().py_1().rounded_md().bg(if self.annotation_text_font_family == TextFontFamily::SegoeUi { accent } else { panel_border }).child("Segoe UI")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.set_annotation_text_font_family(TextFontFamily::SegoeUi); cx.notify(); })))
+                                                        .child(div().id("annotation-font-noto").px_2().py_1().rounded_md().bg(if self.annotation_text_font_family == TextFontFamily::NotoSansCjk { accent } else { panel_border }).child("Noto CJK")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.set_annotation_text_font_family(TextFontFamily::NotoSansCjk); cx.notify(); })))
+                                                        .child(div().id("annotation-font-yugothic").px_2().py_1().rounded_md().bg(if self.annotation_text_font_family == TextFontFamily::YuGothic { accent } else { panel_border }).child("Yu Gothic")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.set_annotation_text_font_family(TextFontFamily::YuGothic); cx.notify(); }))))
+.child("文本宽度")
                                                     .child(div().id("annotation-text-width-minus").px_3().py_2().rounded_md().bg(panel_border).child("−")
                                                         .on_click(cx.listener(|this, _, _, cx| { this.adjust_annotation_text_width(false); cx.notify(); })))
                                                     .child(div().id("annotation-text-width-value").child(self.annotation_text_max_width.to_string()))
