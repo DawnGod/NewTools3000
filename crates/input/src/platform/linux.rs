@@ -278,6 +278,10 @@ async fn run_wayland_portal(
         .receive_activated()
         .await
         .map_err(|error| format!("订阅 Wayland 全局快捷键事件失败：{error}"))?;
+    let mut shortcuts_changed = portal
+        .receive_shortcuts_changed()
+        .await
+        .map_err(|error| format!("订阅 Wayland 快捷键变更事件失败：{error}"))?;
 
     if let Some(ready_tx) = ready_tx {
         let _ = ready_tx.send(Ok(()));
@@ -292,12 +296,29 @@ async fn run_wayland_portal(
         tokio::select! {
             event = activated.next() => {
                 let Some(event) = event else {
-                    return Err("XDG Global Shortcuts Portal 事件流已关闭；需要重新启动输入适配器".to_owned());
+                    return Err("XDG Global Shortcuts Portal 激活事件流已关闭".to_owned());
                 };
                 if let Some(chord) = active_shortcuts.get(event.shortcut_id()) {
                     if state.enabled.load(Ordering::SeqCst) {
                         insert_for_hotkey(&state, chord);
                     }
+                }
+            }
+            changed = shortcuts_changed.next() => {
+                let Some(changed) = changed else {
+                    return Err("XDG Global Shortcuts Portal 快捷键变更事件流已关闭".to_owned());
+                };
+                let accepted = changed
+                    .shortcuts()
+                    .iter()
+                    .map(|shortcut| shortcut.id().to_owned())
+                    .collect::<HashSet<_>>();
+                active_shortcuts.retain(|id, _| accepted.contains(id));
+                if let Ok(mut status) = state.hotkey_status.write() {
+                    *status = format!(
+                        "Wayland Portal 当前授权 {} 个快捷键",
+                        active_shortcuts.len()
+                    );
                 }
             }
             _ = tokio::time::sleep(Duration::from_millis(200)) => {
