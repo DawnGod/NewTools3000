@@ -933,8 +933,8 @@ mod tests {
 
         editor.move_text_annotation(0, (16, 18)).unwrap();
         let duplicate = editor.duplicate_text_annotation(0).unwrap();
-        assert!(matches!(editor.document().operations()[0], Annotation::Text { x: 16, y: 18, bold: true, italic: true, font_family: super::TextFontFamily::Serif, .. }));
-        assert!(matches!(editor.document().operations()[duplicate], Annotation::Text { bold: true, italic: true, font_family: super::TextFontFamily::Serif, .. }));
+        assert!(matches!(editor.document().operations()[0], Annotation::Text { x: 16, y: 18, bold: true, italic: true, font_family: super::TextFontFamily::Serif, letter_spacing: 35, alignment: super::TextAlignment::Center, .. }));
+        assert!(matches!(editor.document().operations()[duplicate], Annotation::Text { bold: true, italic: true, font_family: super::TextFontFamily::Serif, letter_spacing: 35, alignment: super::TextAlignment::Center, .. }));
 
         assert!(editor.undo());
         assert_eq!(editor.document().operations().len(), 1);
@@ -1118,6 +1118,11 @@ mod tests {
             font_family: TextFontFamily::SansSerif,
             letter_spacing: 0,
             alignment: TextAlignment::Left,
+        }]).is_err());
+        assert!(apply_annotations(&mut image, &[Annotation::Text {
+            x: 10, y: 10, text: "bad tracking".to_owned(), font_size: 20, max_width: 40, color: [255, 255, 255, 255],
+            bold: false, italic: false, font_family: TextFontFamily::SansSerif,
+            letter_spacing: 301, alignment: TextAlignment::Left,
         }]).is_err());
         assert_eq!(image, before);
     }
