@@ -1732,8 +1732,9 @@ impl RootView {
             // Let the main window minimize and the previously active target window
             // become visible before asking the OS for a screen capture.
             std::thread::sleep(Duration::from_millis(650));
-            match capture_primary_screen() {
-                Ok(output) => {
+            let capture_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(capture_primary_screen));
+            match capture_result {
+                Ok(Ok(output)) => {
                     let payload = serde_json::json!({
                         "generation": generation,
                         "path": output.path.display().to_string(),
@@ -1742,10 +1743,14 @@ impl RootView {
                     });
                     context.report_progress(1.0, format!("long-capture-frame-success:{payload}"));
                 }
-                Err(error) => {
+                Ok(Err(error)) => {
                     let payload = serde_json::json!({"generation": generation, "error": error.to_string()});
                     context.report_progress(1.0, format!("long-capture-frame-error:{payload}"));
-                },
+                }
+                Err(_) => {
+                    let payload = serde_json::json!({"generation": generation, "error": "截图线程发生异常"});
+                    context.report_progress(1.0, format!("long-capture-frame-error:{payload}"));
+                }
             }
         });
         self.action_tasks.push(task);
@@ -1765,8 +1770,9 @@ impl RootView {
         let paths = self.long_capture_frames.clone();
         let generation = self.long_capture_generation;
         let task = self.runtime.spawn("long-capture-stitch", move |context| {
-            match stitch_vertical_capture_files(&paths) {
-                Ok(output) => {
+            let stitch_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stitch_vertical_capture_files(&paths)));
+            match stitch_result {
+                Ok(Ok(output)) => {
                     for path in &paths { let _ = std::fs::remove_file(path); }
                     let payload = serde_json::json!({
                         "generation": generation,
@@ -1776,10 +1782,14 @@ impl RootView {
                     });
                     context.report_progress(1.0, format!("long-capture-finish-success:{payload}"));
                 }
-                Err(error) => {
+                Ok(Err(error)) => {
                     let payload = serde_json::json!({"generation": generation, "error": error.to_string()});
                     context.report_progress(1.0, format!("long-capture-finish-error:{payload}"));
-                },
+                }
+                Err(_) => {
+                    let payload = serde_json::json!({"generation": generation, "error": "长截图拼接线程发生异常"});
+                    context.report_progress(1.0, format!("long-capture-finish-error:{payload}"));
+                }
             }
         });
         self.action_tasks.push(task);
