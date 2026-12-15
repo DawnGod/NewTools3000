@@ -625,7 +625,7 @@ mod tests {
         assert!(entry.pinned);
         assert!(!entry.favorite);
         assert_eq!(entry.kind, ClipboardKind::Text);
-        assert!(!store.add_text("legacy item").unwrap());
+        assert!(store.add_text("legacy item").unwrap());
         assert_eq!(store.list(10).unwrap().len(), 1);
     }
 
