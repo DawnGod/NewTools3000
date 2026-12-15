@@ -21,6 +21,27 @@ enum AppPage {
     Settings,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InputRuleField {
+    Name,
+    Trigger,
+    Replacement,
+    Applications,
+    ExcludedApplications,
+}
+
+impl InputRuleField {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Name => "规则名称",
+            Self::Trigger => "触发词",
+            Self::Replacement => "展开内容",
+            Self::Applications => "适用应用（每行一个）",
+            Self::ExcludedApplications => "排除应用（每行一个）",
+        }
+    }
+}
+
 impl AppPage {
     fn title(self) -> &'static str {
         match self {
@@ -60,6 +81,8 @@ struct RootView {
     input_json_previous_text_state: Option<AnnotationTextInputState>,
     input_search_active: bool,
     input_search_previous_text_state: Option<AnnotationTextInputState>,
+    input_field_editing: Option<(String, InputRuleField)>,
+    input_field_previous_text_state: Option<AnnotationTextInputState>,
     config: AppConfig,
     config_path: String,
     config_status: String,
@@ -903,6 +926,12 @@ impl RootView {
 
     fn annotation_text_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
+        if key.eq_ignore_ascii_case("escape") && self.input_field_editing.is_some() {
+            self.cancel_input_rule_field_edit();
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if key.eq_ignore_ascii_case("escape") && self.input_search_active {
             self.close_input_template_search();
             cx.notify();
@@ -1850,6 +1879,84 @@ impl RootView {
         });
         self.action_tasks.push(task);
         self.clipboard_status = "正在处理剪贴板操作…".to_owned();
+    }
+
+    fn begin_input_rule_field_edit(&mut self, id: &str, field: InputRuleField) {
+        if self.input_json_editing || self.input_search_active {
+            self.input_status = "请先关闭当前编辑界面。".to_owned();
+            return;
+        }
+        let Some(rule) = self.input_rules.get(id) else {
+            self.input_status = "找不到要编辑的规则。".to_owned();
+            return;
+        };
+        if field == InputRuleField::Trigger && matches!(rule.mode, TriggerMode::Manual | TriggerMode::Hotkey) {
+            self.input_status = "手动模板和快捷键规则不使用文本触发词。".to_owned();
+            return;
+        }
+        let value = match field {
+            InputRuleField::Name => rule.name.clone(),
+            InputRuleField::Trigger => rule.trigger.clone(),
+            InputRuleField::Replacement => rule.replacement.clone(),
+            InputRuleField::Applications => rule.applications.join("\n"),
+            InputRuleField::ExcludedApplications => rule.excluded_applications.join("\n"),
+        };
+        self.input_field_previous_text_state = self.annotation_text_input.lock().ok().map(|state| state.clone());
+        if let Ok(mut state) = self.annotation_text_input.lock() {
+            state.text = value;
+            let end = utf16_len(&state.text);
+            state.selection = end..end;
+            state.selection_reversed = false;
+            state.marked_range = None;
+            end_text_mouse_selection(&mut state);
+        }
+        self.input_field_editing = Some((id.to_owned(), field));
+        self.input_status = format!("正在编辑：{}", field.label());
+    }
+
+    fn save_input_rule_field_edit(&mut self) {
+        let Some((id, field)) = self.input_field_editing.clone() else { return; };
+        let value = self.annotation_text_input.lock().map(|state| state.text.clone()).unwrap_or_default();
+        let Some(mut rule) = self.input_rules.get(&id).cloned() else {
+            self.input_status = "规则已不存在，无法保存。".to_owned();
+            return;
+        };
+        match field {
+            InputRuleField::Name => rule.name = value,
+            InputRuleField::Trigger => rule.trigger = value,
+            InputRuleField::Replacement => rule.replacement = value,
+            InputRuleField::Applications => rule.applications = value.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect(),
+            InputRuleField::ExcludedApplications => rule.excluded_applications = value.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect(),
+        }
+        let mut candidate = self.input_rules.clone();
+        if let Err(error) = candidate.upsert(rule) {
+            self.input_status = format!("保存失败：{error}");
+            return;
+        }
+        if let Some(store) = &self.input_rule_store {
+            if let Err(error) = store.save(&candidate) {
+                self.input_status = format!("保存失败，原规则未更改：{error}");
+                return;
+            }
+        }
+        self.input_rules = candidate;
+        self.input_field_editing = None;
+        self.restore_input_rule_field_text_state();
+        self.input_status = "规则字段已保存。".to_owned();
+    }
+
+    fn cancel_input_rule_field_edit(&mut self) {
+        self.input_field_editing = None;
+        self.restore_input_rule_field_text_state();
+        self.input_status = "已取消字段编辑，原规则保持不变。".to_owned();
+    }
+
+    fn restore_input_rule_field_text_state(&mut self) {
+        if let Some(previous) = self.input_field_previous_text_state.take() {
+            if let Ok(mut state) = self.annotation_text_input.lock() {
+                *state = previous;
+            }
+        }
     }
 
     fn begin_input_template_search(&mut self) {
@@ -3234,6 +3341,8 @@ fn main() {
                     input_json_previous_text_state: None,
                     input_search_active: false,
                     input_search_previous_text_state: None,
+                    input_field_editing: None,
+                    input_field_previous_text_state: None,
                     config,
                     config_path: config_path.clone(),
                     config_status,
