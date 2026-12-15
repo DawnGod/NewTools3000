@@ -1640,7 +1640,7 @@ impl RootView {
 
     fn run_ocr(&mut self) {
         let Some(image_path) = self.latest_capture_path.as_ref().map(|path| path.to_path_buf()) else {
-            self.ocr_status = "请先在“截图与录屏”页面截取一张图片。".to_owned();
+            self.ocr_status = "请先在“截图与标注”页面截取一张图片。".to_owned();
             return;
         };
         if self.ocr_task.as_ref().is_some_and(|task| !task.is_finished()) {
@@ -2143,7 +2143,7 @@ impl Render for RootView {
                                     .text_color(muted)
                                     .child("工具"),
                             )
-                            .child(self.navigation_button("截图与录屏", AppPage::Capture, "nav-capture", cx))
+                            .child(self.navigation_button("截图与标注", AppPage::Capture, "nav-capture", cx))
                             .child(self.navigation_button("OCR 与翻译", AppPage::Ocr, "nav-ocr", cx))
                             .child(self.navigation_button("输入增强", AppPage::Input, "nav-input", cx))
                             .child(self.navigation_button("下载管理", AppPage::Downloads, "nav-downloads", cx))
