@@ -191,7 +191,7 @@ impl OcrDocument {
         for (index, region) in self.regions.iter().enumerate() {
             ensure!(!region.text.trim().is_empty(), "OCR region {index} has empty text");
             ensure!(region.text.len() <= 65_536, "OCR region {index} text exceeds the 64 KiB limit");
-            ensure!(!region.text.contains('\\0'), "OCR region {index} text contains a NUL character");
+            ensure!(!region.text.contains('\0'), "OCR region {index} text contains a NUL character");
             ensure!(
                 region.confidence.is_finite() && (0.0..=1.0).contains(&region.confidence),
                 "OCR region {index} has an invalid confidence value"
@@ -537,7 +537,7 @@ mod tests {
         assert!(make(invalid_region).validate().is_err());
 
         let mut invalid_region = valid.clone();
-        invalid_region.text = "bad\\0text".into();
+        invalid_region.text = "bad\0text".into();
         assert!(make(invalid_region).validate().is_err());
 
         let mut second = valid.clone();
