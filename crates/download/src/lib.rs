@@ -6,7 +6,7 @@ use std::{fs::{self, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}, tim
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use newtools_core::{CoreRuntime, TaskHandle};
 use reqwest::blocking::Client;
-use reqwest::header::{CONTENT_LENGTH, RANGE};
+use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, RANGE};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -63,6 +63,10 @@ impl DownloadManager {
                total_bytes INTEGER, error TEXT, created_at INTEGER NOT NULL
              );
              CREATE INDEX IF NOT EXISTS idx_downloads_recent ON downloads(created_at DESC,id DESC);"
+        )?;
+        manager.connection()?.execute(
+            "UPDATE downloads SET status='paused', error='Interrupted by application shutdown' WHERE status='downloading'",
+            [],
         )?;
         Ok(manager)
     }
@@ -241,6 +245,22 @@ mod tests {
         assert_eq!(first.status, DownloadStatus::Queued);
         assert_ne!(first.destination, second.destination);
         assert_eq!(manager.list(20).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn reopening_manager_recovers_interrupted_tasks_as_paused() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let database = temp.path().join("downloads.db");
+        let manager = DownloadManager::open(&database).unwrap();
+        let task = manager.enqueue("https://example.com/file.bin", &output).unwrap();
+        manager.set_state(task.id, DownloadStatus::Downloading, 123, Some(500), None).unwrap();
+        drop(manager);
+        let reopened = DownloadManager::open(&database).unwrap();
+        let recovered = reopened.get(task.id).unwrap().unwrap();
+        assert_eq!(recovered.status, DownloadStatus::Paused);
+        assert_eq!(recovered.downloaded_bytes, 123);
     }
 
     #[test]
