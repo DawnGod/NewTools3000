@@ -20,7 +20,7 @@ use uiautomation::{
     patterns::{
         UITextEditPattern, UITextPattern, UIValuePattern,
     },
-    types::{TextPatternRangeEndpoint, TextUnit, TreeScope},
+    types::{ControlType, TextPatternRangeEndpoint, TextUnit, TreeScope},
     UIAutomation, UIElement,
 };
 use windows_sys::Win32::{
@@ -222,7 +222,10 @@ fn run_listener(
 
 fn process_text_edit_event(sender: &UIElement, state: &Arc<SharedState>) {
     // Every uncertain UIA property is treated as unsafe.
-    if !sender.has_keyboard_focus().unwrap_or(false) || sender.is_password().unwrap_or(true) {
+    if !sender.has_keyboard_focus().unwrap_or(false)
+        || sender.is_password().unwrap_or(true)
+        || sender.get_control_type().ok() != Some(ControlType::Edit)
+    {
         state.reset();
         return;
     }
@@ -250,6 +253,7 @@ fn process_text_edit_event(sender: &UIElement, state: &Arc<SharedState>) {
         .map(|text| !text.is_empty())
         .unwrap_or(true)
     {
+        if let Ok(mut session) = state.session.lock() { session.reset(); }
         return;
     }
 
@@ -278,9 +282,9 @@ fn process_text_edit_event(sender: &UIElement, state: &Arc<SharedState>) {
         Ok(value) => value,
         Err(_) => { state.reset(); return; }
     };
-    let document = match document_range.get_text(-1) {
-        Ok(value) => value,
-        Err(_) => { state.reset(); return; }
+    let document = match document_range.get_text(65_537) {
+        Ok(value) if value.len() <= 65_536 => value,
+        _ => { state.reset(); return; }
     };
     let prefix_range = document_range.clone();
     if prefix_range.move_endpoint_by_range(
@@ -305,6 +309,10 @@ fn process_text_edit_event(sender: &UIElement, state: &Arc<SharedState>) {
         state.reset();
         return;
     };
+    if is_blocked_application(&application_id) {
+        state.reset();
+        return;
+    }
     let runtime_id = match sender.get_runtime_id() {
         Ok(value) if !value.is_empty() => value,
         _ => { state.reset(); return; }
@@ -380,6 +388,10 @@ fn process_text_edit_event(sender: &UIElement, state: &Arc<SharedState>) {
             - replacement.range_utf16.len() as isize;
     }
 
+    if updated_document.len() > 65_536 {
+        reset_after_replacement_failure(state, &control_id, &rules, &context);
+        return;
+    }
     let new_caret_utf16 = (caret_utf16 as isize + caret_adjustment).max(0) as usize;
     state.replacing.store(true, Ordering::SeqCst);
     let write_result = value.set_value(&updated_document).is_ok()
@@ -439,6 +451,21 @@ fn restore_caret(
         return false;
     }
     caret.select().is_ok()
+}
+
+fn is_blocked_application(application_id: &str) -> bool {
+    matches!(
+        application_id,
+        "cmd.exe"
+            | "conhost.exe"
+            | "powershell.exe"
+            | "pwsh.exe"
+            | "windowsterminal.exe"
+            | "wt.exe"
+            | "mstsc.exe"
+            | "quickassist.exe"
+            | "vmconnect.exe"
+    )
 }
 
 fn process_application_id(pid: u32) -> Option<String> {
@@ -503,5 +530,26 @@ mod tests {
         assert!(inserted_text_at_caret("hello", 5, "hell", 4).is_none());
         assert!(inserted_text_at_caret("hello", 5, "hello!", 6).is_some());
         assert!(inserted_text_at_caret("😀", 1, "😀x", 3).is_none());
+    }
+}
+
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+
+    #[test]
+    fn terminal_and_remote_desktop_processes_are_excluded() {
+        for name in ["cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "mstsc.exe"] {
+            assert!(is_blocked_application(name));
+        }
+        assert!(!is_blocked_application("notepad.exe"));
+    }
+
+    #[test]
+    fn utf16_offsets_reject_surrogate_splits() {
+        assert_eq!(utf16_offset_to_byte("A😀B", 1), Some(1));
+        assert_eq!(utf16_offset_to_byte("A😀B", 2), None);
+        assert_eq!(utf16_offset_to_byte("A😀B", 3), Some(5));
     }
 }
