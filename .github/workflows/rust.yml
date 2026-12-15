@@ -22,6 +22,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check platform input adapter
         run: cargo check -p newtools-input
+      - name: Test platform input adapter
+        run: cargo test -p newtools-input
 
   check:
     runs-on: windows-latest
