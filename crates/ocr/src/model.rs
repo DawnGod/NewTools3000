@@ -297,14 +297,25 @@ where
     }
 
     ensure!(!is_cancelled(), "OCR model installation cancelled");
-    fs::rename(staging.path(), &destination).with_context(|| {
-        format!(
-            "failed to atomically install OCR model bundle at {}",
-            destination.display()
-        )
-    })?;
-
-    Ok(manifest.files_at(&destination))
+    match fs::rename(staging.path(), &destination) {
+        Ok(()) => Ok(manifest.files_at(&destination)),
+        Err(error) if destination.exists() => {
+            // Another installer may have won the race after our initial
+            // existence check. Reuse its bundle only after full verification.
+            verify_model_bundle(manifest, root).with_context(|| {
+                format!(
+                    "another installer created an invalid OCR model bundle at {} (original rename error: {error})",
+                    destination.display()
+                )
+            })
+        }
+        Err(error) => Err(error).with_context(|| {
+            format!(
+                "failed to atomically install OCR model bundle at {}",
+                destination.display()
+            )
+        }),
+    }
 }
 
 fn write_verified_artifact<R, IsCancelled>(
@@ -534,6 +545,48 @@ mod tests {
             .is_err()
         );
         assert!(!value.install_directory(directory.path()).exists());
+    }
+
+    #[test]
+    fn concurrent_installers_leave_one_verified_bundle() {
+        use std::sync::{Arc, Barrier};
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().to_path_buf();
+        let rendezvous = Arc::new(Barrier::new(2));
+        let handles = (0..2)
+            .map(|_| {
+                let root = root.clone();
+                let rendezvous = Arc::clone(&rendezvous);
+                std::thread::spawn(move || {
+                    let value = manifest();
+                    install_model_bundle(
+                        &value,
+                        &root,
+                        |item| {
+                            if item.file_name == "charset.txt" {
+                                rendezvous.wait();
+                            }
+                            Ok(Cursor::new(content_for(item)))
+                        },
+                        || false,
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+
+        for handle in handles {
+            assert!(handle.join().unwrap().is_ok());
+        }
+
+        let value = manifest();
+        assert!(verify_model_bundle(&value, &root).is_ok());
+        let version_directory = value.install_directory(&root);
+        assert_eq!(
+            fs::read_dir(version_directory).unwrap().count(),
+            3,
+            "concurrent installation must not leave staging files in the bundle"
+        );
     }
 
     #[test]
