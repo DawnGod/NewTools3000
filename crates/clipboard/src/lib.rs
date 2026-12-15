@@ -778,7 +778,8 @@ mod tests {
         let (_directory, store) = test_store();
         let rgba = vec![255, 0, 0, 255, 0, 255, 0, 255];
         store.add_image(2, 1, &rgba).unwrap();
-        store.generate_image_thumbnails(10).unwrap();
+        assert!(store.list(1).unwrap()[0].thumbnail_path.is_none());
+        assert_eq!(store.generate_image_thumbnails(10).unwrap(), 1);
         let entry = store.list(1).unwrap().remove(0);
         let thumbnail = entry.thumbnail_path.expect("image entries should expose a thumbnail");
         assert!(thumbnail.is_file());
