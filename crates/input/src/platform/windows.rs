@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    ffi::OsString,
+    ffi::{c_void, OsString},
     os::windows::ffi::OsStringExt,
     path::Path,
     sync::{
@@ -36,6 +36,38 @@ use windows_sys::Win32::{
     UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, MOD_NOREPEAT},
 };
 use windows_sys::Win32::Foundation::HWND;
+
+const DEVICE_NOTIFY_CALLBACK: u32 = 0x0000_0002;
+const PBT_APMSUSPEND: u32 = 0x0004;
+const PBT_APMRESUMESUSPEND: u32 = 0x0007;
+const PBT_APMRESUMEAUTOMATIC: u32 = 0x0012;
+const PBT_APMRESUMECRITICAL: u32 = 0x0006;
+
+type DeviceNotifyCallback = unsafe extern "system" fn(*mut c_void, u32, *mut c_void) -> u32;
+
+#[repr(C)]
+struct DeviceNotifySubscribeParameters {
+    callback: Option<DeviceNotifyCallback>,
+    context: *mut c_void,
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn RegisterSuspendResumeNotification(recipient: *mut c_void, flags: u32) -> *mut c_void;
+    fn UnregisterSuspendResumeNotification(handle: *mut c_void) -> i32;
+}
+
+unsafe extern "system" fn on_suspend_resume(context: *mut c_void, event_type: u32, _setting: *mut c_void) -> u32 {
+    if context.is_null() {
+        return 0;
+    }
+    let state = unsafe { &*(context.cast::<SharedState>()) };
+    match event_type {
+        PBT_APMSUSPEND | PBT_APMRESUMESUSPEND | PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMECRITICAL => state.reset(),
+        _ => {}
+    }
+    0
+}
 
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
 const EVENT_SYSTEM_DESKTOPSWITCH: u32 = 0x0020;
@@ -309,6 +341,24 @@ fn run_listener(
         return;
     }
 
+    // Register a native suspend/resume callback. Keep an Arc alive for the
+    // complete registration lifetime because Windows invokes this callback
+    // from an operating-system notification path.
+    let power_context = Arc::into_raw(state.clone()) as *mut c_void;
+    let mut power_parameters = DeviceNotifySubscribeParameters {
+        callback: Some(on_suspend_resume),
+        context: power_context,
+    };
+    let power_handle = unsafe {
+        RegisterSuspendResumeNotification(
+            (&mut power_parameters as *mut DeviceNotifySubscribeParameters).cast(),
+            DEVICE_NOTIFY_CALLBACK,
+        )
+    };
+    if power_handle.is_null() {
+        unsafe { drop(Arc::from_raw(power_context.cast::<SharedState>())); }
+    }
+
     let _ = ready_tx.send(Ok(()));
     let mut message: MSG = unsafe { std::mem::zeroed() };
     // Force creation of this worker thread's message queue before registering thread-scoped hotkeys.
@@ -340,6 +390,12 @@ fn run_listener(
     }
     for id in registered_hotkeys.keys() {
         unsafe { UnregisterHotKey(std::ptr::null_mut(), *id); }
+    }
+    if !power_handle.is_null() {
+        unsafe {
+            UnregisterSuspendResumeNotification(power_handle);
+            drop(Arc::from_raw(power_context.cast::<SharedState>()));
+        }
     }
     state.enabled.store(false, Ordering::SeqCst);
     let _ = automation.remove_automation_event_handler(
