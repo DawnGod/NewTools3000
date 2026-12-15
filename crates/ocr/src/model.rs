@@ -111,6 +111,23 @@ impl OcrModelBundleManifest {
         self.recognition.validate()?;
         self.charset.validate()?;
 
+        if self.id == crate::PP_OCR_V6_SMALL_MODEL_ID
+            && self.version == crate::PP_OCR_V6_SMALL_MODEL_VERSION
+        {
+            ensure!(
+                self.detection.file_name == "PP-OCRv6_small_det.mnn",
+                "PP-OCRv6 small detection asset must use the runtime filename PP-OCRv6_small_det.mnn"
+            );
+            ensure!(
+                self.recognition.file_name == "PP-OCRv6_small_rec.mnn",
+                "PP-OCRv6 small recognition asset must use the runtime filename PP-OCRv6_small_rec.mnn"
+            );
+            ensure!(
+                self.charset.file_name == "ppocr_keys_v6_small.txt",
+                "PP-OCRv6 small charset asset must use the runtime filename ppocr_keys_v6_small.txt"
+            );
+        }
+
         let names = [
             self.detection.file_name.as_str(),
             self.recognition.file_name.as_str(),
@@ -488,17 +505,17 @@ mod tests {
         OcrModelBundleManifest {
             id: crate::PP_OCR_V6_SMALL_MODEL_ID.into(),
             version: crate::PP_OCR_V6_SMALL_MODEL_VERSION.into(),
-            detection: artifact("det.mnn", b"detection-model"),
-            recognition: artifact("rec.mnn", b"recognition-model"),
-            charset: artifact("charset.txt", b"character-dictionary"),
+            detection: artifact("PP-OCRv6_small_det.mnn", b"detection-model"),
+            recognition: artifact("PP-OCRv6_small_rec.mnn", b"recognition-model"),
+            charset: artifact("ppocr_keys_v6_small.txt", b"character-dictionary"),
         }
     }
 
     fn content_for(artifact: &OcrModelArtifact) -> &'static [u8] {
         match artifact.file_name.as_str() {
-            "det.mnn" => b"detection-model",
-            "rec.mnn" => b"recognition-model",
-            "charset.txt" => b"character-dictionary",
+            "PP-OCRv6_small_det.mnn" => b"detection-model",
+            "PP-OCRv6_small_rec.mnn" => b"recognition-model",
+            "ppocr_keys_v6_small.txt" => b"character-dictionary",
             _ => unreachable!(),
         }
     }
@@ -549,6 +566,18 @@ mod tests {
 
         value = manifest();
         value.version = "1.0.0.".into();
+        assert!(value.validate().is_err());
+
+        value = manifest();
+        value.detection.file_name = "det.mnn".into();
+        assert!(value.validate().is_err());
+
+        value = manifest();
+        value.recognition.file_name = "recognition.mnn".into();
+        assert!(value.validate().is_err());
+
+        value = manifest();
+        value.charset.file_name = "charset.txt".into();
         assert!(value.validate().is_err());
     }
 
@@ -629,7 +658,7 @@ mod tests {
                         &value,
                         &root,
                         |item| {
-                            if item.file_name == "charset.txt" {
+                            if item.file_name == "ppocr_keys_v6_small.txt" {
                                 rendezvous.wait();
                             }
                             Ok(Cursor::new(content_for(item)))
@@ -698,7 +727,7 @@ mod tests {
             )
             .is_err()
         );
-        assert!(!external_model_directory.join("det.mnn").exists());
+        assert!(!external_model_directory.join("PP-OCRv6_small_det.mnn").exists());
     }
 
     #[cfg(unix)]
