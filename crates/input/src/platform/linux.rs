@@ -409,6 +409,7 @@ async fn run_wayland_portal(
                     }
                     Err(PortalBindError::Stopped) => break,
                     Err(PortalBindError::Disabled) => {
+                        current_fingerprint.clear();
                         if let Ok(mut status) = state.hotkey_status.write() {
                             *status = "Wayland 全局快捷键已停用".to_owned();
                         }
