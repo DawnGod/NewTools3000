@@ -1046,7 +1046,7 @@ mod tests {
     fn replacement_ranges_resolve_from_batched_utf8_event_to_utf16() {
         let text = "myemail ，myemail ";
         assert_eq!(replacement_range_utf16_units(text, 12, 7), Some(0..7));
-        assert_eq!(replacement_range_utf16_units(text, 1, 7), Some(10..17));
+        assert_eq!(replacement_range_utf16_units(text, 1, 7), Some(9..16));
         assert_eq!(replacement_range_utf16_units("😀abc ", 1, 3), Some(2..5));
         assert_eq!(replacement_range_utf16_units("😀abc ", 2, 3), None);
         assert_eq!(replacement_range_utf16_units("abc", usize::MAX, 1), None);
