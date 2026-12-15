@@ -575,6 +575,17 @@ mod tests {
     }
 
     #[test]
+    fn zero_speed_limit_is_rejected_before_network_access() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let manager = DownloadManager::open(temp.path().join("downloads.db")).unwrap();
+        let task = manager.enqueue("http://127.0.0.1:1/file.bin", &output).unwrap();
+        assert!(manager.run_with_speed_limit(task.id, Some(0), || false, |_| {}).is_err());
+        assert_eq!(manager.get(task.id).unwrap().unwrap().status, DownloadStatus::Queued);
+    }
+
+    #[test]
     fn unknown_length_has_indeterminate_progress() {
         assert_eq!(DownloadProgress { downloaded_bytes: 1, total_bytes: None, speed_bytes_per_sec: 1, eta_seconds: None }.fraction(), None);
         assert_eq!(DownloadProgress { downloaded_bytes: 5, total_bytes: Some(5), speed_bytes_per_sec: 5, eta_seconds: Some(0) }.fraction(), Some(1.0));
