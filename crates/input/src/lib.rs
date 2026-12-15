@@ -909,7 +909,7 @@ mod tests {
         session.committed_text_with_context("myem", &rules, &first);
         assert_eq!(session.buffered_text(), "myem");
         assert!(session.committed_text_with_context("ail ", &rules, &second).is_empty());
-        assert!(session.buffered_text().is_empty());
+        assert_eq!(session.buffered_text(), "ail ", "the new control starts a fresh buffer without the old prefix");
     }
 
     #[test]
