@@ -3668,6 +3668,10 @@ impl Render for RootView {
                                                 .border_1()
                                                 .border_color(panel_border)
                                                 .gap_2()
+                                                .when(entry.thumbnail_path.is_some(), |card| {
+                                                    let path = Arc::<std::path::Path>::from(entry.thumbnail_path.clone().unwrap());
+                                                    card.child(img(path).w(px(192.0)).h(px(128.0)))
+                                                })
                                                 .child(entry.preview.clone())
                                                 .child(div().text_xs().text_color(muted).child(format!(
                                                     "{} · {} 字符 · {} · {}{}",
