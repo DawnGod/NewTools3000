@@ -84,3 +84,8 @@ RapidOCR 的模型许可声明明确覆盖其 `default_models.yaml` 注册的模
 - [RapidOCR 模型清单](https://rapidai.github.io/RapidOCRDocs/main/en/model_list/)
 - [ocrs crate 文档](https://docs.rs/ocrs/latest/ocrs/)
 
+
+
+## HTTPS model installation transport
+
+The OCR model layer now provides `download_and_install_model_bundle`, which downloads the three artifacts from a caller-supplied manifest over HTTPS, rejects redirects that leave HTTPS, enforces bounded request timeouts, checks Content-Length when supplied, and then uses the existing streaming size/SHA-256 verification and transactional installation. This does not embed any unverified model URLs or hashes: the application must still supply a reviewed manifest with the correct dictionary metadata.

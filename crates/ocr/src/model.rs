@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use reqwest::blocking::Response;
 
 use crate::OcrModelFiles;
 
@@ -328,6 +329,50 @@ where
             )
         }),
     }
+}
+
+
+/// Download a manifest-pinned bundle over HTTPS and install it transactionally.
+/// Every artifact is size- and SHA-256-verified by install_model_bundle.
+/// Redirects are allowed only when the destination remains HTTPS.
+pub fn download_and_install_model_bundle<IsCancelled>(
+    manifest: &OcrModelBundleManifest,
+    model_root: impl AsRef<Path>,
+    mut is_cancelled: IsCancelled,
+) -> Result<OcrModelFiles>
+where
+    IsCancelled: FnMut() -> bool,
+{
+    manifest.validate()?;
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .timeout(std::time::Duration::from_secs(180))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 10 || attempt.url().scheme() != "https" {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        }))
+        .user_agent(concat!("NewTools3000/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .context("failed to initialize HTTPS transport for OCR models")?;
+
+    install_model_bundle(
+        manifest,
+        model_root,
+        |artifact| {
+            let response: Response = client.get(&artifact.source_url).send()
+                .with_context(|| format!("failed to download OCR model asset {}", artifact.file_name))?
+                .error_for_status()
+                .with_context(|| format!("OCR model server returned an error for {}", artifact.file_name))?;
+            if let Some(length) = response.content_length() {
+                ensure!(length == artifact.size_bytes, "OCR model asset {} has an unexpected Content-Length", artifact.file_name);
+            }
+            Ok(response)
+        },
+        &mut is_cancelled,
+    )
 }
 
 fn write_verified_artifact<R, IsCancelled>(

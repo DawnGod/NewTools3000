@@ -136,6 +136,11 @@ pub fn get_clipboard_text() -> Result<String> {
     clipboard.get_text().context("Unable to read text from the system clipboard")
 }
 
+pub fn get_clipboard_text() -> Result<String> {
+    let mut clipboard = Clipboard::new().context("Unable to connect to the system clipboard")?;
+    clipboard.get_text().context("Unable to read text from the system clipboard")
+}
+
 pub fn set_clipboard_text(text: &str) -> Result<()> {
     let mut clipboard = Clipboard::new().context("Unable to connect to the system clipboard")?;
     clipboard.set_text(text.to_owned()).context("Unable to write to the system clipboard")
