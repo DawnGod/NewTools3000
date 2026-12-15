@@ -4386,11 +4386,18 @@ fn main() {
                                             }
                                         }
                                     }
-                                    CoreEvent::TaskProgress { message, .. } if message == "ocr-model-install-success" => {
+                                    CoreEvent::TaskProgress { id, message, .. }
+                                        if view.ocr_model_install_task_id == Some(id)
+                                            && message == "ocr-model-install-success" =>
+                                    {
                                         view.ocr_model_available = true;
+                                        view.ocr_progress = 1.0;
                                         view.ocr_status = "模型安装完成，文件完整性检查通过。".to_owned();
                                     }
-                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("ocr-model-install-error:") => {
+                                    CoreEvent::TaskProgress { id, message, .. }
+                                        if view.ocr_model_install_task_id == Some(id)
+                                            && message.starts_with("ocr-model-install-error:") =>
+                                    {
                                         view.ocr_model_available = false;
                                         view.ocr_status = format!("模型安装失败：{}", message.trim_start_matches("ocr-model-install-error:"));
                                     }
