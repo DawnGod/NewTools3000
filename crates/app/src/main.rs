@@ -42,7 +42,7 @@ impl InputRuleField {
             Self::Replacement => "展开内容",
             Self::Applications => "适用应用（每行一个）",
             Self::ExcludedApplications => "排除应用（每行一个）",
-            Self::Hotkey => "快捷键（例如 Ctrl+Shift+M）",
+            Self::Hotkey => "快捷键（例如 Ctrl+Shift+M；macOS 也可用 Cmd+Shift+M）",
             Self::OcrText => "OCR 识别文本",
         }
     }
