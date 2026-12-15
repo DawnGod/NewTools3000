@@ -126,3 +126,10 @@ The v3.10.0 tag contains an older `MODEL_LICENSES.md` revision whose Section 6 l
 License evidence links:
 - [RapidOCR model license notice, immutable commit 1b9573d0](https://github.com/RapidAI/RapidOCR/blob/1b9573d0ed566141a4158226094b3be934bd4a9c/python/MODEL_LICENSES.md)
 - [RapidOCR v3.10.0 model registry](https://github.com/RapidAI/RapidOCR/blob/v3.10.0/python/rapidocr/default_models.yaml)
+
+
+## Model manifest byte-length policy
+
+A manifest may omit `size_bytes` when the upstream release registry publishes a SHA-256 digest but no trustworthy byte length. SHA-256 remains mandatory for every artifact. Each artifact is still subject to a hard 1 GiB transfer and installation ceiling; when a byte length is supplied, both exact length and SHA-256 must match. The shared DownloadManager enforces the ceiling while streaming, before writing an over-limit chunk.
+
+The PP-OCRv6 small MNN weight digests are pinned to RapidOCR v3.10.0's official registry. The small character dictionary is pinned separately to PaddleOCR commit `b03f46425e8ff4442b268ce449e3eef758146cd4`, where the exact file is 74,947 bytes with Git blob `270082aa29aec1ff3ac74d0d575c90399216f74d`. It is part of PaddleOCR's Apache-2.0-licensed repository; its dictionary README distinguishes dictionary files from separately contributed corpus data. The PaddleOCR license text is included in `third_party/licenses/PaddleOCR-LICENSE.txt`.

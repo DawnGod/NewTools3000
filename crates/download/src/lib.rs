@@ -158,13 +158,38 @@ impl DownloadManager {
         Ok(changed > 0)
     }
 
-    pub fn run(&self, id: i64, mut cancelled: impl FnMut() -> bool, mut progress: impl FnMut(DownloadProgress)) -> Result<DownloadRecord> {
+    pub fn run(&self, id: i64, cancelled: impl FnMut() -> bool, progress: impl FnMut(DownloadProgress)) -> Result<DownloadRecord> {
+        self.run_inner(id, None, cancelled, progress)
+    }
+
+    /// Run a download while enforcing a hard maximum response size before bytes are written.
+    pub fn run_limited(
+        &self,
+        id: i64,
+        max_bytes: u64,
+        cancelled: impl FnMut() -> bool,
+        progress: impl FnMut(DownloadProgress),
+    ) -> Result<DownloadRecord> {
+        ensure!(max_bytes > 0, "Download size limit must be greater than zero");
+        self.run_inner(id, Some(max_bytes), cancelled, progress)
+    }
+
+    fn run_inner(
+        &self,
+        id: i64,
+        max_bytes: Option<u64>,
+        mut cancelled: impl FnMut() -> bool,
+        mut progress: impl FnMut(DownloadProgress),
+    ) -> Result<DownloadRecord> {
         let record = self.get(id)?.ok_or_else(|| anyhow!("Download task not found"))?;
         ensure!(matches!(record.status, DownloadStatus::Queued | DownloadStatus::Paused | DownloadStatus::Failed), "Download task is not runnable");
         let partial = partial_path(&record);
         let existing = if partial.is_file() { fs::metadata(&partial)?.len() } else { 0 };
         self.claim_download(id, existing, record.total_bytes)?;
-        let result = self.transfer(&record, &partial, existing, &mut cancelled, &mut progress);
+        if let Some(limit) = max_bytes {
+            ensure!(existing <= limit, "Existing partial download exceeds the size limit");
+        }
+        let result = self.transfer(&record, &partial, existing, max_bytes, &mut cancelled, &mut progress);
         match result {
             Ok(Transfer::Paused(bytes, total)) => self.set_state(id, DownloadStatus::Paused, bytes, total, None)?,
             Ok(Transfer::Complete(bytes, total)) => {
@@ -184,7 +209,7 @@ impl DownloadManager {
         self.get(id)?.ok_or_else(|| anyhow!("Download disappeared after transfer"))
     }
 
-    fn transfer(&self, record: &DownloadRecord, partial: &Path, existing: u64, cancelled: &mut impl FnMut() -> bool, progress: &mut impl FnMut(DownloadProgress)) -> Result<Transfer> {
+    fn transfer(&self, record: &DownloadRecord, partial: &Path, existing: u64, max_bytes: Option<u64>, cancelled: &mut impl FnMut() -> bool, progress: &mut impl FnMut(DownloadProgress)) -> Result<Transfer> {
         let mut request = self.client.get(&record.url);
         if existing > 0 { request = request.header(RANGE, format!("bytes={existing}-")); }
         let mut response = request.send().context("HTTP request failed")?;
@@ -213,6 +238,10 @@ impl DownloadManager {
                 .and_then(|value| parse_content_range(value).ok())
                 .and_then(|(_, _, total)| total)
         } else { length };
+        if let Some(limit) = max_bytes {
+            ensure!(total.is_none_or(|total| total <= limit), "Download exceeds the configured size limit");
+            ensure!(existing <= limit, "Existing partial download exceeds the size limit");
+        }
         let mut file = if append {
             OpenOptions::new().create(true).append(true).open(partial)?
         } else {
@@ -224,8 +253,12 @@ impl DownloadManager {
             if cancelled() { file.flush()?; file.sync_all()?; return Ok(Transfer::Paused(bytes, total)); }
             let count = response.read(&mut buffer).context("HTTP response stream failed")?;
             if count == 0 { break; }
+            let next_bytes = bytes.checked_add(count as u64).context("Download size overflow")?;
+            if let Some(limit) = max_bytes {
+                ensure!(next_bytes <= limit, "Download exceeds the configured size limit");
+            }
             file.write_all(&buffer[..count])?;
-            bytes = bytes.saturating_add(count as u64);
+            bytes = next_bytes;
             progress(DownloadProgress { downloaded_bytes: bytes, total_bytes: total });
         }
         file.flush()?; file.sync_all()?;
@@ -458,6 +491,38 @@ mod tests {
         manager.set_state(task.id, DownloadStatus::Completed, 8, Some(8), None).unwrap();
         assert!(manager.delete(task.id, true).unwrap());
         assert_eq!(fs::read(&task.destination).unwrap(), b"finished");
+    }
+
+    #[test]
+    fn bounded_download_rejects_declared_oversized_response_before_writing() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 1024];
+            let _ = stream.read(&mut request);
+            let body = b"12345678";
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n",
+                body.len()
+            ).unwrap();
+            stream.write_all(body).unwrap();
+        });
+
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let manager = DownloadManager::open(temp.path().join("downloads.db")).unwrap();
+        let task = manager.enqueue(&format!("http://{address}/file.bin"), &output).unwrap();
+
+        assert!(manager.run_limited(task.id, 4, || false, |_| {}).is_err());
+        server.join().unwrap();
+        assert!(!task.destination.exists());
+        assert!(manager.delete(task.id, true).unwrap());
     }
 
     #[test]

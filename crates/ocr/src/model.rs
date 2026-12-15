@@ -25,7 +25,8 @@ const COPY_BUFFER_BYTES: usize = 64 * 1024;
 pub struct OcrModelArtifact {
     pub file_name: String,
     pub source_url: String,
-    pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
     pub sha256: String,
 }
 
@@ -46,10 +47,12 @@ impl OcrModelArtifact {
             .with_context(|| format!("invalid OCR model filename: {}", self.file_name))?;
         validate_source_url(&self.source_url)
             .with_context(|| format!("invalid OCR model source URL: {}", self.source_url))?;
-        ensure!(
-            self.size_bytes > 0 && self.size_bytes <= MAX_MODEL_ARTIFACT_BYTES,
-            "OCR model asset size is outside the supported range"
-        );
+        if let Some(size_bytes) = self.size_bytes {
+            ensure!(
+                size_bytes > 0 && size_bytes <= MAX_MODEL_ARTIFACT_BYTES,
+                "OCR model asset size is outside the supported range"
+            );
+        }
         ensure!(
             self.sha256.len() == 64 && self.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()),
             "OCR model SHA-256 must contain exactly 64 hexadecimal characters"
@@ -369,31 +372,39 @@ where
     Progress: FnMut(f32, &str),
 {
     manifest.validate()?;
-    let total_bytes = manifest.artifacts().iter().map(|artifact| artifact.size_bytes).sum::<u64>();
-    ensure!(total_bytes > 0, "OCR model bundle has no downloadable bytes");
+    let declared_sizes = manifest.artifacts().iter().map(|artifact| artifact.size_bytes).collect::<Option<Vec<_>>>();
+    let total_bytes = declared_sizes.as_ref().map(|sizes| sizes.iter().sum::<u64>());
+    let artifact_count = manifest.artifacts().len() as f32;
 
     let download_directory = tempfile::tempdir().context("failed to create temporary OCR download directory")?;
     let cancelled = RefCell::new(is_cancelled);
     let progress = RefCell::new(progress);
     let mut download_records: Vec<(i64, PathBuf)> = Vec::new();
     let mut completed_bytes = 0_u64;
+    let mut artifact_index = 0usize;
 
     let result = install_model_bundle(
         manifest,
         model_root,
         |artifact| {
+            let current_artifact_index = artifact_index;
             ensure!(!(cancelled.borrow_mut())(), "OCR model installation cancelled");
             let queued = manager.enqueue(&artifact.source_url, download_directory.path())
                 .with_context(|| format!("failed to queue OCR model asset {}", artifact.file_name))?;
             download_records.push((queued.id, queued.destination.clone()));
 
-            let downloaded = manager.run(
+            let downloaded = manager.run_limited(
                 queued.id,
+                MAX_MODEL_ARTIFACT_BYTES,
                 || (cancelled.borrow_mut())(),
                 |state| {
-                    let current = completed_bytes.saturating_add(state.downloaded_bytes).min(total_bytes);
-                    let fraction = current as f64 / total_bytes as f64;
-                    (progress.borrow_mut())(fraction as f32, &artifact.file_name);
+                    let fraction = if let Some(total) = total_bytes {
+                        let current = completed_bytes.saturating_add(state.downloaded_bytes).min(total);
+                        (current as f64 / total as f64) as f32
+                    } else {
+                        (current_artifact_index as f32 + state.fraction().unwrap_or(0.0)) / artifact_count
+                    };
+                    (progress.borrow_mut())(fraction.clamp(0.0, 1.0), &artifact.file_name);
                 },
             ).with_context(|| format!("failed to download OCR model asset {}", artifact.file_name))?;
 
@@ -403,11 +414,14 @@ where
                 artifact.file_name,
                 downloaded.status
             );
-            completed_bytes = completed_bytes.saturating_add(artifact.size_bytes);
-            (progress.borrow_mut())(
-                (completed_bytes as f64 / total_bytes as f64) as f32,
-                &artifact.file_name,
-            );
+            if let Some(size_bytes) = artifact.size_bytes {
+                completed_bytes = completed_bytes.saturating_add(size_bytes);
+            }
+            artifact_index += 1;
+            let fraction = total_bytes
+                .map(|total| (completed_bytes as f64 / total as f64) as f32)
+                .unwrap_or(artifact_index as f32 / artifact_count);
+            (progress.borrow_mut())(fraction.clamp(0.0, 1.0), &artifact.file_name);
             File::open(&downloaded.destination)
                 .with_context(|| format!("failed to open downloaded OCR asset {}", artifact.file_name))
         },
@@ -456,8 +470,8 @@ where
                 .with_context(|| format!("failed to download OCR model asset {}", artifact.file_name))?
                 .error_for_status()
                 .with_context(|| format!("OCR model server returned an error for {}", artifact.file_name))?;
-            if let Some(length) = response.content_length() {
-                ensure!(length == artifact.size_bytes, "OCR model asset {} has an unexpected Content-Length", artifact.file_name);
+            if let (Some(expected), Some(length)) = (artifact.size_bytes, response.content_length()) {
+                ensure!(length == expected, "OCR model asset {} has an unexpected Content-Length", artifact.file_name);
             }
             Ok(response)
         },
@@ -496,9 +510,10 @@ where
         copied = copied
             .checked_add(count as u64)
             .context("OCR model asset size overflow")?;
+        let maximum_size = artifact.size_bytes.unwrap_or(MAX_MODEL_ARTIFACT_BYTES);
         ensure!(
-            copied <= artifact.size_bytes,
-            "OCR model asset {} exceeds its declared size",
+            copied <= maximum_size,
+            "OCR model asset {} exceeds its allowed size",
             artifact.file_name
         );
 
@@ -506,13 +521,15 @@ where
         hasher.update(&buffer[..count]);
     }
 
-    ensure!(
-        copied == artifact.size_bytes,
-        "OCR model asset {} has an unexpected size: expected {}, received {}",
-        artifact.file_name,
-        artifact.size_bytes,
-        copied
-    );
+    if let Some(expected_size) = artifact.size_bytes {
+        ensure!(
+            copied == expected_size,
+            "OCR model asset {} has an unexpected size: expected {}, received {}",
+            artifact.file_name,
+            expected_size,
+            copied
+        );
+    }
     let actual_hash = format!("{:x}", hasher.finalize());
     ensure!(
         actual_hash.eq_ignore_ascii_case(&artifact.sha256),
@@ -534,10 +551,17 @@ fn verify_artifact_file(path: &Path, artifact: &OcrModelArtifact) -> Result<()> 
         path.display()
     );
     ensure!(
-        metadata.len() == artifact.size_bytes,
-        "OCR model asset {} has an unexpected installed size",
+        metadata.len() <= MAX_MODEL_ARTIFACT_BYTES,
+        "OCR model asset {} exceeds the supported size limit",
         artifact.file_name
     );
+    if let Some(expected_size) = artifact.size_bytes {
+        ensure!(
+            metadata.len() == expected_size,
+            "OCR model asset {} has an unexpected installed size",
+            artifact.file_name
+        );
+    }
 
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
@@ -569,7 +593,7 @@ mod tests {
         OcrModelArtifact {
             file_name: file_name.to_owned(),
             source_url: format!("https://models.example.invalid/{file_name}"),
-            size_bytes: bytes.len() as u64,
+            size_bytes: Some(bytes.len() as u64),
             sha256: format!("{digest:x}"),
         }
     }
@@ -660,6 +684,25 @@ mod tests {
         let value = manifest();
         assert!(verify_model_bundle(&value, directory.path()).is_err());
         assert!(!directory.path().join(&value.id).exists());
+    }
+
+    #[test]
+    fn installs_and_verifies_hash_pinned_bundle_without_declared_sizes() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut value = manifest();
+        value.detection.size_bytes = None;
+        value.recognition.size_bytes = None;
+        value.charset.size_bytes = None;
+
+        let files = install_model_bundle(
+            &value,
+            directory.path(),
+            |item| Ok(Cursor::new(content_for(item))),
+            || false,
+        ).unwrap();
+
+        assert!(verify_model_bundle(&value, directory.path()).is_ok());
+        assert_eq!(fs::read(files.detection()).unwrap(), b"detection-model");
     }
 
     #[test]

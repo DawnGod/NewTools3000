@@ -1,0 +1,20 @@
+{
+  "id": "pp-ocr-v6-small",
+  "version": "1.0.0",
+  "detection": {
+    "file_name": "PP-OCRv6_small_det.mnn",
+    "source_url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/mnn/PP-OCRv6/det/PP-OCRv6_det_small.mnn",
+    "sha256": "a41bcf051c24b67c46172005915f8b8f6a0272cb30b11bf9f16cca4231d21ee1"
+  },
+  "recognition": {
+    "file_name": "PP-OCRv6_small_rec.mnn",
+    "source_url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/mnn/PP-OCRv6/rec/PP-OCRv6_rec_small.mnn",
+    "sha256": "3ed704bdc5495002225237444384437617777bd962fa048d5d09d1444b98564b"
+  },
+  "charset": {
+    "file_name": "ppocr_keys_v6_small.txt",
+    "source_url": "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/b03f46425e8ff4442b268ce449e3eef758146cd4/ppocr/utils/dict/ppocrv6_dict.txt",
+    "size_bytes": 74947,
+    "sha256": "b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d"
+  }
+}
