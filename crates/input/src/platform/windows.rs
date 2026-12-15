@@ -313,7 +313,7 @@ fn run_listener(
     let mut message: MSG = unsafe { std::mem::zeroed() };
     // Force creation of this worker thread's message queue before registering thread-scoped hotkeys.
     unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE); }
-    let mut registered_hotkeys: HashMap<i32, (String, String)> = HashMap::new();
+    let mut registered_hotkeys: HashMap<i32, String> = HashMap::new();
     let mut last_hotkey_sync = Instant::now() - Duration::from_secs(1);
     loop {
         if last_hotkey_sync.elapsed() >= Duration::from_millis(500) {
@@ -323,8 +323,8 @@ fn run_listener(
         while unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
             if message.message == WM_HOTKEY {
                 let hotkey_id = message.wParam as i32;
-                if let Some((rule_id, _)) = registered_hotkeys.get(&hotkey_id) {
-                    process_hotkey_rule(&automation, &state, rule_id);
+                if let Some(chord) = registered_hotkeys.get(&hotkey_id) {
+                    process_hotkey_chord(&automation, &state, chord);
                 }
             } else {
                 unsafe {
@@ -356,11 +356,12 @@ fn run_listener(
     }
 }
 
-fn sync_registered_hotkeys(state: &Arc<SharedState>, registered: &mut HashMap<i32, (String, String)>) {
-    let mut desired: HashMap<i32, (String, String, u32, u32)> = HashMap::new();
+fn sync_registered_hotkeys(state: &Arc<SharedState>, registered: &mut HashMap<i32, String>) {
+    let mut desired: HashMap<i32, (String, u32, u32)> = HashMap::new();
     if state.enabled.load(Ordering::SeqCst) {
         if let Ok(rules) = state.rules.read() {
             let mut next_id = 0x4000i32;
+            let mut seen_chords = HashMap::new();
             for rule in rules.rules.iter().filter(|rule| rule.enabled && rule.mode == crate::TriggerMode::Hotkey) {
                 let Some(chord) = rule.hotkey.as_deref().and_then(crate::parse_hotkey) else { continue; };
                 let Some(vk) = virtual_key_code(&chord.key) else { continue; };
@@ -369,14 +370,16 @@ fn sync_registered_hotkeys(state: &Arc<SharedState>, registered: &mut HashMap<i3
                 if chord.modifiers & 2 != 0 { modifiers |= MOD_ALT; }
                 if chord.modifiers & 4 != 0 { modifiers |= MOD_SHIFT; }
                 if chord.modifiers & 8 != 0 { modifiers |= MOD_WIN; }
-                desired.insert(next_id, (rule.id.clone(), rule.hotkey.clone().unwrap_or_default(), modifiers, vk));
+                let identity = format!("{}:{}", chord.modifiers, chord.key);
+                if seen_chords.insert(identity.clone(), ()).is_some() { continue; }
+                desired.insert(next_id, (identity, modifiers, vk));
                 next_id += 1;
             }
         }
     }
     let unchanged = desired.len() == registered.len()
-        && desired.iter().all(|(id, (rule_id, chord, _, _))| {
-            registered.get(id).is_some_and(|current| current == &(rule_id.clone(), chord.clone()))
+        && desired.iter().all(|(id, (chord, _, _))| {
+            registered.get(id).is_some_and(|current| current == chord)
         });
     if unchanged { return; }
 
@@ -385,18 +388,18 @@ fn sync_registered_hotkeys(state: &Arc<SharedState>, registered: &mut HashMap<i3
     }
     registered.clear();
     let mut errors = Vec::new();
-    for (id, (rule_id, chord, modifiers, vk)) in desired {
+    for (id, (chord, modifiers, vk)) in desired {
         if unsafe { RegisterHotKey(std::ptr::null_mut(), id, modifiers, vk) } == 0 {
-            errors.push(format!("{chord}（规则 {rule_id}）注册失败，可能被系统或其他程序占用"));
+            errors.push(format!("{chord} 注册失败，可能被系统或其他程序占用"));
         }
         // Track attempted bindings too, so one unavailable chord does not force
         // every other registered shortcut to be torn down and recreated each tick.
-        registered.insert(id, (rule_id, chord));
+        registered.insert(id, chord);
     }
     if let Ok(mut status) = state.hotkey_status.write() {
         *status = if errors.is_empty() {
             if registered.is_empty() { "没有启用的快捷键规则".to_owned() }
-            else { format!("已注册 {} 个全局快捷键", registered.len()) }
+            else { format!("已注册 {} 个全局快捷键组合", registered.len()) }
         } else {
             errors.join("；")
         };
@@ -420,7 +423,7 @@ fn virtual_key_code(key: &str) -> Option<u32> {
     }
 }
 
-fn process_hotkey_rule(automation: &UIAutomation, state: &Arc<SharedState>, rule_id: &str) {
+fn process_hotkey_chord(automation: &UIAutomation, state: &Arc<SharedState>, chord_identity: &str) {
     if !state.enabled.load(Ordering::SeqCst) || state.replacing.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -434,12 +437,17 @@ fn process_hotkey_rule(automation: &UIAutomation, state: &Arc<SharedState>, rule
         let application_id = process_application_id(pid)?;
         if is_blocked_application(&application_id) { return None; }
         let rules = state.rules.read().ok()?;
-        let rule = rules.get(rule_id)?;
-        if !rule.enabled || rule.mode != crate::TriggerMode::Hotkey
-            || rule.hotkey.as_deref().and_then(crate::parse_hotkey).is_none()
-            || (!rule.applications.is_empty() && !rule.applications.iter().any(|app| app.eq_ignore_ascii_case(&application_id)))
-            || rule.excluded_applications.iter().any(|app| app.eq_ignore_ascii_case(&application_id))
-        { return None; }
+        let rule = rules.rules.iter().find(|rule| {
+            if !rule.enabled || rule.mode != crate::TriggerMode::Hotkey
+                || rule.hotkey.as_deref().and_then(crate::parse_hotkey).is_none()
+                || (!rule.applications.is_empty() && !rule.applications.iter().any(|app| app.eq_ignore_ascii_case(&application_id)))
+                || rule.excluded_applications.iter().any(|app| app.eq_ignore_ascii_case(&application_id))
+            {
+                return false;
+            }
+            rule.hotkey.as_deref().and_then(crate::parse_hotkey)
+                .is_some_and(|parsed| format!("{}:{}", parsed.modifiers, parsed.key) == chord_identity)
+        })?;
         let replacement = rule.replacement.clone();
         drop(rules);
         let composition = element.get_pattern::<UITextEditPattern>().ok()?;
