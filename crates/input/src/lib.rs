@@ -598,7 +598,7 @@ impl InputSession {
                         rule_id: found.rule_id,
                         application_id: application.map(str::to_owned),
                         control_id: None,
-                        cursor_offset_from_end_bytes: remaining_after_character,
+                        cursor_offset_from_end_bytes: ch.len_utf8() + remaining_after_character,
                         delete_before_cursor_bytes: found.consumed_bytes,
                         insert_text: found.replacement,
                     });
@@ -613,7 +613,7 @@ impl InputSession {
                         rule_id: found.rule_id,
                         application_id: application.map(str::to_owned),
                         control_id: None,
-                        cursor_offset_from_end_bytes: ch.len_utf8() + remaining_after_character,
+                        cursor_offset_from_end_bytes: remaining_after_character,
                         delete_before_cursor_bytes: found.consumed_bytes,
                         insert_text: found.replacement,
                     });
@@ -1044,7 +1044,7 @@ mod tests {
     #[test]
     fn replacement_ranges_resolve_from_batched_utf8_event_to_utf16() {
         let text = "myemail ，myemail ";
-        assert_eq!(replacement_range_utf16_units(text, 13, 7), Some(0..7));
+        assert_eq!(replacement_range_utf16_units(text, 12, 7), Some(0..7));
         assert_eq!(replacement_range_utf16_units(text, 1, 7), Some(10..17));
         assert_eq!(replacement_range_utf16_units("😀abc ", 1, 3), Some(2..5));
         assert_eq!(replacement_range_utf16_units("😀abc ", 2, 3), None);
