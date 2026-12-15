@@ -56,7 +56,8 @@ Implemented:
 - Adapter conformance layer: explicit capability, permission, and lifecycle reporting; expansion is gated unless committed-text delivery, focus identity, secure-field detection, native replacement, and IME commit awareness are all available. Stopping or losing permission clears the pending session. This is a testable contract, not an installed OS adapter.
 - GPUI basic rule actions, advanced validated JSON editor, and file-picker-based JSON import/export. Import files are size-limited and validated before replacing active rules; exports use a temporary file before final placement.
 - Basic manual snippet workflow: create a manual rule example and copy its replacement text through the background task runtime.
-- Core search API for enabled manual templates by case-insensitive name or replacement-content query; a searchable GPUI picker is still pending.
+- Core search API for enabled manual templates by case-insensitive name or replacement-content query.
+- GPUI searchable manual-template picker: editable search field filters enabled templates by name/content and offers direct copy; closing restores the previously active screenshot-annotation text-input state.
 - Manual template renderer supports explicit `{date}`, `{time}`, and `{clipboard}` values. The core never reads the system clock or clipboard itself; callers opt in by supplying snapshots. Missing values remain literal, unknown placeholders are untouched, and rendered output is capped at 64 KiB.
 
 Not yet implemented:
