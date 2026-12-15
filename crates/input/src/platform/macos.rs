@@ -375,6 +375,9 @@ fn insert_for_hotkey(state: &Arc<SharedState>, hotkey_id: u32) {
         return;
     };
     let application_id = app.name.clone();
+    if is_blocked_application(&application_id) {
+        return;
+    }
     let Some(element) = focused_editable_element(&app) else {
         return;
     };
@@ -447,4 +450,16 @@ fn focused_editable_element(app: &App) -> Option<Element> {
         }
     }
     None
+}
+
+fn is_blocked_application(application: &str) -> bool {
+    let name = application.to_ascii_lowercase();
+    [
+        "terminal", "iterm", "warp", "alacritty", "kitty", "wezterm", "xterm",
+        "gnome-terminal", "konsole", "xfce4-terminal", "tilix", "terminator",
+        "foot", "remmina", "anydesk", "teamviewer", "rustdesk", "vncviewer",
+        "parsec",
+    ]
+    .iter()
+    .any(|blocked| name == *blocked || name.starts_with(&format!("{blocked}-")))
 }
