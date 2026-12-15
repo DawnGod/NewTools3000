@@ -263,6 +263,15 @@ pub struct TextReplacement {
     pub insert_text: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InputEvent {
+    CommittedText(String),
+    Backspace,
+    FocusChanged,
+    CompositionStarted,
+    SetEnabled(bool),
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct InputSession {
     buffer: String,
@@ -299,6 +308,21 @@ impl InputSession {
 
     pub fn buffered_text(&self) -> &str {
         &self.buffer
+    }
+
+    pub fn handle_event(
+        &mut self,
+        event: InputEvent,
+        rules: &RuleSet,
+        application: Option<&str>,
+    ) -> Vec<TextReplacement> {
+        match event {
+            InputEvent::CommittedText(text) => self.committed_text(&text, rules, application),
+            InputEvent::Backspace => { self.backspace(); Vec::new() }
+            InputEvent::FocusChanged => { self.focus_changed(); Vec::new() }
+            InputEvent::CompositionStarted => { self.composition_started(); Vec::new() }
+            InputEvent::SetEnabled(enabled) => { self.set_enabled(enabled); Vec::new() }
+        }
     }
 
     /// Process text that has already been committed by the platform text-input
@@ -529,6 +553,17 @@ mod tests {
     }
 
 
+
+    #[test]
+    fn event_api_resets_context_and_only_expands_committed_text() {
+        let rules = RuleSet { rules: vec![rule("mail", "myemail", TriggerMode::Abbreviation)] };
+        let mut session = InputSession::new();
+        assert!(session.handle_event(InputEvent::CommittedText("myem".into()), &rules, None).is_empty());
+        session.handle_event(InputEvent::FocusChanged, &rules, None);
+        assert!(session.handle_event(InputEvent::CommittedText("ail ".into()), &rules, None).is_empty());
+        session.handle_event(InputEvent::CommittedText("myemail".into()), &rules, None);
+        assert_eq!(session.handle_event(InputEvent::CommittedText(" ".into()), &rules, None).len(), 1);
+    }
 
     #[test]
     fn session_expands_only_at_word_boundaries() {
