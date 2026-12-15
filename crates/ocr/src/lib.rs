@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, Receiver, RecvError, RecvTimeoutError};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use image::{DynamicImage, GenericImageView};
+use image::{DynamicImage, GenericImageView, ImageReader, Limits};
 use newtools_core::{CoreRuntime, TaskHandle};
 use ocr_rs::{OcrEngine as PaddleOcrEngine, OcrEngineConfig};
 use serde::{Deserialize, Serialize};
@@ -331,8 +331,7 @@ pub fn spawn_ocr_region_file(
         let result = (|| -> Result<OcrDocument> {
             ensure!(!context.is_cancelled(), "OCR task cancelled");
             context.report_progress(0.05, "正在读取待识别区域");
-            let image = image::open(&image_path)
-                .with_context(|| format!("无法读取 OCR 图片：{}", image_path.display()))?;
+            let image = load_ocr_image(&image_path)?;
             let (image_width, image_height) = image.dimensions();
             validate_region_bounds(bounds, image_width, image_height)?;
             let crop = image.crop_imm(bounds.x, bounds.y, bounds.width, bounds.height);
@@ -382,8 +381,7 @@ pub fn spawn_ocr_file(
         let result = (|| -> Result<OcrDocument> {
             ensure!(!context.is_cancelled(), "OCR task cancelled");
             context.report_progress(0.05, "正在读取图片");
-            let image = image::open(&image_path)
-                .with_context(|| format!("无法读取 OCR 图片：{}", image_path.display()))?;
+            let image = load_ocr_image(&image_path)?;
 
             ensure!(!context.is_cancelled(), "OCR task cancelled");
             context.report_progress(0.2, "正在加载离线识别模型");
@@ -487,6 +485,48 @@ impl OcrEngine {
 
         Ok(output)
     }
+}
+
+const MAX_OCR_IMAGE_DIMENSION: u32 = 16_384;
+const MAX_OCR_IMAGE_PIXELS: u64 = 50_000_000;
+const MAX_OCR_IMAGE_DECODE_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Decode local OCR input with explicit dimension and allocation limits.
+/// Dimensions are inspected before pixel data is decoded to avoid oversized
+/// compressed images exhausting memory on the worker thread.
+fn load_ocr_image(path: &Path) -> Result<DynamicImage> {
+    let metadata_reader = ImageReader::open(path)
+        .with_context(|| format!("无法打开 OCR 图片：{}", path.display()))?
+        .with_guessed_format()
+        .with_context(|| format!("无法识别 OCR 图片格式：{}", path.display()))?;
+    let (width, height) = metadata_reader
+        .into_dimensions()
+        .with_context(|| format!("无法读取 OCR 图片尺寸：{}", path.display()))?;
+    ensure!(
+        width > 0 && height > 0
+            && width <= MAX_OCR_IMAGE_DIMENSION
+            && height <= MAX_OCR_IMAGE_DIMENSION,
+        "OCR 图片尺寸超出限制（最大边长 {} 像素）",
+        MAX_OCR_IMAGE_DIMENSION
+    );
+    ensure!(
+        u64::from(width) * u64::from(height) <= MAX_OCR_IMAGE_PIXELS,
+        "OCR 图片像素总数超出限制（最多 {} 像素）",
+        MAX_OCR_IMAGE_PIXELS
+    );
+
+    let mut reader = ImageReader::open(path)
+        .with_context(|| format!("无法打开 OCR 图片：{}", path.display()))?
+        .with_guessed_format()
+        .with_context(|| format!("无法识别 OCR 图片格式：{}", path.display()))?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_OCR_IMAGE_DIMENSION);
+    limits.max_image_height = Some(MAX_OCR_IMAGE_DIMENSION);
+    limits.max_alloc = Some(MAX_OCR_IMAGE_DECODE_BYTES);
+    reader.limits(limits);
+    reader
+        .decode()
+        .with_context(|| format!("无法解码 OCR 图片：{}", path.display()))
 }
 
 fn validate_region_bounds(bounds: ImageRect, image_width: u32, image_height: u32) -> Result<()> {
@@ -674,6 +714,18 @@ mod tests {
         assert!(validate_region_bounds(
             ImageRect { x: 0, y: 79, width: 1, height: 2 }, 100, 80
         ).is_err());
+    }
+
+    #[test]
+    fn rejects_oversized_image_dimensions_before_decoding_pixels() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("oversized.png");
+        image::RgbImage::new(MAX_OCR_IMAGE_DIMENSION + 1, 1)
+            .save(&path)
+            .unwrap();
+
+        let error = load_ocr_image(&path).unwrap_err();
+        assert!(error.to_string().contains("尺寸超出限制"));
     }
 
     #[test]
