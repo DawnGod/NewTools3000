@@ -56,6 +56,7 @@ Implemented:
 - Adapter conformance layer: explicit capability, permission, and lifecycle reporting; expansion is gated unless committed-text delivery, focus identity, secure-field detection, native replacement, and IME commit awareness are all available. Stopping or losing permission clears the pending session. This is a testable contract, not an installed OS adapter.
 - GPUI basic rule actions, advanced validated JSON editor, and file-picker-based JSON import/export. Import files are size-limited and validated before replacing active rules; exports use a temporary file before final placement.
 - Basic manual snippet workflow: create a manual rule example and copy its replacement text through the background task runtime.
+- Core search API for enabled manual templates by case-insensitive name or replacement-content query; a searchable GPUI picker is still pending.
 
 Not yet implemented:
 - Native platform adapters and actual permission/security-control detection, plus per-application identity providers.
