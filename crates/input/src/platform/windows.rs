@@ -53,6 +53,8 @@ const WTS_CONSOLE_CONNECT: usize = 0x0001;
 const WTS_CONSOLE_DISCONNECT: usize = 0x0002;
 const WTS_REMOTE_CONNECT: usize = 0x0003;
 const WTS_REMOTE_DISCONNECT: usize = 0x0004;
+const WTS_SESSION_REMOTE_CONTROL: usize = 0x0009;
+const WTS_SESSION_DESKTOP_READY: usize = 0x000F;
 const NOTIFY_FOR_THIS_SESSION: u32 = 0;
 const GWLP_USERDATA: i32 = -21;
 
@@ -105,7 +107,9 @@ unsafe extern "system" fn on_session_window_message(
                 | WTS_CONSOLE_CONNECT
                 | WTS_CONSOLE_DISCONNECT
                 | WTS_REMOTE_CONNECT
-                | WTS_REMOTE_DISCONNECT => state.reset(),
+                | WTS_REMOTE_DISCONNECT
+                | WTS_SESSION_REMOTE_CONTROL
+                | WTS_SESSION_DESKTOP_READY => state.reset(),
                 _ => {}
             }
         }
