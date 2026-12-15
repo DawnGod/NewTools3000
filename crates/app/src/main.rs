@@ -1713,7 +1713,7 @@ impl RootView {
             self.ocr_status = format!("模型清单校验失败：{error}");
             return;
         }
-        let Some(model_root) = self.ocr_model_directory.parent().and_then(PathBuf::parent).map(PathBuf::from) else {
+        let Some(model_root) = self.ocr_model_directory.parent().and_then(|path| path.parent()).map(PathBuf::from) else {
             self.ocr_status = "无法确定模型安装目录。".to_owned();
             return;
         };

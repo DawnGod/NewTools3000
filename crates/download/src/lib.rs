@@ -3,7 +3,7 @@
 //! file is retained on cancellation and atomically moved into place on success.
 
 use std::{fs::{self, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}, time::{Duration, SystemTime, UNIX_EPOCH}};
-use anyhow::{anyhow, bail, ensure, Context, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use newtools_core::{CoreRuntime, TaskHandle};
 use reqwest::blocking::Client;
 use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, RANGE};
