@@ -70,12 +70,57 @@ impl OcrModelFiles {
             ("recognition model", &self.recognition),
             ("character dictionary", &self.charset),
         ] {
-            let metadata = std::fs::metadata(path)
+            let metadata = std::fs::symlink_metadata(path)
                 .with_context(|| format!("OCR {label} is unavailable: {}", path.display()))?;
-            ensure!(metadata.is_file(), "OCR {label} is not a file: {}", path.display());
+            ensure!(
+                metadata.file_type().is_file(),
+                "OCR {label} must be a regular file, not a symlink or special file: {}",
+                path.display()
+            );
             ensure!(metadata.len() > 0, "OCR {label} is empty: {}", path.display());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod model_file_tests {
+    use super::*;
+
+    #[test]
+    fn validates_only_regular_nonempty_model_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let detection = directory.path().join("det.mnn");
+        let recognition = directory.path().join("rec.mnn");
+        let charset = directory.path().join("charset.txt");
+        std::fs::write(&detection, b"det").unwrap();
+        std::fs::write(&recognition, b"rec").unwrap();
+        std::fs::write(&charset, b"chars").unwrap();
+
+        let files = OcrModelFiles::new(&detection, &recognition, &charset);
+        assert!(files.validate().is_ok());
+
+        std::fs::write(&detection, b"").unwrap();
+        assert!(files.validate().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_model_files() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let external = directory.path().join("external.mnn");
+        let detection = directory.path().join("det.mnn");
+        let recognition = directory.path().join("rec.mnn");
+        let charset = directory.path().join("charset.txt");
+        std::fs::write(&external, b"det").unwrap();
+        symlink(&external, &detection).unwrap();
+        std::fs::write(&recognition, b"rec").unwrap();
+        std::fs::write(&charset, b"chars").unwrap();
+
+        let files = OcrModelFiles::new(detection, recognition, charset);
+        assert!(files.validate().is_err());
     }
 }
 
