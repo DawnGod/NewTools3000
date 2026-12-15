@@ -288,6 +288,7 @@ async fn run_wayland_portal(
         ready_state.store(true, Ordering::SeqCst);
     }
     let mut current_session: Option<ashpd::desktop::Session<GlobalShortcuts>> = None;
+    let mut current_session_handle: Option<String> = None;
     let mut active_shortcuts = HashMap::<String, String>::new();
     let mut current_fingerprint = String::new();
     let mut last_sync = tokio::time::Instant::now() - Duration::from_secs(1);
@@ -308,17 +309,19 @@ async fn run_wayland_portal(
                 let Some(changed) = changed else {
                     return Err("XDG Global Shortcuts Portal 快捷键变更事件流已关闭".to_owned());
                 };
-                let accepted = changed
-                    .shortcuts()
-                    .iter()
-                    .map(|shortcut| shortcut.id().to_owned())
-                    .collect::<HashSet<_>>();
-                active_shortcuts.retain(|id, _| accepted.contains(id));
-                if let Ok(mut status) = state.hotkey_status.write() {
-                    *status = format!(
-                        "Wayland Portal 当前授权 {} 个快捷键",
-                        active_shortcuts.len()
-                    );
+                if current_session_handle.as_deref() == Some(changed.session_handle().as_str()) {
+                    let accepted = changed
+                        .shortcuts()
+                        .iter()
+                        .map(|shortcut| shortcut.id().to_owned())
+                        .collect::<HashSet<_>>();
+                    active_shortcuts.retain(|id, _| accepted.contains(id));
+                    if let Ok(mut status) = state.hotkey_status.write() {
+                        *status = format!(
+                            "Wayland Portal 当前授权 {} 个快捷键",
+                            active_shortcuts.len()
+                        );
+                    }
                 }
             }
             _ = tokio::time::sleep(Duration::from_millis(200)) => {
@@ -345,6 +348,7 @@ async fn run_wayland_portal(
                 if let Some(session) = current_session.take() {
                     let _ = session.close().await;
                 }
+                current_session_handle = None;
                 active_shortcuts.clear();
                 current_fingerprint = fingerprint;
 
@@ -382,7 +386,19 @@ async fn run_wayland_portal(
                     Ok((session, shortcuts)) => {
                         active_shortcuts = shortcuts;
                         let count = active_shortcuts.len();
-                        current_session = Some(session);
+                        match portal_session_handle(&session) {
+                            Ok(handle) => {
+                                current_session_handle = Some(handle);
+                                current_session = Some(session);
+                            }
+                            Err(error) => {
+                                let _ = session.close().await;
+                                if let Ok(mut status) = state.hotkey_status.write() {
+                                    *status = error;
+                                }
+                                continue;
+                            }
+                        }
                         if let Ok(mut status) = state.hotkey_status.write() {
                             *status = if count == 0 {
                                 "Portal 未授予任何快捷键；可在桌面快捷键设置中重新配置".to_owned()
@@ -404,6 +420,7 @@ async fn run_wayland_portal(
     if let Some(session) = current_session {
         let _ = session.close().await;
     }
+    current_session_handle = None;
     state.enabled.store(false, Ordering::SeqCst);
     active_shortcuts.clear();
     Ok(())
@@ -460,6 +477,17 @@ async fn bind_wayland_shortcuts(
             Err(error)
         }
     }
+}
+
+fn portal_session_handle(
+    session: &ashpd::desktop::Session<GlobalShortcuts>,
+) -> Result<String, String> {
+    let value = serde_json::to_value(session)
+        .map_err(|error| format!("读取 Wayland Portal 会话标识失败：{error}"))?;
+    value
+        .as_str()
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| "Wayland Portal 返回了无效的会话标识".to_owned())
 }
 
 fn portal_shortcut_id(chord: &str) -> String {
