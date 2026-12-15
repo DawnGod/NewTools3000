@@ -4053,9 +4053,9 @@ impl Render for RootView {
                                         .child(self.setting_button("切换系统通知".to_owned(), "setting-notifications", cx, |config| {
                                             config.show_system_notifications = !config.show_system_notifications;
                                         }))
-                                        .child(format!("系统级输入自动展开：{}", if self.config.input_expansion_enabled { "开启" } else { "关闭" }))
+                                        .child(format!("系统级输入功能：{}", if self.config.input_expansion_enabled { "开启" } else { "关闭" }))
                                         .child(div().id("toggle-input-expansion").px_3().py_2().rounded_md().bg(accent)
-                                            .child(if self.config.input_expansion_enabled { "关闭输入自动展开" } else { "启用输入自动展开" })
+                                            .child(if self.config.input_expansion_enabled { "关闭系统输入功能" } else { "启用系统输入功能" })
                                             .on_click(cx.listener(|this, _, _, cx| { this.toggle_input_expansion(); cx.notify(); })))
                                         .child(div().text_xs().text_color(muted).child("此功能会观察系统级文本编辑事件。默认关闭，只有你主动启用后才运行；不支持安全校验的输入控件不会触发替换。"))
                                         .child(format!("剪贴板历史开关：{}", if self.config.clipboard_history_enabled { "开启" } else { "关闭" }))
