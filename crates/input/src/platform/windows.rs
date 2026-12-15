@@ -32,7 +32,7 @@ use windows_sys::Win32::{
     UI::Accessibility::{
         SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK,
     },
-    UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, WM_HOTKEY},
+    UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_NOREMOVE, PM_REMOVE, WM_HOTKEY},
     UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, MOD_NOREPEAT},
 };
 use windows_sys::Win32::Foundation::HWND;
@@ -311,6 +311,8 @@ fn run_listener(
 
     let _ = ready_tx.send(Ok(()));
     let mut message: MSG = unsafe { std::mem::zeroed() };
+    // Force creation of this worker thread's message queue before registering thread-scoped hotkeys.
+    unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE); }
     let mut registered_hotkeys: HashMap<i32, (String, String)> = HashMap::new();
     let mut last_hotkey_sync = Instant::now() - Duration::from_secs(1);
     loop {
@@ -440,6 +442,14 @@ fn process_hotkey_rule(automation: &UIAutomation, state: &Arc<SharedState>, rule
         { return None; }
         let replacement = rule.replacement.clone();
         drop(rules);
+        let composition = element.get_pattern::<UITextEditPattern>().ok()?;
+        if composition.get_active_composition()
+            .and_then(|range| range.get_text(4096))
+            .map(|text| !text.is_empty())
+            .unwrap_or(true)
+        {
+            return None;
+        }
         let text = element.get_pattern::<UITextPattern>().ok()?;
         let value = element.get_pattern::<UIValuePattern>().ok()?;
         if value.is_readonly().unwrap_or(true) { return None; }
