@@ -3615,8 +3615,8 @@ impl Render for RootView {
                                                             cx.notify();
                                                         })))
                                                     .when(self.clipboard_search_active, |row| row.child(div().text_xs().text_color(muted).child(format!("匹配 {} 条", filtered_entries.len()))))
-                                                    .child(div().px_2().py_1().rounded_md().bg(panel_border).child("全部").on_click(cx.listener(|this, _, _, cx| { this.clipboard_group_filter = None; cx.notify(); })))
-                                                    .child(div().px_2().py_1().rounded_md().bg(panel_border).child("未分组").on_click(cx.listener(|this, _, _, cx| { this.clipboard_group_filter = Some(None); cx.notify(); })))
+                                                    .child(div().id("clipboard-filter-all").px_2().py_1().rounded_md().bg(panel_border).child("全部").on_click(cx.listener(|this, _, _, cx| { this.clipboard_group_filter = None; cx.notify(); })))
+                                                    .child(div().id("clipboard-filter-ungrouped").px_2().py_1().rounded_md().bg(panel_border).child("未分组").on_click(cx.listener(|this, _, _, cx| { this.clipboard_group_filter = Some(None); cx.notify(); })))
                                                     .children(self.clipboard_groups.iter().map(|group| {
                                                         let group_id = group.id;
                                                         let label = group.name.clone();
