@@ -16,6 +16,11 @@ use std::{
     time::Duration,
 };
 
+use ashpd::desktop::{
+    CreateSessionOptions,
+    global_shortcuts::{BindShortcutsOptions, GlobalShortcuts, NewShortcut},
+};
+use futures_util::StreamExt;
 use global_hotkey::{
     hotkey::{Code, HotKey, Modifiers},
     GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
@@ -27,7 +32,7 @@ use crate::{
         AdapterCapabilities, AdapterDescriptor, AdapterLifecycle, InputPlatformAdapter,
         PermissionState,
     },
-    parse_hotkey, RuleSet, TextRule, TriggerMode,
+    parse_hotkey, RuleSet, TriggerMode,
 };
 
 const MAX_TREE_NODES: usize = 10_000;
@@ -78,15 +83,8 @@ impl SystemInputAdapter {
         if self.running {
             return Ok(());
         }
-        if std::env::var("XDG_SESSION_TYPE")
-            .is_ok_and(|value| value.eq_ignore_ascii_case("wayland"))
-        {
-            let message =
-                "当前为 Wayland 会话；全局快捷键需要 compositor/portal 集成，当前版本不会绕过桌面安全限制。"
-                    .to_owned();
-            self.status = message.clone();
-            return Err(message);
-        }
+        let is_wayland = std::env::var("XDG_SESSION_TYPE")
+            .is_ok_and(|value| value.eq_ignore_ascii_case("wayland"));
 
         App::list().map_err(|error| {
             format!(
@@ -99,7 +97,13 @@ impl SystemInputAdapter {
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name("newtools-linux-input".to_owned())
-            .spawn(move || run_listener(state, stop_rx, ready_tx))
+            .spawn(move || {
+                if is_wayland {
+                    run_wayland_listener(state, stop_rx, ready_tx);
+                } else {
+                    run_listener(state, stop_rx, ready_tx);
+                }
+            })
             .map_err(|error| format!("无法启动 Linux 输入监听线程：{error}"))?;
 
         match ready_rx.recv_timeout(Duration::from_secs(8)) {
@@ -107,9 +111,11 @@ impl SystemInputAdapter {
                 self.stop_tx = Some(stop_tx);
                 self.worker = Some(worker);
                 self.running = true;
-                self.status =
-                    "Linux X11 全局快捷键已启动；自动缩写展开因 IME 组合态接口缺失而关闭"
-                        .to_owned();
+                self.status = if is_wayland {
+                    "Linux Wayland XDG Global Shortcuts Portal 已启动；自动缩写展开因 IME 组合态接口缺失而关闭".to_owned()
+                } else {
+                    "Linux X11 全局快捷键已启动；自动缩写展开因 IME 组合态接口缺失而关闭".to_owned()
+                };
                 Ok(())
             }
             Ok(Err(error)) => {
@@ -173,7 +179,7 @@ impl InputPlatformAdapter for SystemInputAdapter {
 
     fn descriptor(&self) -> AdapterDescriptor {
         AdapterDescriptor {
-            platform: "linux-x11".to_owned(),
+            platform: if std::env::var("XDG_SESSION_TYPE").is_ok_and(|value| value.eq_ignore_ascii_case("wayland")) { "linux-wayland-portal".to_owned() } else { "linux-x11".to_owned() },
             capabilities: AdapterCapabilities {
                 committed_text: false,
                 focus_identity: true,
@@ -204,6 +210,220 @@ impl Drop for SystemInputAdapter {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+fn run_wayland_listener(
+    state: Arc<SharedState>,
+    stop_rx: Receiver<()>,
+    ready_tx: mpsc::SyncSender<Result<(), String>>,
+) {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            let _ = ready_tx.send(Err(format!("初始化 Wayland Portal 异步运行时失败：{error}")));
+            return;
+        }
+    };
+
+    if let Err(error) = runtime.block_on(run_wayland_portal(state.clone(), stop_rx, ready_tx)) {
+        state.enabled.store(false, Ordering::SeqCst);
+        if let Ok(mut status) = state.hotkey_status.write() {
+            *status = error;
+        }
+    }
+}
+
+async fn run_wayland_portal(
+    state: Arc<SharedState>,
+    stop_rx: Receiver<()>,
+    ready_tx: mpsc::SyncSender<Result<(), String>>,
+) -> Result<(), String> {
+    let portal = GlobalShortcuts::new()
+        .await
+        .map_err(|error| format!("无法连接 XDG Global Shortcuts Portal：{error}"))?;
+    if portal.version() < 1 {
+        return Err("当前桌面 Portal 不支持 GlobalShortcuts v1".to_owned());
+    }
+
+    let mut activated = portal
+        .receive_activated()
+        .await
+        .map_err(|error| format!("订阅 Wayland 全局快捷键事件失败：{error}"))?;
+
+    let _ = ready_tx.send(Ok(()));
+    let mut current_session = None;
+    let mut active_shortcuts = HashMap::<String, String>::new();
+    let mut current_fingerprint = String::new();
+    let mut last_sync = tokio::time::Instant::now() - Duration::from_secs(1);
+
+    loop {
+        tokio::select! {
+            event = activated.next() => {
+                if let Some(event) = event {
+                    if let Some(chord) = active_shortcuts.get(event.shortcut_id()) {
+                        if state.enabled.load(Ordering::SeqCst) {
+                            insert_for_hotkey(&state, chord);
+                        }
+                    }
+                }
+            }
+            _ = tokio::time::sleep(Duration::from_millis(200)) => {
+                match stop_rx.try_recv() {
+                    Ok(()) | Err(mpsc::TryRecvError::Disconnected) => break,
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+
+                if last_sync.elapsed() < Duration::from_millis(450) {
+                    continue;
+                }
+                last_sync = tokio::time::Instant::now();
+
+                let rules = state.rules.read().map(|rules| rules.clone()).unwrap_or_default();
+                let fingerprint = format!(
+                    "{}:{}",
+                    state.enabled.load(Ordering::SeqCst),
+                    serde_json::to_string(&rules.rules).unwrap_or_default()
+                );
+                if fingerprint == current_fingerprint {
+                    continue;
+                }
+
+                if let Some(session) = current_session.take() {
+                    let _ = session.close().await;
+                }
+                active_shortcuts.clear();
+                current_fingerprint = fingerprint;
+
+                if !state.enabled.load(Ordering::SeqCst) {
+                    if let Ok(mut status) = state.hotkey_status.write() {
+                        *status = "Wayland 全局快捷键已停用".to_owned();
+                    }
+                    continue;
+                }
+
+                let mut desired = HashMap::<String, (String, String)>::new();
+                for rule in rules.rules.iter().filter(|rule| {
+                    rule.enabled && rule.mode == TriggerMode::Hotkey
+                }) {
+                    let Some(parsed) = rule.hotkey.as_deref().and_then(parse_hotkey) else {
+                        continue;
+                    };
+                    let chord = chord_identity(&parsed.key, parsed.modifiers);
+                    desired.entry(chord.clone()).or_insert_with(|| {
+                        (
+                            portal_shortcut_id(&chord),
+                            format!("插入模板：{}", rule.name),
+                        )
+                    });
+                }
+
+                if desired.is_empty() {
+                    if let Ok(mut status) = state.hotkey_status.write() {
+                        *status = "没有启用的快捷键规则".to_owned();
+                    }
+                    continue;
+                }
+
+                let session = portal
+                    .create_session(CreateSessionOptions::default())
+                    .await
+                    .map_err(|error| format!("创建 Wayland 全局快捷键会话失败：{error}"))?;
+
+                let mut id_to_chord = HashMap::new();
+                let mut shortcuts = Vec::new();
+                for (chord, (id, description)) in &desired {
+                    let trigger = portal_preferred_trigger(chord);
+                    shortcuts.push(
+                        NewShortcut::new(id.clone(), description.clone())
+                            .preferred_trigger(trigger.as_deref()),
+                    );
+                    id_to_chord.insert(id.clone(), chord.clone());
+                }
+
+                let request = portal
+                    .bind_shortcuts(
+                        &session,
+                        &shortcuts,
+                        None,
+                        BindShortcutsOptions::default(),
+                    )
+                    .await
+                    .map_err(|error| format!("请求 Wayland 注册全局快捷键失败：{error}"))?;
+                let response = request
+                    .response()
+                    .map_err(|error| format!("Wayland 全局快捷键绑定未获批准：{error}"))?;
+
+                let accepted = response
+                    .shortcuts()
+                    .iter()
+                    .map(|shortcut| shortcut.id().to_owned())
+                    .collect::<HashSet<_>>();
+                id_to_chord.retain(|id, _| accepted.contains(id));
+                active_shortcuts = id_to_chord;
+                let count = active_shortcuts.len();
+                current_session = Some(session);
+
+                if let Ok(mut status) = state.hotkey_status.write() {
+                    *status = if count == 0 {
+                        "Portal 未授予任何快捷键；可在桌面快捷键设置中重新配置".to_owned()
+                    } else {
+                        format!("Wayland Portal 已授权 {count} 个全局快捷键")
+                    };
+                }
+            }
+        }
+    }
+
+    if let Some(session) = current_session {
+        let _ = session.close().await;
+    }
+    state.enabled.store(false, Ordering::SeqCst);
+    active_shortcuts.clear();
+    Ok(())
+}
+
+fn portal_shortcut_id(chord: &str) -> String {
+    let safe = chord
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    format!("newtools_{safe}")
+}
+
+fn portal_preferred_trigger(chord: &str) -> Option<String> {
+    let (modifier_bits, key) = chord.split_once(':')?;
+    let modifiers = modifier_bits.parse::<u8>().ok()?;
+    let mut trigger = String::new();
+    if modifiers & 1 != 0 {
+        trigger.push_str("<Control>");
+    }
+    if modifiers & 2 != 0 {
+        trigger.push_str("<Alt>");
+    }
+    if modifiers & 4 != 0 {
+        trigger.push_str("<Shift>");
+    }
+    if modifiers & 8 != 0 {
+        trigger.push_str("<Super>");
+    }
+    let key = match key {
+        "SPACE" => "space",
+        "TAB" => "Tab",
+        "ENTER" => "Return",
+        "ESCAPE" => "Escape",
+        value => value,
+    };
+    trigger.push_str(key);
+    Some(trigger)
 }
 
 fn run_listener(
