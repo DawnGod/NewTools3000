@@ -78,9 +78,9 @@ impl DownloadManager {
         let directory = directory.as_ref();
         ensure!(directory.is_dir(), "Download destination must be an existing directory");
         let file_name = safe_file_name(parsed.path_segments().and_then(Iterator::last).unwrap_or("download"));
-        let destination = unique_destination(directory, &file_name);
-        let created_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
         let connection = self.connection()?;
+        let destination = unique_destination(&connection, directory, &file_name)?;
+        let created_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
         connection.execute("INSERT INTO downloads(url,file_name,destination,status,created_at) VALUES (?1,?2,?3,'queued',?4)",
             params![parsed.as_str(), file_name, destination.to_string_lossy(), created_at])?;
         self.get(connection.last_insert_rowid())?.ok_or_else(|| anyhow!("Queued download disappeared"))
@@ -188,16 +188,17 @@ fn safe_file_name(value: &str) -> String {
     if cleaned.is_empty() || cleaned == "." || cleaned == ".." { "download".into() } else { cleaned.chars().take(180).collect() }
 }
 
-fn unique_destination(directory: &Path, file_name: &str) -> PathBuf {
+fn unique_destination(connection: &Connection, directory: &Path, file_name: &str) -> Result<PathBuf> {
     let path = Path::new(file_name);
     let stem = path.file_stem().and_then(|v| v.to_str()).unwrap_or("download");
     let ext = path.extension().and_then(|v| v.to_str());
     for index in 0..10_000_u32 {
         let name = if index == 0 { file_name.to_owned() } else if let Some(ext) = ext { format!("{stem} ({index}).{ext}") } else { format!("{stem} ({index})") };
         let candidate = directory.join(name);
-        if !candidate.exists() { return candidate; }
+        let reserved: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM downloads WHERE destination=?1)", [candidate.to_string_lossy().as_ref()], |row| row.get(0))?;
+        if !candidate.exists() && !reserved { return Ok(candidate); }
     }
-    directory.join(format!("download-{}.bin", SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()))
+    Ok(directory.join(format!("download-{}.bin", SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs())))
 }
 
 fn partial_path(record: &DownloadRecord) -> PathBuf {
