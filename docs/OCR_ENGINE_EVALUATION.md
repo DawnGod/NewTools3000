@@ -26,7 +26,7 @@
 2. `ocr-rs` 提供 `OcrEngine::new(...)` 和 `recognize(...)` 高层接口，识别结果含文本、置信度与边界框；混合横排/竖排文本有按调用启用的旋转识别模式。
 3. `ocr-rs` 的文档说明 CPU 预编译 MNN 库在兼容平台可自动使用；Windows GNU 目标有额外 MinGW 运行库注意事项。本项目当前 CI 使用 Windows MSVC，因此必须以本仓库真实 Windows CI 构建为准，不能把 docs.rs Linux 构建视为 Windows 兼容证明。
 4. `ocr-rs` 与 PaddleOCR 项目采用 Apache-2.0。模型文件必须逐个固定来源和版本，并核对对应模型卡/发布包许可证；不得仅凭模型家族名称推断每个下载文件许可。
-5. Windows CI 已确认上游 MNN 预编译 ZIP 可用 `tar.exe` 解压；CI 对归档文件固定 SHA-256（`24166165…1ab91a`）校验。静态包的 `/MT` 与项目 `/MD` CRT 不兼容；当前改用 MNN 动态库路径并将 DLL 纳入 CI 产物验证。运行时依赖、最终体积、macOS/Linux ABI 兼容性仍待验证。
+5. Windows CI 已确认上游 MNN 预编译 ZIP 可用 `tar.exe` 解压；CI 对归档文件固定 SHA-256（`24166165…1ab91a`）校验。静态包的 `/MT` 与项目 `/MD` CRT 不兼容；当前改用 MNN 动态库路径并将 DLL 纳入 CI 产物验证。2026-12-15 的 Windows CI 已通过 workspace check、tests、Clippy、Release 构建、DLL 暂存和 Artifact 上传。真实机器运行时识别、最终体积、macOS/Linux ABI 兼容性仍待验证。
 6. 当前没有经过本项目真实截图语料评估的准确率、延迟或内存数据。上游 benchmark 不等于本项目设备上的体验承诺。
 
 ## 集成约束
@@ -41,8 +41,8 @@
 
 ## 实施顺序
 
-1. **进行中**：已在 workspace 加入固定版本 `ocr-rs = 2.4.1`；Windows MSVC CI 正验证 MNN 动态库链接、运行时 DLL 装载与发布产物。上游静态 MNN 包与项目 CRT 不匹配，因此不使用忽略链接器检查的方式规避。
-2. **核心适配已提交**：`newtools-ocr` 提供 PP-OCRv6 small 文件路径与存在性检查、结果领域类型、边界框裁剪和 CoreRuntime 后台识别任务。
+1. **进行中**：已在 workspace 加入固定版本 `ocr-rs = 2.4.1`；Windows MSVC CI 已通过 MNN 动态库链接、workspace 测试、Clippy、Release 构建、DLL 暂存和 Artifact 上传。上游静态 MNN 包与项目 CRT 不匹配，因此不使用忽略链接器检查的方式规避。
+2. **核心适配已提交**：`newtools-ocr` 提供 PP-OCRv6 small 文件路径与存在性检查、结果领域类型、边界框裁剪和 CoreRuntime 后台识别任务。GPUI 首版已接入最近截图识别、后台进度与取消、结果文本/置信度/源图像像素边界框列表和复制全部文本；此 UI 目前只消费本地模型目录，不会自动下载模型。
 3. **模型安装核心已提交**：版本化清单、HTTPS 来源校验、大小限制、SHA-256 流式校验、暂存目录、原子目录安装、取消清理和已安装模型复核均有实现与测试；下载传输尚未接入，正式模型 URL/大小/哈希/许可证尚未固定。
 4. 将安装器的 artifact reader 接入项目下载引擎，并固定 PP-OCRv6 small 模型及字典来源、许可证、大小和 SHA-256。
 5. 用自有中英日截图样本建立可复现验收集，评估准确率、延迟、峰值内存、竖排/小字号/低对比度场景。
