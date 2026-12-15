@@ -402,7 +402,7 @@ fn draw_text(
         TextAlignment::Center => cosmic_text::Align::Center,
         TextAlignment::Right => cosmic_text::Align::Right,
     });
-    buffer.set_text(text, &attrs, cosmic_text::Shaping::Advanced, alignment);
+    buffer.set_rich_text([(text, attrs.clone())], &attrs, cosmic_text::Shaping::Advanced, alignment);
 
     let mut rendered_pixels = 0usize;
     let foreground = cosmic_text::Color::rgba(
