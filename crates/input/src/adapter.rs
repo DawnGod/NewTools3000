@@ -168,6 +168,7 @@ mod tests {
                 enabled: true,
                 applications: vec![],
                 excluded_applications: vec![],
+                hotkey: None,
             }],
         }
     }
