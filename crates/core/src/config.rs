@@ -27,6 +27,8 @@ pub struct AppConfig {
     pub clipboard_capture_files_enabled: bool,
     pub clipboard_template_variable_enabled: bool,
     pub input_expansion_enabled: bool,
+    /// Per-download speed cap in KiB/s; zero means unlimited.
+    pub download_speed_limit_kib: u32,
     pub language: String,
 }
 
@@ -44,6 +46,7 @@ impl Default for AppConfig {
             clipboard_capture_files_enabled: false,
             clipboard_template_variable_enabled: false,
             input_expansion_enabled: false,
+            download_speed_limit_kib: 0,
             language: "system".to_owned(),
         }
     }
@@ -125,6 +128,7 @@ mod tests {
         assert!(!config.clipboard_capture_images_enabled);
         assert!(!config.clipboard_capture_files_enabled);
         assert!(!config.input_expansion_enabled);
+        assert_eq!(config.download_speed_limit_kib, 0);
     }
 
     #[test]
@@ -149,6 +153,7 @@ mod tests {
         assert!(store.load().unwrap().clipboard_capture_images_enabled);
         assert!(store.load().unwrap().clipboard_capture_files_enabled);
         assert!(store.load().unwrap().input_expansion_enabled);
+        assert_eq!(store.load().unwrap().download_speed_limit_kib, 0);
     }
 }
 
