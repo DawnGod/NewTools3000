@@ -278,6 +278,14 @@ fn process_text_edit_event(sender: &UIElement, state: &Arc<SharedState>) {
         state.reset();
         return;
     }
+    let selection = match text.get_selection() {
+        Ok(value) => value,
+        Err(_) => { state.reset(); return; }
+    };
+    if selection.iter().any(|range| range.get_text(-1).map(|text| !text.is_empty()).unwrap_or(true)) {
+        state.reset();
+        return;
+    }
     let document_range = match text.get_document_range() {
         Ok(value) => value,
         Err(_) => { state.reset(); return; }
@@ -286,6 +294,10 @@ fn process_text_edit_event(sender: &UIElement, state: &Arc<SharedState>) {
         Ok(value) if value.len() <= 65_536 => value,
         _ => { state.reset(); return; }
     };
+    if value.get_value().map(|value| value != document).unwrap_or(true) {
+        state.reset();
+        return;
+    }
     let prefix_range = document_range.clone();
     if prefix_range.move_endpoint_by_range(
         TextPatternRangeEndpoint::End,
@@ -389,6 +401,13 @@ fn process_text_edit_event(sender: &UIElement, state: &Arc<SharedState>) {
     }
 
     if updated_document.len() > 65_536 {
+        reset_after_replacement_failure(state, &control_id, &rules, &context);
+        return;
+    }
+    let focused_now = automation.get_focused_element();
+    if !sender.has_keyboard_focus().unwrap_or(false)
+        || focused_now.map(|focused| automation.compare_elements(sender, &focused).unwrap_or(false)).unwrap_or(false) == false
+    {
         reset_after_replacement_failure(state, &control_id, &rules, &context);
         return;
     }
