@@ -2619,7 +2619,7 @@ fn main() {
                 let mut view = RootView {
                     page: AppPage::Overview,
                     config,
-                    config_path,
+                    config_path: config_path.clone(),
                     config_status,
                     clipboard_entries,
                     clipboard_status,
@@ -2818,6 +2818,26 @@ fn main() {
                                             }
                                         }
                                     }
+                                    CoreEvent::TaskProgress { id, fraction, message } if view.ocr_task_id == Some(id) => {
+                                        view.ocr_progress = fraction;
+                                        if let Some(payload) = message.strip_prefix("ocr-result:") {
+                                            match serde_json::from_str::<OcrDocument>(payload) {
+                                                Ok(document) => {
+                                                    view.ocr_document = Some(document);
+                                                    view.ocr_status = "识别完成".to_owned();
+                                                    view.ocr_progress = 1.0;
+                                                }
+                                                Err(error) => view.ocr_status = format!("解析识别结果失败：{error}"),
+                                            }
+                                        } else if let Some(error) = message.strip_prefix("ocr-error:") {
+                                            view.ocr_status = format!("识别失败：{error}");
+                                        } else {
+                                            view.ocr_status = message;
+                                        }
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("ocr-copy-") => {
+                                        view.ocr_status = message.trim_start_matches("ocr-copy-").to_owned();
+                                    }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("clipboard-action:") => {
                                         let status = message.trim_start_matches("clipboard-action:");
                                         if let Some(message) = status.strip_prefix("success:") {
@@ -2826,6 +2846,20 @@ fn main() {
                                         } else if let Some(error) = status.strip_prefix("error:") {
                                             view.clipboard_status = format!("操作失败：{error}");
                                         }
+                                    }
+                                    CoreEvent::TaskFinished { id } if view.ocr_task_id == Some(id) => {
+                                        view.ocr_task = None;
+                                        view.ocr_task_id = None;
+                                    }
+                                    CoreEvent::TaskCancelled { id } if view.ocr_task_id == Some(id) => {
+                                        view.ocr_status = "识别任务已取消".to_owned();
+                                        view.ocr_task = None;
+                                        view.ocr_task_id = None;
+                                    }
+                                    CoreEvent::TaskFailed { id, message } if view.ocr_task_id == Some(id) => {
+                                        view.ocr_status = format!("OCR 后台任务异常：{message}");
+                                        view.ocr_task = None;
+                                        view.ocr_task_id = None;
                                     }
                                     CoreEvent::TaskCancelled { id } if view.watch_task_id == Some(id) => {
                                         view.watch_status = "监听已关闭".to_owned();
