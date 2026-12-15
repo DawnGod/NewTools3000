@@ -41,14 +41,8 @@ impl OcrModelArtifact {
         );
         validate_windows_device_name(&self.file_name)
             .with_context(|| format!("invalid OCR model filename: {}", self.file_name))?;
-        ensure!(
-            self.source_url.starts_with("https://")
-                && self.source_url[8..]
-                    .split('/')
-                    .next()
-                    .is_some_and(|host| !host.is_empty()),
-            "OCR model URL must use HTTPS"
-        );
+        validate_source_url(&self.source_url)
+            .with_context(|| format!("invalid OCR model source URL: {}", self.source_url))?;
         ensure!(
             self.size_bytes > 0 && self.size_bytes <= MAX_MODEL_ARTIFACT_BYTES,
             "OCR model asset size is outside the supported range"
@@ -59,6 +53,21 @@ impl OcrModelArtifact {
         );
         Ok(())
     }
+}
+
+/// Validate a model source as an absolute HTTPS URL without embedded credentials
+/// or a fragment. The injected transport is also responsible for rejecting any
+/// redirect that changes the scheme away from HTTPS.
+fn validate_source_url(value: &str) -> Result<()> {
+    let parsed = url::Url::parse(value).context("URL is not a valid absolute URL")?;
+    ensure!(parsed.scheme() == "https", "OCR model URL must use HTTPS");
+    ensure!(parsed.host_str().is_some(), "OCR model URL must contain a host");
+    ensure!(
+        parsed.username().is_empty() && parsed.password().is_none(),
+        "OCR model URL must not contain embedded credentials"
+    );
+    ensure!(parsed.fragment().is_none(), "OCR model URL must not contain a fragment");
+    Ok(())
 }
 
 /// A versioned detector/recognizer/charset bundle.
@@ -512,10 +521,24 @@ mod tests {
     }
 
     #[test]
-    fn rejects_non_https_sources_and_bad_digests() {
+    fn rejects_invalid_or_unsafe_model_source_urls() {
+        for url in [
+            "http://models.example.invalid/det.mnn",
+            "https:///det.mnn",
+            "https://?query=missing-host",
+            "https://user:secret@models.example.invalid/det.mnn",
+            "https://models.example.invalid/det.mnn#fragment",
+            "not a URL",
+        ] {
+            let mut value = manifest();
+            value.detection.source_url = url.to_owned();
+            assert!(value.validate().is_err(), "accepted unsafe URL: {url}");
+        }
+
         let mut value = manifest();
-        value.detection.source_url = "http://models.example.invalid/det.mnn".into();
-        assert!(value.validate().is_err());
+        value.detection.source_url =
+            "https://models.example.invalid/path/det.mnn?revision=v3".to_owned();
+        assert!(value.validate().is_ok());
 
         value = manifest();
         value.charset.sha256 = "not-a-digest".into();
