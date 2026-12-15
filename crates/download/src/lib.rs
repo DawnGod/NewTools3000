@@ -182,7 +182,7 @@ impl DownloadManager {
     }
 
     pub fn run(&self, id: i64, cancelled: impl FnMut() -> bool, progress: impl FnMut(DownloadProgress)) -> Result<DownloadRecord> {
-        self.run_inner(id, None, None, cancelled, progress)
+        self.run_inner(id, None, cancelled, progress)
     }
 
     /// Run a download while enforcing a hard maximum response size before bytes are written.
@@ -194,7 +194,7 @@ impl DownloadManager {
         progress: impl FnMut(DownloadProgress),
     ) -> Result<DownloadRecord> {
         ensure!(max_bytes > 0, "Download size limit must be greater than zero");
-        self.run_inner(id, Some(max_bytes), None, cancelled, progress)
+        self.run_inner(id, Some(max_bytes), cancelled, progress)
     }
 
     /// Set the shared download bandwidth cap for this manager and all of its clones.
@@ -228,7 +228,6 @@ impl DownloadManager {
         &self,
         id: i64,
         max_bytes: Option<u64>,
-        speed_limit_bytes_per_sec: Option<u64>,
         mut cancelled: impl FnMut() -> bool,
         mut progress: impl FnMut(DownloadProgress),
     ) -> Result<DownloadRecord> {
