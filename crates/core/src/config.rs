@@ -112,6 +112,7 @@ mod tests {
         let store = ConfigStore::in_directory(dir.path());
         let config = store.load().unwrap();
         assert_eq!(config, AppConfig::default());
+        assert!(!config.clipboard_template_variable_enabled);
     }
 
     #[test]

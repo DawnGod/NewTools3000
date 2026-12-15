@@ -405,6 +405,37 @@ mod tests {
     }
 
     #[test]
+    fn active_download_cannot_be_deleted_and_paused_partial_is_removed() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let manager = DownloadManager::open(temp.path().join("downloads.db")).unwrap();
+        let task = manager.enqueue("https://example.com/file.bin", &output).unwrap();
+        manager.claim_download(task.id, 0, None).unwrap();
+        assert!(manager.delete(task.id, true).is_err());
+        let record = manager.get(task.id).unwrap().unwrap();
+        let partial = partial_path(&record);
+        fs::write(&partial, b"partial").unwrap();
+        manager.set_state(task.id, DownloadStatus::Paused, 7, None, None).unwrap();
+        assert!(manager.delete(task.id, true).unwrap());
+        assert!(!partial.exists());
+        assert!(manager.get(task.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn deleting_completed_task_never_deletes_the_finished_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let manager = DownloadManager::open(temp.path().join("downloads.db")).unwrap();
+        let task = manager.enqueue("https://example.com/file.bin", &output).unwrap();
+        fs::write(&task.destination, b"finished").unwrap();
+        manager.set_state(task.id, DownloadStatus::Completed, 8, Some(8), None).unwrap();
+        assert!(manager.delete(task.id, true).unwrap());
+        assert_eq!(fs::read(&task.destination).unwrap(), b"finished");
+    }
+
+    #[test]
     fn unknown_length_has_indeterminate_progress() {
         assert_eq!(DownloadProgress { downloaded_bytes: 1, total_bytes: None }.fraction(), None);
         assert_eq!(DownloadProgress { downloaded_bytes: 5, total_bytes: Some(5) }.fraction(), Some(1.0));
