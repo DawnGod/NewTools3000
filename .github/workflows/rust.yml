@@ -10,6 +10,19 @@ permissions:
   contents: read
 
 jobs:
+  platform-check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check platform input adapter
+        run: cargo check -p newtools-input
+
   check:
     runs-on: windows-latest
     steps:
