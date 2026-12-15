@@ -501,8 +501,9 @@ fn read_clipboard_payload(clipboard: &mut Clipboard, options: ClipboardCaptureOp
         }
     }
     if options.rich_text {
-        if let (Ok(html), Ok(text)) = (clipboard.get().html(), clipboard.get_text()) {
+        if let Ok(html) = clipboard.get().html() {
             if !html.trim().is_empty() {
+                let text = clipboard.get_text().unwrap_or_default();
                 return Some(ClipboardPayload::RichText { text, html });
             }
         }
@@ -570,9 +571,11 @@ pub fn watch_clipboard_with_options_and_callback(
         if let Some(payload) = read_clipboard_payload(&mut clipboard, options) {
             let hash = payload.fingerprint();
             if last_hash.as_deref() != Some(hash.as_str()) {
-                if store.insert_payload(payload)? {
+                if matches!(store.insert_payload(payload), Ok(true)) {
                     on_capture();
                 }
+                // A malformed or over-limit clipboard item must not terminate
+                // the watcher; the next clipboard change can still be captured.
                 last_hash = Some(hash);
             }
         }
