@@ -350,7 +350,7 @@ pub fn resolve_replacements_for_context(
             insert_text: replacement.insert_text.clone(),
         });
     }
-    resolved.sort_by(|a, b| b.range_utf16.start.cmp(&a.range_utf16.start));
+    resolved.sort_by_key(|replacement| std::cmp::Reverse(replacement.range_utf16.start));
     if resolved.windows(2).any(|pair| pair[0].range_utf16.start < pair[1].range_utf16.end) {
         return None;
     }
