@@ -3398,6 +3398,12 @@ fn main() {
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("input-rules-export-error:") => {
                                         view.input_status = format!("规则导出失败：{}", message.trim_start_matches("input-rules-export-error:"));
                                     }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("input-manual-snippet-copy:") => {
+                                        view.input_status = message.trim_start_matches("input-manual-snippet-copy:").to_owned();
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("input-manual-snippet-copy-error:") => {
+                                        view.input_status = format!("模板复制失败：{}", message.trim_start_matches("input-manual-snippet-copy-error:"));
+                                    }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("clipboard-action:") => {
                                         let status = message.trim_start_matches("clipboard-action:");
                                         if let Some(message) = status.strip_prefix("success:") {
