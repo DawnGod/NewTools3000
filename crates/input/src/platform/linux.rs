@@ -228,18 +228,39 @@ fn run_wayland_listener(
         }
     };
 
-    if let Err(error) = runtime.block_on(run_wayland_portal(state.clone(), stop_rx, ready_tx)) {
-        state.enabled.store(false, Ordering::SeqCst);
-        if let Ok(mut status) = state.hotkey_status.write() {
-            *status = error;
+    let mut first_start = true;
+    loop {
+        let result = runtime.block_on(run_wayland_portal(
+            state.clone(),
+            &stop_rx,
+            if first_start { Some(ready_tx.clone()) } else { None },
+        ));
+        first_start = false;
+
+        match result {
+            Ok(()) => break,
+            Err(error) if first_start == false && ready_tx.is_closed() => {
+                if let Ok(mut status) = state.hotkey_status.write() {
+                    *status = error;
+                }
+                match stop_rx.recv_timeout(Duration::from_secs(2)) {
+                    Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                }
+            }
+            Err(error) => {
+                let _ = ready_tx.send(Err(error));
+                break;
+            }
         }
     }
+    state.enabled.store(false, Ordering::SeqCst);
 }
 
 async fn run_wayland_portal(
     state: Arc<SharedState>,
-    stop_rx: Receiver<()>,
-    ready_tx: mpsc::SyncSender<Result<(), String>>,
+    stop_rx: &Receiver<()>,
+    ready_tx: Option<mpsc::SyncSender<Result<(), String>>>,
 ) -> Result<(), String> {
     let portal = GlobalShortcuts::new()
         .await
@@ -253,7 +274,9 @@ async fn run_wayland_portal(
         .await
         .map_err(|error| format!("订阅 Wayland 全局快捷键事件失败：{error}"))?;
 
-    let _ = ready_tx.send(Ok(()));
+    if let Some(ready_tx) = ready_tx {
+        let _ = ready_tx.send(Ok(()));
+    }
     let mut current_session = None;
     let mut active_shortcuts = HashMap::<String, String>::new();
     let mut current_fingerprint = String::new();
