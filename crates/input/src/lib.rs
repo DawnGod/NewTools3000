@@ -643,6 +643,24 @@ pub struct ResolvedTextReplacement {
     pub insert_text: String,
 }
 
+const MAX_RULE_FILE_BYTES: u64 = 8 * 1024 * 1024;
+
+fn read_bounded_rule_file(path: &std::path::Path) -> anyhow::Result<String> {
+    use std::io::Read;
+
+    let file = std::fs::File::open(path)
+        .map_err(|error| anyhow::anyhow!("读取规则文件 {} 失败：{error}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_RULE_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| anyhow::anyhow!("读取规则文件 {} 失败：{error}", path.display()))?;
+    if bytes.len() as u64 > MAX_RULE_FILE_BYTES {
+        anyhow::bail!("规则文件超过 8 MiB 安全上限");
+    }
+    String::from_utf8(bytes)
+        .map_err(|error| anyhow::anyhow!("规则文件 {} 不是有效 UTF-8：{error}", path.display()))
+}
+
 #[derive(Clone, Debug)]
 pub struct RuleStore {
     path: std::path::PathBuf,
@@ -688,13 +706,7 @@ impl RuleStore {
     }
 
     pub fn import_file(&self, path: &std::path::Path) -> anyhow::Result<RuleSet> {
-        let metadata = std::fs::metadata(path)
-            .map_err(|error| anyhow::anyhow!("读取导入文件信息失败：{error}"))?;
-        if metadata.len() > 8 * 1024 * 1024 {
-            anyhow::bail!("规则文件超过 8 MiB 安全上限");
-        }
-        let contents = std::fs::read_to_string(path)
-            .map_err(|error| anyhow::anyhow!("读取规则文件 {} 失败：{error}", path.display()))?;
+        let contents = read_bounded_rule_file(path)?;
         self.import_json(&contents)
     }
 
@@ -714,8 +726,7 @@ impl RuleStore {
         if !self.path.exists() {
             return Ok(RuleSet::default());
         }
-        let contents = std::fs::read_to_string(&self.path)
-            .map_err(|error| anyhow::anyhow!("读取规则文件 {} 失败：{error}", self.path.display()))?;
+        let contents = read_bounded_rule_file(&self.path)?;
         let rules: RuleSet = serde_json::from_str(&contents)
             .map_err(|error| anyhow::anyhow!("规则文件格式无效：{error}"))?;
         rules.validate().map_err(|error| anyhow::anyhow!("规则文件校验失败：{error}"))?;
@@ -1150,6 +1161,16 @@ mod tests {
         assert!(session.handle_event_with_context(
             InputEvent::CommittedText("myemail ".into()), &rules, &missing_control
         ).is_empty());
+    }
+
+    #[test]
+    fn rule_store_rejects_oversized_files_on_import_and_startup_load() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("input-rules.json");
+        std::fs::write(&path, vec![b' '; 8 * 1024 * 1024 + 1]).unwrap();
+        let store = RuleStore::new(&path);
+        assert!(store.load().unwrap_err().to_string().contains("8 MiB"));
+        assert!(store.import_file(&path).unwrap_err().to_string().contains("8 MiB"));
     }
 
     #[test]
