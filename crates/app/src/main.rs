@@ -1698,12 +1698,19 @@ impl RootView {
             self.ocr_status = "已取消选择模型清单。".to_owned();
             return;
         };
-        let manifest = match std::fs::read(&manifest_path)
-            .context("无法读取模型清单")
-            .and_then(|bytes| serde_json::from_slice::<OcrModelBundleManifest>(&bytes).context("模型清单 JSON 无效"))
-        {
+        let manifest_bytes = match std::fs::read(&manifest_path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.ocr_status = format!("模型清单读取失败：{error}");
+                return;
+            }
+        };
+        let manifest = match serde_json::from_slice::<OcrModelBundleManifest>(&manifest_bytes) {
             Ok(manifest) => manifest,
-            Err(error) => { self.ocr_status = format!("模型清单读取失败：{error}"); return; }
+            Err(error) => {
+                self.ocr_status = format!("模型清单 JSON 无效：{error}");
+                return;
+            }
         };
         if manifest.id != PP_OCR_V6_SMALL_MODEL_ID || manifest.version != PP_OCR_V6_SMALL_MODEL_VERSION {
             self.ocr_status = "模型清单 ID 或版本与当前 PP-OCRv6 small 配置不匹配。".to_owned();
@@ -2216,7 +2223,7 @@ impl RootView {
         let replacement = rule.replacement.clone();
         let date = chrono::Local::now().format("%Y-%m-%d").to_string();
         let time = chrono::Local::now().format("%H:%M:%S").to_string();
-        let rendered = match render_template(&replacement, &TemplateContext {
+        let rendered = match render_template(&replacement, TemplateContext {
             date: Some(&date),
             time: Some(&time),
             clipboard: None,
@@ -3955,7 +3962,7 @@ fn main() {
                         }
 
                         if refresh_downloads {
-                            let manager = this.read(cx).download_manager.clone();
+                            let manager = this.update(cx, |view: &mut RootView, _| view.download_manager.clone()).ok().flatten();
                             if let Some(manager) = manager {
                                 let records = cx.background_executor().spawn(async move { manager.list(500).unwrap_or_default() }).await;
                                 if this.update(cx, |view: &mut RootView, cx: &mut Context<RootView>| {
