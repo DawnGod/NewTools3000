@@ -296,6 +296,26 @@ pub fn utf8_suffix_bytes_to_utf16_units(text_before_cursor: &str, suffix_bytes: 
     Some(text_before_cursor[start..].encode_utf16().count())
 }
 
+
+/// Resolve a replacement action into a UTF-16 range within the complete committed
+/// text event. Offsets are measured from the event's final cursor, while the
+/// deletion length is measured immediately before the matched trigger's end.
+/// This lets native adapters handle batched IME commits without guessing offsets.
+pub fn replacement_range_utf16_units(
+    committed_text: &str,
+    cursor_offset_from_end_bytes: usize,
+    delete_before_cursor_bytes: usize,
+) -> Option<std::ops::Range<usize>> {
+    let end_byte = committed_text.len().checked_sub(cursor_offset_from_end_bytes)?;
+    let start_byte = end_byte.checked_sub(delete_before_cursor_bytes)?;
+    if !committed_text.is_char_boundary(start_byte) || !committed_text.is_char_boundary(end_byte) {
+        return None;
+    }
+    let start = committed_text[..start_byte].encode_utf16().count();
+    let end = committed_text[..end_byte].encode_utf16().count();
+    Some(start..end)
+}
+
 /// Explicit values supplied by the caller when rendering a manual template.
 /// The input core never reads the system clock or clipboard on its own.
 #[derive(Clone, Copy, Debug, Default)]
@@ -968,6 +988,16 @@ mod tests {
         assert_eq!(replacements[1].cursor_offset_from_end_bytes, 1);
         assert_eq!(replacements[0].delete_before_cursor_bytes, 7);
         assert_eq!(replacements[1].delete_before_cursor_bytes, 7);
+    }
+
+    #[test]
+    fn replacement_ranges_resolve_from_batched_utf8_event_to_utf16() {
+        let text = "myemail ，myemail ";
+        assert_eq!(replacement_range_utf16_units(text, 17, 7), Some(0..7));
+        assert_eq!(replacement_range_utf16_units(text, 1, 7), Some(9..16));
+        assert_eq!(replacement_range_utf16_units("😀abc ", 1, 3), Some(2..5));
+        assert_eq!(replacement_range_utf16_units("😀abc ", 2, 3), None);
+        assert_eq!(replacement_range_utf16_units("abc", usize::MAX, 1), None);
     }
 
     #[test]
