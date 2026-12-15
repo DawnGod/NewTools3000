@@ -2288,7 +2288,7 @@ impl RootView {
         let task = self.runtime.spawn("input-manual-snippet-copy", move |context| {
             let result = (|| -> anyhow::Result<String> {
                 let clipboard_text = if allow_clipboard {
-                    Some(get_clipboard_text().context("已启用剪贴板模板变量，但无法读取剪贴板")?)
+                    Some(get_clipboard_text().map_err(|error| anyhow::anyhow!("已启用剪贴板模板变量，但无法读取剪贴板：{error}"))?)
                 } else {
                     None
                 };
@@ -3199,9 +3199,9 @@ impl Render for RootView {
                                                         })))
                                                     .when(self.clipboard_search_active, |row| row.child(div().text_xs().text_color(muted).child(format!("匹配 {} 条", filtered_entries.len()))))),
                                         )
-                                        .when(self.clipboard_search_active, |panel| {
+                                        .when(self.clipboard_search_active, |container| {
                                             let text = self.annotation_text_input.lock().map(|state| state.text.clone()).unwrap_or_default();
-                                            panel.child(div().w_full().min_h(px(42.0)).p_3().rounded_md().bg(panel).border_1().border_color(panel_border)
+                                            container.child(div().w_full().min_h(px(42.0)).p_3().rounded_md().bg(panel).border_1().border_color(panel_border)
                                                 .track_focus(&self.annotation_text_focus)
                                                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
                                                     window.focus(&this.annotation_text_focus, cx);
