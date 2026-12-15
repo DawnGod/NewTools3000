@@ -49,7 +49,7 @@
 | `PP-OCRv6_small_det.mnn` | `https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/mnn/PP-OCRv6/det/PP-OCRv6_det_small.mnn` | `a41bcf051c24b67c46172005915f8b8f6a0272cb30b11bf9f16cca4231d21ee1` |
 | `PP-OCRv6_small_rec.mnn` | `https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/mnn/PP-OCRv6/rec/PP-OCRv6_rec_small.mnn` | `3ed704bdc5495002225237444384437617777bd962fa048d5d09d1444b98564b` |
 
-RapidOCR 的模型许可声明明确覆盖其 `default_models.yaml` 注册的模型制品，包括 PP-OCRv6 的 MNN 权重，声明许可证为 Apache-2.0。该声明**不覆盖识别字典**等非模型资源；字典必须独立核实授权与来源，不能套用模型权重的许可结论。
+RapidOCR 的 `MODEL_LICENSES.md` 将其授权声明限定在该文件第 6 节明确列出的模型制品；当前列出的 PP-OCRv6 small 项是 v3.9.2 ONNX 文件，并未列出本项目使用的 v3.10.0 MNN 转换文件。因此不能把该声明直接解释为已覆盖本项目的 MNN 文件。上游 PaddleOCR 项目和官方 PP-OCRv6 模型卡标注 Apache-2.0，可作为底层模型权利依据，但 MNN 转换产物的转换来源、对应模型卡及再分发依据仍须单独留档。该声明也不覆盖识别字典等非模型资源；字典必须独立核实授权与来源，不能套用模型权重的许可结论。
 
 **字典资产已找到固定候选，但发布许可仍需单独确认：**
 
@@ -116,3 +116,8 @@ The PP-OCRv6 small manifest validator now also enforces the exact three runtime 
 The GPUI OCR model installer now uses `DownloadManager` for each manifest artifact rather than opening a second, private HTTP download path. Downloads run in the shared task runtime, report aggregate bundle progress, honor task cancellation, and remove temporary queue records/files after verified installation or failure. The download manager now blocks redirects from an HTTPS origin to HTTP while continuing to support normal HTTP-origin downloads and HTTPS upgrades. A unit test covers HTTPS-to-HTTPS, HTTPS-to-HTTP, HTTP-to-HTTPS, and redirect-limit behavior.
 
 The installer continues to verify each downloaded stream against the manifest's declared byte size and SHA-256 before atomic installation. The user-facing model manifest remains user-supplied and must be reviewed; no guessed model sizes or unapproved dictionary license are embedded.
+
+
+### License scope correction (2026-12-15)
+
+A closer reading of RapidOCR's `python/MODEL_LICENSES.md` shows that its redistribution notice is expressly scoped to the artifacts enumerated in Section 6. The PP-OCRv6 small entries there are v3.9.2 ONNX artifacts; the notice does not enumerate the v3.10.0 MNN files currently referenced by this integration. Do not describe those MNN files as directly covered by that notice. PaddleOCR's project license and the official PP-OCRv6 model cards identify the underlying model family as Apache-2.0, but the precise MNN conversion provenance and redistribution basis must be documented separately. The charset remains a separate resource with its own authorization review.
