@@ -51,7 +51,7 @@ pub struct ParsedHotkey {
 }
 
 /// Parse a deliberately small, layout-independent global shortcut grammar.
-/// Supported modifiers: Ctrl, Alt, Shift, Win. Keys: A-Z, 0-9, F1-F24, Space, Tab, Enter, Escape.
+/// Supported modifiers: Ctrl, Alt, Shift, Win/Meta/Cmd. Keys: A-Z, 0-9, F1-F24, Space, Tab, Enter, Escape.
 pub fn parse_hotkey(value: &str) -> Option<ParsedHotkey> {
     const CTRL: u8 = 1;
     const ALT: u8 = 2;
@@ -72,7 +72,7 @@ pub fn parse_hotkey(value: &str) -> Option<ParsedHotkey> {
             "CTRL" | "CONTROL" => Some(CTRL),
             "ALT" => Some(ALT),
             "SHIFT" => Some(SHIFT),
-            "WIN" | "META" => Some(WIN),
+            "WIN" | "META" | "CMD" | "COMMAND" => Some(WIN),
             _ => None,
         };
         if let Some(bit) = bit {
@@ -870,6 +870,8 @@ mod tests {
     #[test]
     fn hotkey_parser_accepts_supported_chords_and_rejects_ambiguous_input() {
         assert_eq!(parse_hotkey("Ctrl+Shift+M"), Some(ParsedHotkey { modifiers: 5, key: "M".into() }));
+        assert_eq!(parse_hotkey("Cmd+Shift+M"), parse_hotkey("Meta+Shift+M"));
+        assert_eq!(parse_hotkey("Command+Shift+M"), parse_hotkey("Win+Shift+M"));
         assert_eq!(parse_hotkey("Alt+F12").unwrap().key, "F12");
         assert!(parse_hotkey("M").is_none());
         assert!(parse_hotkey("Ctrl+Ctrl+M").is_none());
