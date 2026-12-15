@@ -9,6 +9,8 @@
 use std::{
     cell::RefCell,
     collections::HashSet,
+    marker::PhantomData,
+    rc::Rc,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender},
@@ -67,6 +69,7 @@ pub struct SystemInputAdapter {
     running: bool,
     owner_thread: Option<ThreadId>,
     status: String,
+    _main_thread_only: PhantomData<Rc<()>>,
 }
 
 impl SystemInputAdapter {
@@ -78,6 +81,7 @@ impl SystemInputAdapter {
             running: false,
             owner_thread: None,
             status: "macOS 输入增强尚未启动".to_owned(),
+            _main_thread_only: PhantomData,
         }
     }
 
@@ -209,6 +213,13 @@ impl SystemInputAdapter {
     }
 
     fn sync_hotkeys(&self) {
+        if self.owner_thread != Some(thread::current().id()) {
+            if let Ok(mut status) = self.state.hotkey_status.write() {
+                *status = "macOS 全局快捷键必须由创建适配器的 GPUI 主线程管理".to_owned();
+            }
+            return;
+        }
+
         let enabled = self.state.enabled.load(Ordering::SeqCst);
         let rules = self.state.rules.read().map(|rules| rules.clone());
         let Ok(rules) = rules else {
