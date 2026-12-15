@@ -109,6 +109,7 @@ struct RootView {
     watch_status: String,
     capture_status: String,
     long_capture_active: bool,
+    long_capture_stitching: bool,
     long_capture_frames: Vec<PathBuf>,
     long_capture_status: String,
     latest_capture_path: Option<Arc<std::path::Path>>,
@@ -1699,11 +1700,11 @@ impl RootView {
     }
 
     fn begin_long_capture(&mut self, main_window: AnyWindowHandle) {
-        self.main_window_handle = Some(main_window);
-        if self.long_capture_active {
+        if self.long_capture_active || self.long_capture_stitching {
             self.long_capture_status = "长截图正在进行，请继续采集或完成拼接".to_owned();
             return;
         }
+        self.main_window_handle = Some(main_window);
         self.long_capture_frames.clear();
         self.long_capture_active = true;
         self.long_capture_status = "正在采集首帧；应用最小化后会自动截图".to_owned();
@@ -1711,11 +1712,11 @@ impl RootView {
     }
 
     fn capture_next_long_frame(&mut self, main_window: AnyWindowHandle) {
-        self.main_window_handle = Some(main_window);
-        if !self.long_capture_active {
+        if !self.long_capture_active || self.long_capture_stitching {
             self.long_capture_status = "请先开始长截图".to_owned();
             return;
         }
+        self.main_window_handle = Some(main_window);
         self.long_capture_status = "正在采集下一帧；请保持与上一帧相同的页面宽度".to_owned();
         self.capture_long_frame(false);
     }
@@ -1747,6 +1748,7 @@ impl RootView {
             self.long_capture_status = "至少采集两帧后才能完成长截图".to_owned();
             return;
         }
+        self.long_capture_stitching = true;
         self.long_capture_status = "正在匹配重叠区域并拼接长截图…".to_owned();
         let paths = self.long_capture_frames.clone();
         let task = self.runtime.spawn("long-capture-stitch", move |context| {
@@ -1767,6 +1769,10 @@ impl RootView {
     }
 
     fn cancel_long_capture(&mut self) {
+        if self.long_capture_stitching {
+            self.long_capture_status = "拼接正在进行，完成后再开始新的长截图".to_owned();
+            return;
+        }
         let paths = std::mem::take(&mut self.long_capture_frames);
         self.long_capture_active = false;
         self.long_capture_status = "长截图已取消".to_owned();
@@ -2662,6 +2668,8 @@ impl RootView {
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let main_window_handle = window.window_handle();
+        let long_capture_start_handle = main_window_handle.clone();
+        let long_capture_next_handle = main_window_handle.clone();
         window.handle_input(
             &self.annotation_text_focus,
             AnnotationTextInputHandler {
@@ -2946,14 +2954,14 @@ impl Render for RootView {
                                                     .child(div().id("long-capture-start").px_3().py_2().rounded_md().bg(accent)
                                                         .child("开始长截图")
                                                         .on_click(cx.listener(move |this, _, window, cx| {
-                                                            this.begin_long_capture(main_window_handle);
+                                                            this.begin_long_capture(long_capture_start_handle);
                                                             window.minimize_window();
                                                             cx.notify();
                                                         })))
                                                     .child(div().id("long-capture-next").px_3().py_2().rounded_md().bg(if self.long_capture_active { accent } else { panel_border })
                                                         .child("采集下一帧")
                                                         .on_click(cx.listener(move |this, _, window, cx| {
-                                                            this.capture_next_long_frame(main_window_handle);
+                                                            this.capture_next_long_frame(long_capture_next_handle);
                                                             window.minimize_window();
                                                             cx.notify();
                                                         })))
@@ -3977,6 +3985,7 @@ fn main() {
                     watch_status: "监听已关闭".to_owned(),
                     capture_status: "尚未截图".to_owned(),
                     long_capture_active: false,
+                    long_capture_stitching: false,
                     long_capture_frames: Vec::new(),
                     long_capture_status: "尚未开始长截图".to_owned(),
                     latest_capture_path: None,
@@ -4105,7 +4114,12 @@ fn main() {
                                         match serde_json::from_str::<serde_json::Value>(payload) {
                                             Ok(value) => {
                                                 if let Some(path) = value.get("path").and_then(|v| v.as_str()) {
-                                                    view.long_capture_frames.push(PathBuf::from(path));
+                                                    if view.long_capture_active {
+                                                        view.long_capture_frames.push(PathBuf::from(path));
+                                                    } else {
+                                                        let stale = PathBuf::from(path);
+                                                        let _ = view.runtime.spawn("long-capture-stale-frame-cleanup", move |_| { let _ = std::fs::remove_file(stale); });
+                                                    }
                                                     let width = value.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
                                                     let height = value.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
                                                     view.long_capture_status = format!("已采集 {} 帧 · 最近一帧 {}×{}；滚动页面后继续采集", view.long_capture_frames.len(), width, height);
@@ -4135,6 +4149,7 @@ fn main() {
                                                     view.latest_capture_path = Some(PathBuf::from(path).into());
                                                     view.long_capture_frames.clear();
                                                     view.long_capture_active = false;
+                                                    view.long_capture_stitching = false;
                                                     view.long_capture_status = format!("长截图完成：{width}×{height}");
                                                     view.capture_status = format!("长截图已保存：{path}");
                                                 } else {
@@ -4145,6 +4160,7 @@ fn main() {
                                         }
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("long-capture-finish-error:") => {
+                                        view.long_capture_stitching = false;
                                         view.long_capture_status = format!("长截图拼接失败，原始帧已保留，可调整滚动位置后重试或取消：{}", message.trim_start_matches("long-capture-finish-error:"));
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("capture-success:") => {
