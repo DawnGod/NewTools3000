@@ -64,7 +64,7 @@ Implemented:
 - Manual template renderer supports explicit `{date}`, `{time}`, and `{clipboard}` values. The core never reads the system clock or clipboard itself; callers opt in by supplying snapshots. Missing values remain literal, unknown placeholders are untouched, and rendered output is capped at 64 KiB.
 
 Not yet implemented:
-- macOS/Linux native adapters and platform permission integrations. Windows UIA adapter currently supports only controls exposing TextEditPattern, TextPattern2 caret ranges, and writable ValuePattern; unsupported controls fail closed.
-- Field-by-field rule editing form (the advanced JSON editor currently covers all fields).
+- macOS/Linux native adapters and platform permission integrations. Windows UIA adapter currently supports only controls exposing TextEditPattern, TextPattern2 caret ranges, and writable ValuePattern; unsupported controls fail closed. Windows lock/suspend notification integration and real-application compatibility verification also remain.
+- Global hotkey rules are represented in the rule model but do not yet have a key-chord editor or native registration/insertion path.
 - Global hotkey execution and a user-controlled clipboard-variable permission/context provider.
-- Manual template copy now supplies local date/time snapshots. Clipboard is deliberately not read automatically; `{clipboard}` remains unchanged until a future explicit opt-in provider is added.
+- Manual template copy supplies local date/time snapshots. The app also offers a separate, default-off clipboard-variable permission; when enabled, it reads one clipboard snapshot only after the user explicitly copies a template, without background monitoring or history writes.
