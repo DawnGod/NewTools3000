@@ -1993,6 +1993,41 @@ impl RootView {
         if self.input_rules.remove(id) { self.persist_input_rules(); }
     }
 
+    fn add_input_manual_example(&mut self) {
+        let rule = TextRule {
+            id: "example-manual-signature".to_owned(),
+            name: "手动签名模板示例".to_owned(),
+            trigger: String::new(),
+            replacement: "此致\\nDream".to_owned(),
+            mode: TriggerMode::Manual,
+            end: TriggerEnd::Immediate,
+            enabled: true,
+            applications: Vec::new(),
+            excluded_applications: Vec::new(),
+        };
+        match self.input_rules.upsert(rule) {
+            Ok(()) => self.persist_input_rules(),
+            Err(error) => self.input_status = format!("添加失败：{error}"),
+        }
+    }
+
+    fn copy_input_rule_replacement(&mut self, id: &str) {
+        let Some(rule) = self.input_rules.get(id) else {
+            self.input_status = "找不到所选模板。".to_owned();
+            return;
+        };
+        let replacement = rule.replacement.clone();
+        let task = self.runtime.spawn("input-manual-snippet-copy", move |context| {
+            let message = match set_clipboard_text(&replacement) {
+                Ok(()) => "input-manual-snippet-copy:模板内容已复制".to_owned(),
+                Err(error) => format!("input-manual-snippet-copy-error:{error}"),
+            };
+            context.report_progress(1.0, message);
+        });
+        self.action_tasks.push(task);
+        self.input_status = "正在复制模板内容…".to_owned();
+    }
+
     fn add_input_prefix_example(&mut self) {
         let rule = TextRule {
             id: "example-address-prefix".to_owned(),
@@ -2848,6 +2883,8 @@ impl Render for RootView {
                                                     .on_click(cx.listener(|this, _, _, cx| { this.add_input_example(); cx.notify(); })))
                                                 .child(div().id("input-add-prefix-example").px_3().py_2().rounded_md().bg(panel).child("添加自定义前缀示例")
                                                     .on_click(cx.listener(|this, _, _, cx| { this.add_input_prefix_example(); cx.notify(); })))
+                                                .child(div().id("input-add-manual-example").px_3().py_2().rounded_md().bg(panel).child("添加手动模板示例")
+                                                    .on_click(cx.listener(|this, _, _, cx| { this.add_input_manual_example(); cx.notify(); })))
                                                 .child(div().id("input-export-json").px_3().py_2().rounded_md().bg(panel).child("复制规则 JSON")
                                                     .on_click(cx.listener(|this, _, _, cx| { this.copy_input_rules_json(); cx.notify(); })))
                                                 .child(div().id("input-import-file").px_3().py_2().rounded_md().bg(panel).child("导入 JSON 文件")
@@ -2925,6 +2962,11 @@ impl Render for RootView {
                                                     .when(matches!(rule.mode, TriggerMode::Abbreviation | TriggerMode::Prefix), |actions| {
                                                         actions.child(div().id(format!("input-toggle-mode-{id}")).px_3().py_2().rounded_md().bg(panel).child("切换缩写/前缀")
                                                             .on_click(cx.listener(move |this, _, _, cx| { this.toggle_input_trigger_mode(&mode_id); cx.notify(); })))
+                                                    })
+                                                    .when(matches!(rule.mode, TriggerMode::Manual), |actions| {
+                                                        let copy_id = id.clone();
+                                                        actions.child(div().id(format!("input-copy-manual-{id}")).px_3().py_2().rounded_md().bg(panel).child("复制模板内容")
+                                                            .on_click(cx.listener(move |this, _, _, cx| { this.copy_input_rule_replacement(&copy_id); cx.notify(); })))
                                                     })
                                                 )
                                         })))
