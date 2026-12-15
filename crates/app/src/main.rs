@@ -3210,6 +3210,12 @@ fn main() {
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("ocr-export-") => {
                                         view.ocr_status = message.trim_start_matches("ocr-export-").to_owned();
                                     }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("input-rules-export:") => {
+                                        view.input_status = message.trim_start_matches("input-rules-export:").to_owned();
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("input-rules-export-error:") => {
+                                        view.input_status = format!("规则导出失败：{}", message.trim_start_matches("input-rules-export-error:"));
+                                    }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("clipboard-action:") => {
                                         let status = message.trim_start_matches("clipboard-action:");
                                         if let Some(message) = status.strip_prefix("success:") {
