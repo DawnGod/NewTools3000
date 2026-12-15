@@ -1875,6 +1875,53 @@ impl RootView {
         if self.input_rules.remove(id) { self.persist_input_rules(); }
     }
 
+    fn add_input_prefix_example(&mut self) {
+        let rule = TextRule {
+            id: "example-address-prefix".to_owned(),
+            name: "地址模板前缀示例".to_owned(),
+            trigger: ";;addr".to_owned(),
+            replacement: "请在这里填写常用地址".to_owned(),
+            mode: TriggerMode::Prefix,
+            end: TriggerEnd::Tab,
+            enabled: true,
+            applications: Vec::new(),
+            excluded_applications: Vec::new(),
+        };
+        match self.input_rules.upsert(rule) {
+            Ok(()) => self.persist_input_rules(),
+            Err(error) => self.input_status = format!("添加失败：{error}"),
+        }
+    }
+
+    fn cycle_input_end(&mut self, id: &str) {
+        if let Some(rule) = self.input_rules.rules.iter_mut().find(|rule| rule.id == id) {
+            rule.end = match rule.end {
+                TriggerEnd::SpaceOrEnter => TriggerEnd::SpaceEnterOrPunctuation,
+                TriggerEnd::SpaceEnterOrPunctuation => TriggerEnd::Tab,
+                TriggerEnd::Tab => TriggerEnd::Immediate,
+                TriggerEnd::Immediate => TriggerEnd::SpaceOrEnter,
+            };
+            self.persist_input_rules();
+        }
+    }
+
+    fn toggle_input_trigger_mode(&mut self, id: &str) {
+        if let Some(rule) = self.input_rules.rules.iter_mut().find(|rule| rule.id == id) {
+            match rule.mode {
+                TriggerMode::Abbreviation => {
+                    rule.mode = TriggerMode::Prefix;
+                    if !rule.trigger.starts_with(";;") { rule.trigger = format!(";;{}", rule.trigger); }
+                }
+                TriggerMode::Prefix => {
+                    rule.mode = TriggerMode::Abbreviation;
+                    rule.trigger = rule.trigger.trim_start_matches(";;").to_owned();
+                }
+                TriggerMode::Hotkey | TriggerMode::Manual => return,
+            }
+            self.persist_input_rules();
+        }
+    }
+
     fn persist_config(&mut self) {
         match &self.config_store {
             Some(store) => match store.save(&self.config) {
@@ -2678,8 +2725,11 @@ impl Render for RootView {
                                         .child("普通缩写不需要特殊符号；输入完整缩写后按空格或回车才会触发。需要特殊前缀时，可以在规则中自行设置，不会强制使用 /。")
                                         .child(format!("规则数量：{} · {}", self.input_rules.rules.len(), self.input_status))
                                         .child(
-                                            div().id("input-add-example").px_3().py_2().rounded_md().bg(accent).child("添加邮箱示例规则")
-                                                .on_click(cx.listener(|this, _, _, cx| { this.add_input_example(); cx.notify(); }))
+                                            div().flex().gap_2()
+                                                .child(div().id("input-add-example").px_3().py_2().rounded_md().bg(accent).child("添加邮箱缩写示例")
+                                                    .on_click(cx.listener(|this, _, _, cx| { this.add_input_example(); cx.notify(); })))
+                                                .child(div().id("input-add-prefix-example").px_3().py_2().rounded_md().bg(panel).child("添加自定义前缀示例")
+                                                    .on_click(cx.listener(|this, _, _, cx| { this.add_input_prefix_example(); cx.notify(); })))
                                         )
                                         .when(self.input_rules.rules.is_empty(), |panel_content| {
                                             panel_content.child(div().p_4().rounded_md().bg(background).text_color(muted)
@@ -2689,6 +2739,8 @@ impl Render for RootView {
                                             let id = rule.id.clone();
                                             let toggle_id = id.clone();
                                             let delete_id = id.clone();
+                                            let cycle_id = id.clone();
+                                            let mode_id = id.clone();
                                             let mode = match rule.mode {
                                                 TriggerMode::Abbreviation => "缩写自动展开",
                                                 TriggerMode::Prefix => "自定义前缀",
@@ -2714,10 +2766,16 @@ impl Render for RootView {
                                                         .on_click(cx.listener(move |this, _, _, cx| { this.toggle_input_rule(&toggle_id); cx.notify(); })))
                                                     .child(div().id(format!("input-delete-{id}")).px_3().py_2().rounded_md().bg(panel).child("删除")
                                                         .on_click(cx.listener(move |this, _, _, cx| { this.delete_input_rule(&delete_id); cx.notify(); })))
+                                                    .child(div().id(format!("input-cycle-end-{id}")).px_3().py_2().rounded_md().bg(panel).child("切换结束条件")
+                                                        .on_click(cx.listener(move |this, _, _, cx| { this.cycle_input_end(&cycle_id); cx.notify(); })))
+                                                    .when(matches!(rule.mode, TriggerMode::Abbreviation | TriggerMode::Prefix), |actions| {
+                                                        actions.child(div().id(format!("input-toggle-mode-{id}")).px_3().py_2().rounded_md().bg(panel).child("切换缩写/前缀")
+                                                            .on_click(cx.listener(move |this, _, _, cx| { this.toggle_input_trigger_mode(&mode_id); cx.notify(); })))
+                                                    })
                                                 )
                                         }))
                                         .child(div().mt_2().text_xs().text_color(muted)
-                                            .child("冲突规则会在保存时拒绝；同一触发词可用于互不重叠的应用范围。匹配优先选择更长的完整触发词。当前版本尚未接入系统级键盘监听与自动替换，也尚未持久化规则。"))
+                                            .child("冲突规则会在保存时拒绝；同一触发词可用于互不重叠的应用范围。匹配优先选择更长的完整触发词。规则会自动保存到本机配置目录；可切换缩写/前缀模式和结束条件。完整文本编辑、应用范围编辑及系统级键盘监听仍在开发。"))
                                 )
                             })
                             .when(self.page == AppPage::Settings, |content| {
