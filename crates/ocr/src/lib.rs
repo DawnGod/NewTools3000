@@ -493,6 +493,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn document_json_roundtrip_preserves_cjk_text_order_and_geometry() {
+        let document = OcrDocument {
+            image_width: 640,
+            image_height: 480,
+            regions: vec![
+                OcrTextRegion {
+                    order: 0,
+                    text: "日本語 OCR".into(),
+                    confidence: 0.91,
+                    bounds: ImageRect { x: 12, y: 24, width: 120, height: 32 },
+                },
+                OcrTextRegion {
+                    order: 1,
+                    text: "简体中文 English".into(),
+                    confidence: 0.87,
+                    bounds: ImageRect { x: 16, y: 72, width: 180, height: 36 },
+                },
+                OcrTextRegion {
+                    order: 2,
+                    text: "繁體中文".into(),
+                    confidence: 0.82,
+                    bounds: ImageRect { x: 20, y: 128, width: 96, height: 30 },
+                },
+            ],
+        };
+
+        document.validate().unwrap();
+        let encoded = serde_json::to_vec(&document).unwrap();
+        let decoded: OcrDocument = serde_json::from_slice(&encoded).unwrap();
+        decoded.validate().unwrap();
+        assert_eq!(decoded, document);
+        assert_eq!(decoded.plain_text(), "日本語 OCR\\n简体中文 English\\n繁體中文");
+    }
+
+    #[test]
+    fn removing_region_reindexes_remaining_results_for_validation() {
+        let mut document = OcrDocument {
+            image_width: 100,
+            image_height: 100,
+            regions: (0..3).map(|order| OcrTextRegion {
+                order,
+                text: format!("line {order}"),
+                confidence: 0.9,
+                bounds: ImageRect { x: 1, y: 1 + order as u32 * 10, width: 20, height: 5 },
+            }).collect(),
+        };
+        document.remove_region(1).unwrap();
+        assert_eq!(document.regions.iter().map(|region| region.order).collect::<Vec<_>>(), vec![0, 1]);
+        assert!(document.validate().is_ok());
+    }
+
+    #[test]
     fn document_validation_accepts_valid_regions_and_empty_result() {
         let document = OcrDocument {
             image_width: 100,
