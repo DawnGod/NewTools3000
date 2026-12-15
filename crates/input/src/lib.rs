@@ -409,7 +409,7 @@ impl InputSession {
 
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
-        self.buffer.clear();
+        self.reset();
     }
 
     pub fn reset(&mut self) {
