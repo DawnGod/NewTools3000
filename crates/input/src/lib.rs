@@ -38,6 +38,51 @@ pub struct TextRule {
     /// Applications in this list are excluded even when applications is empty.
     #[serde(default)]
     pub excluded_applications: Vec<String>,
+    /// Optional global shortcut in canonical form, e.g. "Ctrl+Shift+M".
+    /// Missing values keep legacy hotkey rules inert until configured.
+    #[serde(default)]
+    pub hotkey: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedHotkey {
+    pub modifiers: u8,
+    pub key: String,
+}
+
+/// Parse a deliberately small, layout-independent global shortcut grammar.
+/// Supported modifiers: Ctrl, Alt, Shift, Win. Keys: A-Z, 0-9, F1-F24, Space, Tab, Enter, Escape.
+pub fn parse_hotkey(value: &str) -> Option<ParsedHotkey> {
+    const CTRL: u8 = 1;
+    const ALT: u8 = 2;
+    const SHIFT: u8 = 4;
+    const WIN: u8 = 8;
+    let mut modifiers = 0u8;
+    let mut key: Option<String> = None;
+    for part in value.split('+').map(str::trim).filter(|part| !part.is_empty()) {
+        let upper = part.to_ascii_uppercase();
+        let bit = match upper.as_str() {
+            "CTRL" | "CONTROL" => Some(CTRL),
+            "ALT" => Some(ALT),
+            "SHIFT" => Some(SHIFT),
+            "WIN" | "META" => Some(WIN),
+            _ => None,
+        };
+        if let Some(bit) = bit {
+            if modifiers & bit != 0 { return None; }
+            modifiers |= bit;
+            continue;
+        }
+        if key.is_some() { return None; }
+        let valid = upper.len() == 1
+            && upper.as_bytes()[0].is_ascii_alphanumeric()
+            || matches!(upper.as_str(), "SPACE" | "TAB" | "ENTER" | "ESCAPE")
+            || upper.strip_prefix('F').and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (1..=24).contains(&n));
+        if !valid { return None; }
+        key = Some(upper);
+    }
+    let key = key?;
+    (modifiers != 0).then_some(ParsedHotkey { modifiers, key })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -145,6 +190,11 @@ impl RuleSet {
                 }
             }
             if rule.replacement.is_empty() { return Err(RuleError::EmptyReplacement); }
+            if let Some(hotkey) = rule.hotkey.as_deref() {
+                if parse_hotkey(hotkey).is_none() {
+                    return Err(RuleError::InvalidControlCharacter { field: "快捷键格式" });
+                }
+            }
         }
 
         for (index, first) in self.rules.iter().enumerate() {
@@ -755,8 +805,18 @@ mod tests {
     fn rule(id: &str, trigger: &str, mode: TriggerMode) -> TextRule {
         TextRule {
             id: id.into(), name: id.into(), trigger: trigger.into(), replacement: format!("expanded:{id}"),
-            mode, end: TriggerEnd::SpaceOrEnter, enabled: true, applications: vec![], excluded_applications: vec![],
+            mode, end: TriggerEnd::SpaceOrEnter, enabled: true, applications: vec![], excluded_applications: vec![], hotkey: None,
         }
+    }
+
+    #[test]
+    fn hotkey_parser_accepts_supported_chords_and_rejects_ambiguous_input() {
+        assert_eq!(parse_hotkey("Ctrl+Shift+M"), Some(ParsedHotkey { modifiers: 5, key: "M".into() }));
+        assert_eq!(parse_hotkey("Alt+F12").unwrap().key, "F12");
+        assert!(parse_hotkey("M").is_none());
+        assert!(parse_hotkey("Ctrl+Ctrl+M").is_none());
+        assert!(parse_hotkey("Ctrl+M+N").is_none());
+        assert!(parse_hotkey("Ctrl+Unknown").is_none());
     }
 
     #[test]
