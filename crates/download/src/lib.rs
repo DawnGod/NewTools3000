@@ -609,6 +609,17 @@ mod tests {
     }
 
     #[test]
+    fn global_speed_limit_is_shared_by_manager_clones() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = DownloadManager::open(temp.path().join("downloads.db")).unwrap();
+        let worker_manager = manager.clone();
+        manager.set_global_speed_limit(Some(2048)).unwrap();
+        assert_eq!(worker_manager.rate_limiter.lock().unwrap().bytes_per_sec, Some(2048));
+        worker_manager.set_global_speed_limit(None).unwrap();
+        assert_eq!(manager.rate_limiter.lock().unwrap().bytes_per_sec, None);
+    }
+
+    #[test]
     fn aggregate_rate_limiter_shares_bandwidth_reservations() {
         let now = Instant::now();
         let mut state = RateLimitState { bytes_per_sec: Some(1024), next_allowed: now };
