@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use image::{DynamicImage, ImageBuffer, ImageFormat, Rgba};
 use std::thread;
@@ -16,6 +17,14 @@ const MAX_HTML_BYTES: usize = 2_097_152;
 const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_FILE_ITEMS: usize = 256;
 const MAX_HISTORY_ITEMS: usize = 500;
+
+static SYSTEM_CLIPBOARD_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn lock_system_clipboard() -> MutexGuard<'static, ()> {
+    SYSTEM_CLIPBOARD_LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipboardKind {
@@ -439,6 +448,7 @@ impl ClipboardStore {
         let kind: String = self.connection.query_row(
             "SELECT kind FROM clipboard_entries WHERE id = ?1", [id], |row| row.get(0),
         ).context("Clipboard entry no longer exists")?;
+        let _clipboard_guard = lock_system_clipboard();
         let mut clipboard = Clipboard::new().context("Unable to connect to the system clipboard")?;
         match ClipboardKind::parse(&kind) {
             ClipboardKind::Text => clipboard.set_text(self.get_text(id)?)?,
@@ -604,16 +614,19 @@ fn read_clipboard_payload(clipboard: &mut Clipboard, options: ClipboardCaptureOp
 }
 
 pub fn get_clipboard_text() -> Result<String> {
+    let _clipboard_guard = lock_system_clipboard();
     let mut clipboard = Clipboard::new().context("Unable to connect to the system clipboard")?;
     clipboard.get_text().context("Unable to read text from the system clipboard")
 }
 
 pub fn set_clipboard_text(text: &str) -> Result<()> {
+    let _clipboard_guard = lock_system_clipboard();
     let mut clipboard = Clipboard::new().context("Unable to connect to the system clipboard")?;
     clipboard.set_text(text.to_owned()).context("Unable to write to the system clipboard")
 }
 
 pub fn set_clipboard_html(html: &str, plain_text: &str) -> Result<()> {
+    let _clipboard_guard = lock_system_clipboard();
     let mut clipboard = Clipboard::new().context("Unable to connect to the system clipboard")?;
     clipboard.set().html(html.to_owned(), Some(plain_text.to_owned()))
         .context("Unable to write rich text to the system clipboard")
@@ -621,6 +634,7 @@ pub fn set_clipboard_html(html: &str, plain_text: &str) -> Result<()> {
 
 pub fn set_clipboard_files(paths: &[PathBuf]) -> Result<()> {
     validate_file_list(paths)?;
+    let _clipboard_guard = lock_system_clipboard();
     let mut clipboard = Clipboard::new().context("Unable to connect to the system clipboard")?;
     clipboard.set().file_list(paths).context("Unable to write file paths to the system clipboard")
 }
@@ -651,7 +665,11 @@ pub fn watch_clipboard_with_options_and_callback(
     let mut last_hash: Option<String> = None;
 
     while !is_cancelled() {
-        if let Some(payload) = read_clipboard_payload(&mut clipboard, options) {
+        let payload = {
+            let _clipboard_guard = lock_system_clipboard();
+            read_clipboard_payload(&mut clipboard, options)
+        };
+        if let Some(payload) = payload {
             let hash = payload.fingerprint();
             if last_hash.as_deref() != Some(hash.as_str()) {
                 if matches!(store.insert_payload(payload), Ok(true)) {
