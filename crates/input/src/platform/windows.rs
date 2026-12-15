@@ -434,7 +434,7 @@ fn process_hotkey_rule(automation: &UIAutomation, state: &Arc<SharedState>, rule
         let rules = state.rules.read().ok()?;
         let rule = rules.get(rule_id)?;
         if !rule.enabled || rule.mode != crate::TriggerMode::Hotkey
-            || !rule.hotkey.as_deref().and_then(crate::parse_hotkey).is_some()
+            || rule.hotkey.as_deref().and_then(crate::parse_hotkey).is_none()
             || (!rule.applications.is_empty() && !rule.applications.iter().any(|app| app.eq_ignore_ascii_case(&application_id)))
             || rule.excluded_applications.iter().any(|app| app.eq_ignore_ascii_case(&application_id))
         { return None; }
@@ -455,14 +455,12 @@ fn process_hotkey_rule(automation: &UIAutomation, state: &Arc<SharedState>, rule
         let mut prefix = document_range.clone();
         prefix.move_endpoint_by_range(TextPatternRangeEndpoint::End, &caret, TextPatternRangeEndpoint::Start).ok()?;
         let cursor_utf16 = prefix.get_text(-1).ok()?.encode_utf16().count();
-        let cursor_byte = utf16_offset_to_byte(&document, cursor_utf16)?;
-        let mut updated = document.clone();
-        updated.insert_str(cursor_byte, &replacement);
+        let (updated, new_caret_utf16) = insert_text_at_utf16(&document, cursor_utf16, &replacement)?;
         if !automation.compare_elements(&element, &automation.get_focused_element().ok()?).ok()? {
             return None;
         }
         value.set_value(&updated).ok()?;
-        if !restore_caret(&text, &updated, cursor_utf16 + replacement.encode_utf16().count()) {
+        if !restore_caret(&text, &updated, new_caret_utf16) {
             return None;
         }
         if let Ok(mut snapshots) = state.snapshots.lock() { snapshots.clear(); }
@@ -770,6 +768,13 @@ fn process_application_id(pid: u32) -> Option<String> {
     Path::new(&path).file_name()?.to_str().map(str::to_ascii_lowercase)
 }
 
+fn insert_text_at_utf16(text: &str, offset: usize, insertion: &str) -> Option<(String, usize)> {
+    let byte = utf16_offset_to_byte(text, offset)?;
+    let mut updated = text.to_owned();
+    updated.insert_str(byte, insertion);
+    Some((updated, offset + insertion.encode_utf16().count()))
+}
+
 fn utf16_offset_to_byte(text: &str, offset: usize) -> Option<usize> {
     if offset == 0 { return Some(0); }
     let mut units = 0usize;
@@ -832,6 +837,22 @@ mod policy_tests {
             assert!(is_blocked_application(name));
         }
         assert!(!is_blocked_application("notepad.exe"));
+    }
+
+    #[test]
+    fn hotkey_insertion_preserves_unicode_and_rejects_surrogate_splits() {
+        assert_eq!(insert_text_at_utf16("A😀B", 3, "X"), Some(("A😀XB".to_owned(), 4)));
+        assert_eq!(insert_text_at_utf16("A😀B", 2, "X"), None);
+        assert_eq!(insert_text_at_utf16("A😀B", 99, "X"), None);
+    }
+
+    #[test]
+    fn function_key_mapping_covers_all_supported_function_keys() {
+        assert_eq!(virtual_key_code("F1"), Some(0x70));
+        assert_eq!(virtual_key_code("F12"), Some(0x7B));
+        assert_eq!(virtual_key_code("F13"), Some(0x7C));
+        assert_eq!(virtual_key_code("F24"), Some(0x87));
+        assert_eq!(virtual_key_code("F25"), None);
     }
 
     #[test]
