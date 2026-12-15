@@ -67,7 +67,7 @@ impl AppPage {
             Self::Clipboard => "管理本机文本历史：复制、固定或删除记录。监听默认关闭，可在设置中主动启用。",
             Self::Capture => "支持主显示器全屏、坐标区域、多显示器拖拽选区、窗口截图和手动滚动长截图；标注编辑器支持五种绘图工具、文字输入法输入、文字对象编辑/移动/复制/删除/图层管理、字体预设、字间距、对齐、颜色、字号、换行宽度、撤销/重做和后台导出；跨平台指针路由仍需实机验收。",
             Self::Ocr => "使用本地 PP-OCRv6 small 模型识别最近截图；支持后台进度/取消、逐条或全部复制、TXT/JSON 导出，以及对单个文本区域裁剪后重新识别。图片和文本不会上传。",
-            Self::Input => "管理文本扩展规则与手动模板。支持应用范围、规则校验、搜索与变量模板；Windows 支持 UI Automation 自动缩写展开和快捷键模板；macOS、Linux X11 支持全局快捷键模板插入。Linux Wayland 暂不支持全局快捷键，macOS/Linux 自动缩写展开因缺少可靠 IME 组合态信号而保持关闭。",
+            Self::Input => "管理文本扩展规则与手动模板。支持应用范围、规则校验、搜索与变量模板；Windows 支持 UI Automation 自动缩写展开和快捷键模板；macOS、Linux X11 支持全局快捷键模板插入；Linux Wayland 通过 XDG Global Shortcuts Portal 注册全局快捷键。macOS/Linux 自动缩写展开因缺少可靠 IME 组合态信号而保持关闭。",
             Self::Downloads => "管理 HTTP/HTTPS 下载任务：持久化队列、断点续传、后台进度、暂停恢复与文件安全保护；并发调度和限速仍在完善。",
             Self::Settings => "修改应用偏好并立即保存到 Core 配置存储。",
         }
@@ -3789,7 +3789,7 @@ impl Render for RootView {
                                         .child("普通缩写不需要特殊符号；输入完整缩写后按空格或回车才会触发。需要特殊前缀时，可以在规则中自行设置，不会强制使用 /。")
                                         .child(format!("规则数量：{} · {}", self.input_rules.rules.len(), self.input_status))
                                         .child(format!("系统输入状态：{} · {}", self.input_adapter_status, self.input_adapter.as_ref().map(SystemInputAdapter::hotkey_status).unwrap_or_else(|| "快捷键监听未启动".to_owned())))
-                                        .child("自动缩写展开目前仅在 Windows 上可用，且要求标准 Edit 控件提供 TextEdit、Text、Value UI Automation 模式（单次文档不超过 64 KiB）；密码/只读控件、选中文本、IME 组合中的文本、终端/远程桌面会话、无法验证焦点或无法恢复光标的控件都会被跳过。macOS 和 Linux X11 支持快捷键模板插入；Linux Wayland 暂不支持全局快捷键。")
+                                        .child("自动缩写展开目前仅在 Windows 上可用，且要求标准 Edit 控件提供 TextEdit、Text、Value UI Automation 模式（单次文档不超过 64 KiB）；密码/只读控件、选中文本、IME 组合中的文本、终端/远程桌面会话、无法验证焦点或无法恢复光标的控件都会被跳过。macOS、Linux X11 和 Linux Wayland（XDG Portal）支持快捷键模板插入。")
                                         .when(!self.input_json_editing && !self.input_search_active && self.input_field_editing.is_none(), |panel_content| panel_content.child(
                                             div().flex().gap_2()
                                                 .child(div().id("input-add-example").px_3().py_2().rounded_md().bg(accent).child("添加邮箱缩写示例")
