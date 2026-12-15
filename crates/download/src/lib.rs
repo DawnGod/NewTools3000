@@ -254,7 +254,7 @@ enum Transfer { Complete(u64, Option<u64>), Paused(u64, Option<u64>) }
 
 fn redirect_allowed(previous: &[Url], next: &Url) -> bool {
     previous.len() < 10
-        && (!previous.first().is_some_and(|url| url.scheme() == "https")
+        && (!previous.iter().any(|url| url.scheme() == "https")
             || next.scheme() == "https")
 }
 
@@ -358,6 +358,7 @@ mod tests {
         assert!(redirect_allowed(std::slice::from_ref(&https), &https_cdn));
         assert!(!redirect_allowed(std::slice::from_ref(&https), &http));
         assert!(redirect_allowed(&[http.clone()], &https_cdn));
+        assert!(!redirect_allowed(&[http.clone(), https.clone()], &http));
         assert!(!redirect_allowed(&vec![https.clone(); 10], &https_cdn));
     }
 
