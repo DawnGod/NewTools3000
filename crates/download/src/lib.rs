@@ -120,10 +120,35 @@ impl DownloadManager {
     }
 
     pub fn delete(&self, id: i64, remove_partial: bool) -> Result<bool> {
-        let Some(record) = self.get(id)? else { return Ok(false); };
-        ensure!(record.status != DownloadStatus::Downloading, "Pause the download before deleting it");
-        if remove_partial { let partial = partial_path(&record); if partial.exists() { fs::remove_file(partial)?; } }
-        Ok(self.connection()?.execute("DELETE FROM downloads WHERE id=?1", [id])? > 0)
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let destination: Option<String> = transaction.query_row(
+            "SELECT destination FROM downloads WHERE id=?1 AND status!='downloading'",
+            [id],
+            |row| row.get(0),
+        ).optional()?;
+        let Some(destination) = destination else {
+            let exists: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM downloads WHERE id=?1)",
+                [id],
+                |row| row.get(0),
+            )?;
+            ensure!(!exists, "Pause the download before deleting it");
+            transaction.commit()?;
+            return Ok(false);
+        };
+        let changed = transaction.execute("DELETE FROM downloads WHERE id=?1 AND status!='downloading'", [id])?;
+        transaction.commit()?;
+        if changed > 0 && remove_partial {
+            let record = DownloadRecord {
+                id, url: String::new(), file_name: String::new(),
+                destination: PathBuf::from(destination), status: DownloadStatus::Paused,
+                downloaded_bytes: 0, total_bytes: None, error: None, created_at: 0,
+            };
+            let partial = partial_path(&record);
+            if partial.exists() { fs::remove_file(partial)?; }
+        }
+        Ok(changed > 0)
     }
 
     pub fn run(&self, id: i64, mut cancelled: impl FnMut() -> bool, mut progress: impl FnMut(DownloadProgress)) -> Result<DownloadRecord> {
@@ -131,7 +156,7 @@ impl DownloadManager {
         ensure!(matches!(record.status, DownloadStatus::Queued | DownloadStatus::Paused | DownloadStatus::Failed), "Download task is not runnable");
         let partial = partial_path(&record);
         let existing = if partial.is_file() { fs::metadata(&partial)?.len() } else { 0 };
-        self.set_state(id, DownloadStatus::Downloading, existing, record.total_bytes, None)?;
+        self.claim_download(id, existing, record.total_bytes)?;
         let result = self.transfer(&record, &partial, existing, &mut cancelled, &mut progress);
         match result {
             Ok(Transfer::Paused(bytes, total)) => self.set_state(id, DownloadStatus::Paused, bytes, total, None)?,
@@ -164,12 +189,23 @@ impl DownloadManager {
             let content_range = response.headers().get(CONTENT_RANGE)
                 .and_then(|value| value.to_str().ok())
                 .ok_or_else(|| anyhow!("Server returned partial content without Content-Range"))?;
-            let expected_prefix = format!("bytes {existing}-");
-            ensure!(content_range.starts_with(&expected_prefix), "Unexpected Content-Range: {content_range}");
+            let (range_start, range_end, range_total) = parse_content_range(content_range)?;
+            ensure!(range_start == existing, "Server resumed at byte {range_start}, expected {existing}");
+            let expected_length = range_end - range_start + 1;
+            if let Some(header_length) = response.headers().get(CONTENT_LENGTH)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<u64>().ok()) {
+                ensure!(header_length == expected_length, "Partial response length does not match Content-Range");
+            }
+            ensure!(range_total.is_none_or(|total| range_end < total), "Content-Range exceeds the declared file size");
         }
         let offset = if append { existing } else { 0 };
         let length = response.headers().get(CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
-        let total = length.map(|v| v.saturating_add(offset));
+        let total = if append {
+            response.headers().get(CONTENT_RANGE).and_then(|value| value.to_str().ok())
+                .and_then(|value| parse_content_range(value).ok())
+                .and_then(|(_, _, total)| total)
+        } else { length };
         let mut file = if append {
             OpenOptions::new().create(true).append(true).open(partial)?
         } else {
@@ -188,6 +224,16 @@ impl DownloadManager {
         file.flush()?; file.sync_all()?;
         if let Some(total) = total { ensure!(bytes == total, "Incomplete response: expected {total} bytes, received {bytes}"); }
         Ok(Transfer::Complete(bytes, total))
+    }
+
+    fn claim_download(&self, id: i64, bytes: u64, total: Option<u64>) -> Result<()> {
+        let changed = self.connection()?.execute(
+            "UPDATE downloads SET status='downloading',downloaded_bytes=?1,total_bytes=?2,error=NULL
+             WHERE id=?3 AND status IN ('queued','paused','failed')",
+            params![bytes.min(i64::MAX as u64) as i64, total.map(|v| v.min(i64::MAX as u64) as i64), id],
+        )?;
+        ensure!(changed == 1, "Download task is already running or no longer runnable");
+        Ok(())
     }
 
     fn set_state(&self, id: i64, status: DownloadStatus, bytes: u64, total: Option<u64>, error: Option<String>) -> Result<()> {
@@ -209,6 +255,21 @@ fn map_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadRecord> {
         downloaded_bytes: row.get::<_, i64>(5)?.max(0) as u64, total_bytes: total.map(|v| v.max(0) as u64),
         error: row.get(7)?, created_at: row.get(8)?,
     })
+}
+
+fn parse_content_range(value: &str) -> Result<(u64, u64, Option<u64>)> {
+    let value = value.strip_prefix("bytes ").context("Invalid Content-Range unit")?;
+    let (range, total) = value.split_once('/').context("Invalid Content-Range format")?;
+    let (start, end) = range.split_once('-').context("Invalid Content-Range interval")?;
+    let start = start.parse::<u64>().context("Invalid Content-Range start")?;
+    let end = end.parse::<u64>().context("Invalid Content-Range end")?;
+    ensure!(start <= end, "Invalid Content-Range interval");
+    let total = if total == "*" { None } else {
+        let total = total.parse::<u64>().context("Invalid Content-Range total")?;
+        ensure!(end < total, "Content-Range exceeds total size");
+        Some(total)
+    };
+    Ok((start, end, total))
 }
 
 fn safe_file_name(value: &str) -> String {
@@ -285,6 +346,28 @@ mod tests {
         let recovered = reopened.get(task.id).unwrap().unwrap();
         assert_eq!(recovered.status, DownloadStatus::Paused);
         assert_eq!(recovered.downloaded_bytes, 123);
+    }
+
+    #[test]
+    fn parses_and_validates_content_range_headers() {
+        assert_eq!(parse_content_range("bytes 10-19/30").unwrap(), (10, 19, Some(30)));
+        assert_eq!(parse_content_range("bytes 10-19/*").unwrap(), (10, 19, None));
+        assert!(parse_content_range("items 10-19/30").is_err());
+        assert!(parse_content_range("bytes 20-19/30").is_err());
+        assert!(parse_content_range("bytes 10-30/30").is_err());
+    }
+
+    #[test]
+    fn download_claim_is_exclusive_across_manager_instances() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let database = temp.path().join("downloads.db");
+        let first = DownloadManager::open(&database).unwrap();
+        let second = DownloadManager::open(&database).unwrap();
+        let task = first.enqueue("https://example.com/file.bin", &output).unwrap();
+        first.claim_download(task.id, 0, None).unwrap();
+        assert!(second.claim_download(task.id, 0, None).is_err());
     }
 
     #[test]
