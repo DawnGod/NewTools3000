@@ -128,6 +128,15 @@ mod tests {
     }
 
     #[test]
+    fn legacy_config_defaults_new_clipboard_permissions_to_disabled() {
+        let config: AppConfig = serde_json::from_str(r#"{"schema_version":1}"#).unwrap();
+        assert!(!config.clipboard_capture_rich_text_enabled);
+        assert!(!config.clipboard_capture_images_enabled);
+        assert!(!config.clipboard_capture_files_enabled);
+        assert!(!config.clipboard_history_enabled);
+    }
+
+    #[test]
     fn config_round_trips() {
         let dir = tempfile::tempdir().unwrap();
         let store = ConfigStore::in_directory(dir.path());
