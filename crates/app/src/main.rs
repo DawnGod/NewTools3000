@@ -2920,6 +2920,8 @@ impl Render for RootView {
                                                     .on_click(cx.listener(|this, _, _, cx| { this.add_input_prefix_example(); cx.notify(); })))
                                                 .child(div().id("input-add-manual-example").px_3().py_2().rounded_md().bg(panel).child("添加手动模板示例")
                                                     .on_click(cx.listener(|this, _, _, cx| { this.add_input_manual_example(); cx.notify(); })))
+                                                .child(div().id("input-search-manual").px_3().py_2().rounded_md().bg(panel).child("搜索手动模板")
+                                                    .on_click(cx.listener(|this, _, window, cx| { this.begin_input_template_search(); window.focus(&this.annotation_text_focus, cx); cx.notify(); })))
                                                 .child(div().id("input-export-json").px_3().py_2().rounded_md().bg(panel).child("复制规则 JSON")
                                                     .on_click(cx.listener(|this, _, _, cx| { this.copy_input_rules_json(); cx.notify(); })))
                                                 .child(div().id("input-import-file").px_3().py_2().rounded_md().bg(panel).child("导入 JSON 文件")
@@ -2927,6 +2929,54 @@ impl Render for RootView {
                                                 .child(div().id("input-export-file").px_3().py_2().rounded_md().bg(panel).child("导出 JSON 文件")
                                                     .on_click(cx.listener(|this, _, _, cx| { this.export_input_rules_file(); cx.notify(); })))
                                         ))
+                                        .when(self.input_search_active, |panel_content| {
+                                            let search_text = self.annotation_text_input.lock().map(|state| state.text.clone()).unwrap_or_default();
+                                            let query = search_text.trim().to_owned();
+                                            let matches: Vec<(String, String, String)> = self.input_rules
+                                                .manual_templates_matching(&query)
+                                                .into_iter()
+                                                .map(|rule| (rule.id.clone(), rule.name.clone(), rule.replacement.clone()))
+                                                .collect();
+                                            panel_content.child(
+                                                div().mt_3().p_3().rounded_md().bg(background).border_1().border_color(panel_border).gap_2()
+                                                    .child("选择手动模板")
+                                                    .child("输入模板名称或内容进行实时筛选；按 Esc 关闭搜索。")
+                                                    .child(div().w_full().min_h(px(42.0)).p_3().rounded_md().bg(panel).border_1().border_color(panel_border)
+                                                        .track_focus(&self.annotation_text_focus)
+                                                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                                                            window.focus(&this.annotation_text_focus, cx);
+                                                            if let Ok(mut state) = this.annotation_text_input.lock() {
+                                                                let end = utf16_len(&state.text);
+                                                                state.selection = end..end;
+                                                                state.selection_reversed = false;
+                                                            }
+                                                        }))
+                                                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| { this.annotation_text_key_down(event, cx); }))
+                                                        .child(if search_text.is_empty() { "搜索模板名称或内容…".to_owned() } else { search_text })
+                                                        .child({
+                                                            let bounds = self.annotation_text_input_bounds.clone();
+                                                            canvas(move |rect, _, _| { *bounds.borrow_mut() = Some(rect); }, |_, _, _, _| {})
+                                                                .absolute().top_0().left_0().size_full()
+                                                        }))
+                                                    .child(format!("找到 {} 个启用的手动模板", matches.len()))
+                                                    .when(matches.is_empty(), |content| content.child(
+                                                        div().p_3().rounded_md().bg(panel).text_color(muted)
+                                                            .child("没有匹配的手动模板。请检查搜索词，或先创建手动模板规则。")
+                                                    ))
+                                                    .children(matches.into_iter().map(|(id, name, replacement)| {
+                                                        let copy_id = id.clone();
+                                                        div().p_3().rounded_md().bg(panel).gap_2()
+                                                            .child(name)
+                                                            .child(replacement)
+                                                            .child(div().flex().justify_end()
+                                                                .child(div().id(format!("input-search-copy-{id}")).px_3().py_2().rounded_md().bg(accent).child("复制模板内容")
+                                                                    .on_click(cx.listener(move |this, _, _, cx| { this.copy_input_rule_replacement(&copy_id); cx.notify(); }))))
+                                                    }))
+                                                    .child(div().flex().justify_end()
+                                                        .child(div().id("input-search-close").px_3().py_2().rounded_md().bg(panel_border).child("关闭搜索")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.close_input_template_search(); cx.notify(); }))))
+                                            )
+                                        })
                                         .when(self.input_json_editing, |panel_content| {
                                             let text = self.annotation_text_input.lock().map(|state| state.text.clone()).unwrap_or_default();
                                             panel_content.child(
@@ -2957,11 +3007,11 @@ impl Render for RootView {
                                                             .on_click(cx.listener(|this, _, _, cx| { this.cancel_input_json_edit(); cx.notify(); }))))
                                             )
                                         })
-                                        .when(!self.input_json_editing && self.input_rules.rules.is_empty(), |panel_content| {
+                                        .when(!self.input_json_editing && !self.input_search_active && self.input_rules.rules.is_empty(), |panel_content| {
                                             panel_content.child(div().p_4().rounded_md().bg(background).text_color(muted)
                                                 .child("暂无规则。添加示例后，可以查看和管理触发方式、应用范围与状态。"))
                                         })
-                                        .when(!self.input_json_editing, |panel_content| panel_content.children(self.input_rules.rules.iter().map(|rule| {
+                                        .when(!self.input_json_editing && !self.input_search_active, |panel_content| panel_content.children(self.input_rules.rules.iter().map(|rule| {
                                             let id = rule.id.clone();
                                             let toggle_id = id.clone();
                                             let delete_id = id.clone();
@@ -3005,11 +3055,11 @@ impl Render for RootView {
                                                     })
                                                 )
                                         })))
-                                        .when(!self.input_json_editing, |panel_content| panel_content.child(
+                                        .when(!self.input_json_editing && !self.input_search_active, |panel_content| panel_content.child(
                                             div().mt_2().text_xs().text_color(muted)
                                                 .child("冲突规则会在保存时拒绝；同一触发词可用于互不重叠的应用范围。匹配优先选择更长的完整触发词。规则会自动保存到本机配置目录。高级 JSON 编辑可修改所有字段；系统级键盘监听仍在开发。")
                                         ))
-                                        .when(!self.input_json_editing, |panel_content| panel_content.child(
+                                        .when(!self.input_json_editing && !self.input_search_active, |panel_content| panel_content.child(
                                             div().mt_2().child(div().id("input-json-edit").px_3().py_2().rounded_md().bg(panel_border).child("编辑全部规则（JSON）")
                                                 .on_click(cx.listener(|this, _, window, cx| { this.begin_input_json_edit(); window.focus(&this.annotation_text_focus, cx); cx.notify(); })))
                                         ))
