@@ -3160,7 +3160,7 @@ impl Render for RootView {
                                             div()
                                                 .text_xs()
                                                 .text_color(muted)
-                                                .child("当前版本支持主显示器全屏、坐标区域、多显示器统一遮罩拖拽选区，也支持枚举并单独捕获任意显示器和应用窗口；跨屏拖拽事件路由仍需在 Windows、macOS、X11 与 Wayland 实机验收，标注编辑器和滚动长截图仍在开发。"),
+                                                .child("当前版本支持主显示器全屏、坐标区域、多显示器统一遮罩拖拽选区，也支持枚举并单独捕获任意显示器和应用窗口；跨屏拖拽事件路由仍需在 Windows、macOS、X11 与 Wayland 实机验收，完整字体属性面板和滚动长截图仍在开发。"),
                                         ),
                                 )
                             })
@@ -3287,7 +3287,7 @@ impl Render for RootView {
                                         })
                                         .child(
                                             div().text_xs().text_color(muted)
-                                                .child("模型尚未自动下载。请将经过来源与 SHA-256 校验的 PP-OCRv6 small 三个模型文件放入上述目录；未安装模型时不会返回伪造结果。")
+                                                .child("应用不内置未经审核的模型文件。请导入经过来源与 SHA-256 校验的 PP-OCRv6 small JSON 清单进行安装；未安装模型时不会返回伪造结果。")
                                         )
                                         .when(self.ocr_document.is_some(), |panel_content| {
                                             let document = self.ocr_document.as_ref().expect("checked above");
