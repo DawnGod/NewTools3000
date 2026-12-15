@@ -420,7 +420,7 @@ pub fn spawn_download(runtime: &CoreRuntime, manager: DownloadManager, id: i64) 
     spawn_download_with_speed_limit(runtime, manager, id, None)
 }
 
-/// Spawn a download with an optional per-task speed limit in bytes per second.
+/// Spawn a download after applying an optional manager-wide aggregate speed limit.
 pub fn spawn_download_with_speed_limit(
     runtime: &CoreRuntime,
     manager: DownloadManager,
