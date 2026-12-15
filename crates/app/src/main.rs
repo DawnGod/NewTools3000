@@ -2619,6 +2619,7 @@ impl RootView {
             enabled: true,
             applications: Vec::new(),
             excluded_applications: Vec::new(),
+            hotkey: None,
         };
         let mut candidate = self.input_rules.clone();
         match candidate.upsert(rule) {
