@@ -740,3 +740,32 @@ fn is_blocked_application(application: &str) -> bool {
     .iter()
     .any(|blocked| name == *blocked || name.starts_with(&format!("{blocked}-")))
 }
+
+
+#[cfg(test)]
+mod portal_tests {
+    use super::{portal_preferred_trigger, portal_shortcut_id};
+
+    #[test]
+    fn preferred_trigger_uses_xdg_modifier_names() {
+        assert_eq!(
+            portal_preferred_trigger("5:M").as_deref(),
+            Some("<Control><Shift>M")
+        );
+        assert_eq!(
+            portal_preferred_trigger("10:SPACE").as_deref(),
+            Some("<Alt>space")
+        );
+        assert_eq!(
+            portal_preferred_trigger("9:F12").as_deref(),
+            Some("<Control><Super>F12")
+        );
+    }
+
+    #[test]
+    fn portal_shortcut_ids_are_stable_and_safe() {
+        assert_eq!(portal_shortcut_id("5:M"), "newtools_5_m");
+        assert_eq!(portal_shortcut_id("5:M"), portal_shortcut_id("5:M"));
+        assert_ne!(portal_shortcut_id("5:M"), portal_shortcut_id("1:M"));
+    }
+}
