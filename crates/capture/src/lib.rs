@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use xcap::{Monitor, Window};
 
 pub mod annotation;
+pub mod long_capture;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MonitorInfo {
