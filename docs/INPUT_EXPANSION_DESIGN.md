@@ -15,6 +15,8 @@ The input enhancement module provides local text expansion and template insertio
 
 The core does not install hooks, inspect windows, or write into other applications. Platform adapters own those operations and must be independently opt-in.
 
+Before forwarding committed text, an adapter must provide an `InputContext` confirming that the focused control is supported and is not a secure field. Unknown focus, secure fields, and unsupported controls fail closed and clear the pending buffer. Adapters must never infer safety merely from a process name.
+
 ## Trigger semantics
 
 - Abbreviation: match the configured suffix when the user enters its configured terminator.
@@ -52,5 +54,5 @@ Implemented in `newtools-input`:
 
 Not yet implemented:
 - Native platform adapters, permission UX, secure-field detection, and per-application identity providers.
-- File-picker-based JSON import; the GPUI page currently provides basic rule actions plus an advanced validated JSON editor.
+- The GPUI page provides basic rule actions, an advanced validated JSON editor, and file-picker-based JSON import/export. A field-by-field form remains a usability improvement.
 - Hotkey selector and manual snippet picker.
