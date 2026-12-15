@@ -58,6 +58,8 @@ struct RootView {
     input_status: String,
     input_json_editing: bool,
     input_json_previous_text_state: Option<AnnotationTextInputState>,
+    input_search_active: bool,
+    input_search_previous_text_state: Option<AnnotationTextInputState>,
     config: AppConfig,
     config_path: String,
     config_status: String,
@@ -901,6 +903,12 @@ impl RootView {
 
     fn annotation_text_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
+        if key.eq_ignore_ascii_case("escape") && self.input_search_active {
+            self.close_input_template_search();
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if key.eq_ignore_ascii_case("escape") && (self.annotation_text_armed || self.annotation_text_move_armed) {
             let was_moving = self.annotation_text_move_armed;
             self.annotation_text_armed = false;
@@ -1842,6 +1850,33 @@ impl RootView {
         });
         self.action_tasks.push(task);
         self.clipboard_status = "正在处理剪贴板操作…".to_owned();
+    }
+
+    fn begin_input_template_search(&mut self) {
+        if self.input_json_editing {
+            self.input_status = "请先退出 JSON 编辑再搜索模板。".to_owned();
+            return;
+        }
+        self.input_search_previous_text_state = self.annotation_text_input.lock().ok().map(|state| state.clone());
+        if let Ok(mut state) = self.annotation_text_input.lock() {
+            state.text.clear();
+            state.selection = 0..0;
+            state.selection_reversed = false;
+            state.marked_range = None;
+            end_text_mouse_selection(&mut state);
+        }
+        self.input_search_active = true;
+        self.input_status = "输入模板名称或内容进行筛选。".to_owned();
+    }
+
+    fn close_input_template_search(&mut self) {
+        self.input_search_active = false;
+        if let Some(previous) = self.input_search_previous_text_state.take() {
+            if let Ok(mut state) = self.annotation_text_input.lock() {
+                *state = previous;
+            }
+        }
+        self.input_status = "已关闭模板搜索。".to_owned();
     }
 
     fn begin_input_json_edit(&mut self) {
@@ -3147,6 +3182,8 @@ fn main() {
                     input_status,
                     input_json_editing: false,
                     input_json_previous_text_state: None,
+                    input_search_active: false,
+                    input_search_previous_text_state: None,
                     config,
                     config_path: config_path.clone(),
                     config_status,
