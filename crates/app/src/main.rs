@@ -56,6 +56,7 @@ struct RootView {
     input_rules: RuleSet,
     input_rule_store: Option<RuleStore>,
     input_status: String,
+    input_json_editing: bool,
     config: AppConfig,
     config_path: String,
     config_status: String,
@@ -1842,6 +1843,47 @@ impl RootView {
         self.clipboard_status = "正在处理剪贴板操作…".to_owned();
     }
 
+    fn begin_input_json_edit(&mut self) {
+        match serde_json::to_string(&self.input_rules) {
+            Ok(json) => {
+                if let Ok(mut state) = self.annotation_text_input.lock() {
+                    state.text = json;
+                    let end = utf16_len(&state.text);
+                    state.selection = end..end;
+                    state.selection_reversed = false;
+                    state.marked_range = None;
+                    end_text_mouse_selection(&mut state);
+                }
+                self.input_json_editing = true;
+                self.input_status = "正在编辑规则 JSON。修改后点击验证并保存；未保存的修改不会覆盖现有规则。".to_owned();
+            }
+            Err(error) => self.input_status = format!("无法生成规则 JSON：{error}"),
+        }
+    }
+
+    fn save_input_json_edit(&mut self) {
+        let json = self.annotation_text_input.lock().map(|state| state.text.clone()).unwrap_or_default();
+        let Some(store) = self.input_rule_store.clone() else {
+            self.input_status = "规则配置目录不可用，无法保存。".to_owned();
+            return;
+        };
+        match store.import_json(&json) {
+            Ok(rules) => {
+                self.input_rules = rules;
+                self.persist_input_rules();
+                if self.input_status.starts_with("规则已保存") {
+                    self.input_json_editing = false;
+                }
+            }
+            Err(error) => self.input_status = format!("JSON 校验失败，原规则未更改：{error}"),
+        }
+    }
+
+    fn cancel_input_json_edit(&mut self) {
+        self.input_json_editing = false;
+        self.input_status = "已取消 JSON 编辑，原规则保持不变。".to_owned();
+    }
+
     fn persist_input_rules(&mut self) {
         self.input_status = match &self.input_rule_store {
             Some(store) => match store.save(&self.input_rules) {
@@ -2744,7 +2786,7 @@ impl Render for RootView {
                                         .child("文本扩展规则")
                                         .child("普通缩写不需要特殊符号；输入完整缩写后按空格或回车才会触发。需要特殊前缀时，可以在规则中自行设置，不会强制使用 /。")
                                         .child(format!("规则数量：{} · {}", self.input_rules.rules.len(), self.input_status))
-                                        .child(
+                                        .when(!self.input_json_editing, |panel_content| panel_content.child(
                                             div().flex().gap_2()
                                                 .child(div().id("input-add-example").px_3().py_2().rounded_md().bg(accent).child("添加邮箱缩写示例")
                                                     .on_click(cx.listener(|this, _, _, cx| { this.add_input_example(); cx.notify(); })))
@@ -2752,12 +2794,37 @@ impl Render for RootView {
                                                     .on_click(cx.listener(|this, _, _, cx| { this.add_input_prefix_example(); cx.notify(); })))
                                                 .child(div().id("input-export-json").px_3().py_2().rounded_md().bg(panel).child("复制规则 JSON")
                                                     .on_click(cx.listener(|this, _, _, cx| { this.copy_input_rules_json(); cx.notify(); })))
-                                        )
-                                        .when(self.input_rules.rules.is_empty(), |panel_content| {
+                                        ))
+                                        .when(self.input_json_editing, |panel_content| {
+                                            let text = self.annotation_text_input.lock().map(|state| state.text.clone()).unwrap_or_default();
+                                            panel_content.child(
+                                                div().mt_3().p_3().rounded_md().bg(background).border_1().border_color(panel_border).gap_2()
+                                                    .child("高级规则 JSON 编辑")
+                                                    .child("可在此编辑全部规则字段，包括触发词、展开文本、结束条件、启用状态、适用应用和排除应用。建议先复制备份；保存前会完整校验，失败不会覆盖当前规则。")
+                                                    .child(div().w_full().min_h(px(56.0)).max_h(px(180.0)).overflow_hidden().p_3().rounded_md().bg(panel).border_1().border_color(panel_border)
+                                                        .track_focus(&self.annotation_text_focus)
+                                                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                                                            window.focus(&this.annotation_text_focus, cx);
+                                                            if let Ok(mut state) = this.annotation_text_input.lock() {
+                                                                let end = utf16_len(&state.text);
+                                                                state.selection = end..end;
+                                                                state.selection_reversed = false;
+                                                            }
+                                                        }))
+                                                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| { this.annotation_text_key_down(event, cx); }))
+                                                        .child(text))
+                                                    .child(div().flex().gap_2()
+                                                        .child(div().id("input-json-save").px_3().py_2().rounded_md().bg(accent).child("验证并保存")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.save_input_json_edit(); cx.notify(); })))
+                                                        .child(div().id("input-json-cancel").px_3().py_2().rounded_md().bg(panel_border).child("取消")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.cancel_input_json_edit(); cx.notify(); }))))
+                                            )
+                                        })
+                                        .when(!self.input_json_editing && self.input_rules.rules.is_empty(), |panel_content| {
                                             panel_content.child(div().p_4().rounded_md().bg(background).text_color(muted)
                                                 .child("暂无规则。添加示例后，可以查看和管理触发方式、应用范围与状态。"))
                                         })
-                                        .children(self.input_rules.rules.iter().map(|rule| {
+                                        .when(!self.input_json_editing, |panel_content| panel_content.children(self.input_rules.rules.iter().map(|rule| {
                                             let id = rule.id.clone();
                                             let toggle_id = id.clone();
                                             let delete_id = id.clone();
@@ -2795,9 +2862,15 @@ impl Render for RootView {
                                                             .on_click(cx.listener(move |this, _, _, cx| { this.toggle_input_trigger_mode(&mode_id); cx.notify(); })))
                                                     })
                                                 )
-                                        }))
-                                        .child(div().mt_2().text_xs().text_color(muted)
-                                            .child("冲突规则会在保存时拒绝；同一触发词可用于互不重叠的应用范围。匹配优先选择更长的完整触发词。规则会自动保存到本机配置目录；可切换缩写/前缀模式和结束条件。完整文本编辑、应用范围编辑及系统级键盘监听仍在开发。"))
+                                        })))
+                                        .when(!self.input_json_editing, |panel_content| panel_content.child(
+                                            div().mt_2().text_xs().text_color(muted)
+                                                .child("冲突规则会在保存时拒绝；同一触发词可用于互不重叠的应用范围。匹配优先选择更长的完整触发词。规则会自动保存到本机配置目录。高级 JSON 编辑可修改所有字段；系统级键盘监听仍在开发。")
+                                        ))
+                                        .when(!self.input_json_editing, |panel_content| panel_content.child(
+                                            div().mt_2().child(div().id("input-json-edit").px_3().py_2().rounded_md().bg(panel_border).child("编辑全部规则（JSON）")
+                                                .on_click(cx.listener(|this, _, window, cx| { this.begin_input_json_edit(); window.focus(&this.annotation_text_focus, cx); cx.notify(); })))
+                                        ))
                                 )
                             })
                             .when(self.page == AppPage::Settings, |content| {
@@ -2965,6 +3038,7 @@ fn main() {
                     input_rules,
                     input_rule_store,
                     input_status,
+                    input_json_editing: false,
                     config,
                     config_path: config_path.clone(),
                     config_status,
