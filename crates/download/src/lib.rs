@@ -2,7 +2,7 @@
 //! Tasks are stored in SQLite and streamed to private partial files. A partial
 //! file is retained on cancellation and atomically moved into place on success.
 
-use std::{fs::{self, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}, time::{Duration, SystemTime, UNIX_EPOCH}};
+use std::{fs::{self, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use newtools_core::{CoreRuntime, TaskHandle};
 use reqwest::blocking::Client;
@@ -41,7 +41,7 @@ pub struct DownloadRecord {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DownloadProgress { pub downloaded_bytes: u64, pub total_bytes: Option<u64> }
+pub struct DownloadProgress { pub downloaded_bytes: u64, pub total_bytes: Option<u64>, pub speed_bytes_per_sec: u64, pub eta_seconds: Option<u64> }
 
 impl DownloadProgress {
     pub fn fraction(self) -> Option<f32> {
@@ -159,7 +159,7 @@ impl DownloadManager {
     }
 
     pub fn run(&self, id: i64, cancelled: impl FnMut() -> bool, progress: impl FnMut(DownloadProgress)) -> Result<DownloadRecord> {
-        self.run_inner(id, None, cancelled, progress)
+        self.run_inner(id, None, None, cancelled, progress)
     }
 
     /// Run a download while enforcing a hard maximum response size before bytes are written.
@@ -171,13 +171,29 @@ impl DownloadManager {
         progress: impl FnMut(DownloadProgress),
     ) -> Result<DownloadRecord> {
         ensure!(max_bytes > 0, "Download size limit must be greater than zero");
-        self.run_inner(id, Some(max_bytes), cancelled, progress)
+        self.run_inner(id, Some(max_bytes), None, cancelled, progress)
+    }
+
+    /// Run a download with an optional per-task hard speed limit in bytes per second.
+    /// A zero limit is rejected; `None` means unlimited.
+    pub fn run_with_speed_limit(
+        &self,
+        id: i64,
+        speed_limit_bytes_per_sec: Option<u64>,
+        cancelled: impl FnMut() -> bool,
+        progress: impl FnMut(DownloadProgress),
+    ) -> Result<DownloadRecord> {
+        if let Some(limit) = speed_limit_bytes_per_sec {
+            ensure!(limit > 0, "Speed limit must be greater than zero");
+        }
+        self.run_inner(id, None, speed_limit_bytes_per_sec, cancelled, progress)
     }
 
     fn run_inner(
         &self,
         id: i64,
         max_bytes: Option<u64>,
+        speed_limit_bytes_per_sec: Option<u64>,
         mut cancelled: impl FnMut() -> bool,
         mut progress: impl FnMut(DownloadProgress),
     ) -> Result<DownloadRecord> {
@@ -189,7 +205,7 @@ impl DownloadManager {
             ensure!(existing <= limit, "Existing partial download exceeds the size limit");
         }
         self.claim_download(id, existing, record.total_bytes)?;
-        let result = self.transfer(&record, &partial, existing, max_bytes, &mut cancelled, &mut progress);
+        let result = self.transfer(&record, &partial, existing, max_bytes, speed_limit_bytes_per_sec, &mut cancelled, &mut progress);
         match result {
             Ok(Transfer::Paused(bytes, total)) => self.set_state(id, DownloadStatus::Paused, bytes, total, None)?,
             Ok(Transfer::Complete(bytes, total)) => {
@@ -209,7 +225,7 @@ impl DownloadManager {
         self.get(id)?.ok_or_else(|| anyhow!("Download disappeared after transfer"))
     }
 
-    fn transfer(&self, record: &DownloadRecord, partial: &Path, existing: u64, max_bytes: Option<u64>, cancelled: &mut impl FnMut() -> bool, progress: &mut impl FnMut(DownloadProgress)) -> Result<Transfer> {
+    fn transfer(&self, record: &DownloadRecord, partial: &Path, existing: u64, max_bytes: Option<u64>, speed_limit_bytes_per_sec: Option<u64>, cancelled: &mut impl FnMut() -> bool, progress: &mut impl FnMut(DownloadProgress)) -> Result<Transfer> {
         let mut request = self.client.get(&record.url);
         if existing > 0 { request = request.header(RANGE, format!("bytes={existing}-")); }
         let mut response = request.send().context("HTTP request failed")?;
@@ -248,6 +264,7 @@ impl DownloadManager {
             OpenOptions::new().create(true).write(true).truncate(true).open(partial)?
         };
         let mut bytes = offset;
+        let transfer_started = Instant::now();
         let mut buffer = vec![0_u8; BUFFER_SIZE];
         loop {
             if cancelled() { file.flush()?; file.sync_all()?; return Ok(Transfer::Paused(bytes, total)); }
@@ -259,7 +276,25 @@ impl DownloadManager {
             }
             file.write_all(&buffer[..count])?;
             bytes = next_bytes;
-            progress(DownloadProgress { downloaded_bytes: bytes, total_bytes: total });
+            if let Some(limit) = speed_limit_bytes_per_sec {
+                let transferred = bytes.saturating_sub(offset);
+                let target_elapsed = Duration::from_secs_f64(transferred as f64 / limit as f64);
+                while transfer_started.elapsed() < target_elapsed {
+                    if cancelled() {
+                        file.flush()?;
+                        file.sync_all()?;
+                        return Ok(Transfer::Paused(bytes, total));
+                    }
+                    let remaining = target_elapsed.saturating_sub(transfer_started.elapsed());
+                    std::thread::sleep(remaining.min(Duration::from_millis(25)));
+                }
+            }
+            let elapsed = transfer_started.elapsed().as_secs_f64().max(0.001);
+            let speed = (bytes.saturating_sub(offset) as f64 / elapsed).round() as u64;
+            let eta_seconds = total.map(|total| total.saturating_sub(bytes))
+                .filter(|remaining| speed > 0)
+                .map(|remaining| remaining.div_ceil(speed));
+            progress(DownloadProgress { downloaded_bytes: bytes, total_bytes: total, speed_bytes_per_sec: speed, eta_seconds });
         }
         file.flush()?; file.sync_all()?;
         if let Some(total) = total { ensure!(bytes == total, "Incomplete response: expected {total} bytes, received {bytes}"); }
@@ -527,7 +562,7 @@ mod tests {
 
     #[test]
     fn unknown_length_has_indeterminate_progress() {
-        assert_eq!(DownloadProgress { downloaded_bytes: 1, total_bytes: None }.fraction(), None);
-        assert_eq!(DownloadProgress { downloaded_bytes: 5, total_bytes: Some(5) }.fraction(), Some(1.0));
+        assert_eq!(DownloadProgress { downloaded_bytes: 1, total_bytes: None, speed_bytes_per_sec: 1, eta_seconds: None }.fraction(), None);
+        assert_eq!(DownloadProgress { downloaded_bytes: 5, total_bytes: Some(5), speed_bytes_per_sec: 5, eta_seconds: Some(0) }.fraction(), Some(1.0));
     }
 }
