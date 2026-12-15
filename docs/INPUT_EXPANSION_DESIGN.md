@@ -53,5 +53,6 @@ Implemented in `newtools-input`:
 Not yet implemented:
 - Native platform adapters and permission UX.
 - Secure-field detection and per-application identity providers.
-- GPUI full rule editor and file-based import.
+- Native platform adapters, permission UX, secure-field detection, and per-application identity providers.
+- File-picker-based JSON import; the GPUI page currently provides basic rule actions plus an advanced validated JSON editor.
 - Hotkey selector and manual snippet picker.
