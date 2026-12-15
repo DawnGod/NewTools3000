@@ -1969,7 +1969,14 @@ impl RootView {
     fn remove_ocr_region(&mut self, index: usize) {
         let Some(document) = self.ocr_document.as_mut() else { return; };
         match document.remove_region(index) {
-            Ok(_) => self.ocr_status = format!("已删除第 {} 条识别文本。", index + 1),
+            Ok(_) => {
+                self.ocr_selected_region = match self.ocr_selected_region {
+                    Some(selected) if selected == index => None,
+                    Some(selected) if selected > index => Some(selected - 1),
+                    selected => selected,
+                };
+                self.ocr_status = format!("已删除第 {} 条识别文本。", index + 1);
+            }
             Err(error) => self.ocr_status = format!("删除识别文本失败：{error}"),
         }
     }
@@ -3595,7 +3602,15 @@ impl Render for RootView {
                                                         .child(div().flex().items_center().justify_between()
                                                             .child(div().text_xs().text_color(muted).child(format!("置信度 {:.1}% · x:{} y:{} · {}×{}", region.confidence * 100.0, region.bounds.x, region.bounds.y, region.bounds.width, region.bounds.height)))
                                                             .child(div().id(format!("ocr-locate-region-{index}")).px_2().py_1().rounded_md().bg(panel).child("定位原图")
-                                                                .on_click(cx.listener(move |this, _, _, cx| { this.ocr_selected_region = Some(index); this.ocr_status = format!("已定位第 {} 条文本区域。", index + 1); cx.notify(); })))
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    this.ocr_selected_region = if this.ocr_selected_region == Some(index) { None } else { Some(index) };
+                                                                    this.ocr_status = if this.ocr_selected_region.is_some() {
+                                                                        format!("已定位第 {} 条文本区域。", index + 1)
+                                                                    } else {
+                                                                        "已取消原图区域定位。".to_owned()
+                                                                    };
+                                                                    cx.notify();
+                                                                })))
                                                             .child(div().id(format!("ocr-copy-region-{index}")).px_2().py_1().rounded_md().bg(panel).child("复制此条")
                                                                 .on_click(cx.listener(move |this, _, _, cx| { this.copy_ocr_region(index); cx.notify(); })))
                                                             .child(div().id(format!("ocr-edit-region-{index}")).px_2().py_1().rounded_md().bg(panel).child("编辑文本")
@@ -4377,6 +4392,7 @@ fn main() {
                                                                 for (order, region) in existing.regions.iter_mut().enumerate() {
                                                                     region.order = order;
                                                                 }
+                                                                view.ocr_selected_region = (replacement_count > 0).then_some(target);
                                                                 view.ocr_status = format!("第 {} 个区域已重新识别，替换为 {} 条文本", target + 1,
                                                                     replacement_count);
                                                             } else {
