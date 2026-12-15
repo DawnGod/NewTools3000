@@ -190,6 +190,23 @@ mod tests {
     }
 
     #[test]
+    fn explicit_hotkey_insertion_does_not_require_ime_commit_detection() {
+        let mut descriptor = safe_descriptor();
+        descriptor.capabilities.committed_text = false;
+        descriptor.capabilities.ime_commit_awareness = false;
+
+        assert!(!descriptor.can_expand());
+        assert!(descriptor.can_insert_hotkeys());
+
+        descriptor.capabilities.secure_field_detection = false;
+        assert!(!descriptor.can_insert_hotkeys());
+
+        descriptor.capabilities.secure_field_detection = true;
+        descriptor.lifecycle = AdapterLifecycle::Stopped;
+        assert!(!descriptor.can_insert_hotkeys());
+    }
+
+    #[test]
     fn incomplete_capabilities_fail_closed() {
         let mut descriptor = safe_descriptor();
         descriptor.capabilities.secure_field_detection = false;
