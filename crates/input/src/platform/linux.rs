@@ -262,11 +262,12 @@ async fn run_wayland_portal(
     loop {
         tokio::select! {
             event = activated.next() => {
-                if let Some(event) = event {
-                    if let Some(chord) = active_shortcuts.get(event.shortcut_id()) {
-                        if state.enabled.load(Ordering::SeqCst) {
-                            insert_for_hotkey(&state, chord);
-                        }
+                let Some(event) = event else {
+                    return Err("XDG Global Shortcuts Portal 事件流已关闭；需要重新启动输入适配器".to_owned());
+                };
+                if let Some(chord) = active_shortcuts.get(event.shortcut_id()) {
+                    if state.enabled.load(Ordering::SeqCst) {
+                        insert_for_hotkey(&state, chord);
                     }
                 }
             }
@@ -341,7 +342,6 @@ async fn run_wayland_portal(
                         }
                     }
                     Err(error) => {
-                        current_fingerprint.clear();
                         if let Ok(mut status) = state.hotkey_status.write() {
                             *status = error;
                         }
