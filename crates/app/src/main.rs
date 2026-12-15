@@ -620,7 +620,7 @@ impl Render for SelectionOverlay {
 }
 
 #[derive(Clone)]
-enum ClipboardAction { Copy(i64), Pin(i64, bool), Favorite(i64, bool), AssignGroup(i64, Option<i64>), Delete(i64), ClearUnpinned, CreateGroup, MergeSelected(Vec<i64>) }
+enum ClipboardAction { Copy(i64), Pin(i64, bool), Favorite(i64, bool), AssignGroup(i64, Option<i64>), DeleteGroup(i64), Delete(i64), ClearUnpinned, CreateGroup, MergeSelected(Vec<i64>) }
 
 #[derive(Clone, Copy)]
 enum RegionAxis { X, Y, Width, Height }
@@ -2175,6 +2175,10 @@ impl RootView {
                         store.assign_group(id, group_id)?;
                         if group_id.is_some() { "已加入分组" } else { "已移出分组" }.to_owned()
                     }
+                    ClipboardAction::DeleteGroup(id) => {
+                        store.delete_group(id)?;
+                        "分组已删除，记录已保留并移至未分组".to_owned()
+                    }
                     ClipboardAction::CreateGroup => {
                         let groups = store.list_groups()?;
                         let mut suffix = groups.len() + 1;
@@ -2205,7 +2209,9 @@ impl RootView {
             };
             context.report_progress(1.0, message);
         });
+        let clear_selection = matches!(&action, ClipboardAction::MergeSelected(_));
         self.action_tasks.push(task);
+        if clear_selection { self.clipboard_selected_ids.clear(); }
         self.clipboard_status = "正在处理剪贴板操作…".to_owned();
     }
 
@@ -3614,8 +3620,15 @@ impl Render for RootView {
                                                     .children(self.clipboard_groups.iter().map(|group| {
                                                         let group_id = group.id;
                                                         let label = group.name.clone();
-                                                        div().id(("clipboard-group-filter", group_id)).px_2().py_1().rounded_md().bg(panel_border).child(label)
-                                                            .on_click(cx.listener(move |this, _, _, cx| { this.clipboard_group_filter = Some(Some(group_id)); cx.notify(); }))
+                                                        div().flex().gap_1()
+                                                            .child(div().id(format!("clipboard-group-filter-{group_id}")).px_2().py_1().rounded_md().bg(panel_border).child(label)
+                                                                .on_click(cx.listener(move |this, _, _, cx| { this.clipboard_group_filter = Some(Some(group_id)); cx.notify(); })))
+                                                            .child(div().id(format!("clipboard-group-delete-{group_id}")).px_2().py_1().rounded_md().bg(panel_border).child("×")
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    this.run_clipboard_action(ClipboardAction::DeleteGroup(group_id));
+                                                                    if this.clipboard_group_filter == Some(Some(group_id)) { this.clipboard_group_filter = None; }
+                                                                    cx.notify();
+                                                                })))
                                                     }))),
                                         )
                                         .when(self.clipboard_search_active, |container| {
@@ -4455,7 +4468,7 @@ fn main() {
                                         view.watch_status = "监听中".to_owned();
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message == "clipboard-captured" => {
-                                        view.watch_status = "监听中 · 已捕获新文本".to_owned();
+                                        view.watch_status = "监听中 · 已捕获新内容".to_owned();
                                         refresh_history = true;
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("clipboard-error:") => {
