@@ -3,7 +3,7 @@ use std::{cell::RefCell, collections::VecDeque, ops::Range, path::PathBuf, rc::R
 use gpui::{Bounds, Pixels, canvas, div, img, px, rgb, rgba, App, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, KeyDownEvent, Render, Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, AnyWindowHandle, WindowHandle, FocusHandle, InputHandler, ShapedLine, TextRun, UTF16Selection, Point as GpuiPoint};
 use gpui::prelude::*;
 use gpui_platform::application;
-use newtools_capture::annotation::{Annotation, AnnotationCanvasTransform, AnnotationDocument, AnnotationEditor, AnnotationTool, TextEmphasis, TextFontFamily};
+use newtools_capture::annotation::{Annotation, AnnotationCanvasTransform, AnnotationDocument, AnnotationEditor, AnnotationTool, TextAlignment, TextEmphasis, TextFontFamily};
 use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, stitch_vertical_capture_files, DesktopPoint, DesktopSelectionSession, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
 use newtools_clipboard::{ClipboardEntry, ClipboardStore, get_clipboard_text, set_clipboard_text, watch_clipboard_with_callback};
 use newtools_download::{DownloadManager, DownloadRecord, DownloadStatus, spawn_download};
@@ -132,6 +132,8 @@ struct RootView {
     annotation_text_bold: bool,
     annotation_text_italic: bool,
     annotation_text_font_family: TextFontFamily,
+    annotation_text_letter_spacing: i16,
+    annotation_text_alignment: TextAlignment,
     capturable_windows: Vec<WindowInfo>,
     window_status: String,
     capturable_monitors: Vec<MonitorInfo>,
@@ -643,6 +645,8 @@ impl RootView {
         self.annotation_text_bold = false;
         self.annotation_text_italic = false;
         self.annotation_text_font_family = TextFontFamily::SansSerif;
+        self.annotation_text_letter_spacing = 0;
+        self.annotation_text_alignment = TextAlignment::Left;
         let Some(path) = self.latest_capture_path.as_ref().map(|path| path.as_ref().to_path_buf()) else {
             self.annotation_status = "请先完成一张截图，再打开标注编辑器".to_owned();
             return;
@@ -714,12 +718,12 @@ impl RootView {
             let editor = state.as_ref()?;
             match editor.document().operations().get(index)? {
                 Annotation::Text { x, y, text, font_size, max_width, color, bold, italic, font_family } => {
-                    Some((*x, *y, text.clone(), *font_size, *max_width, *color, *bold, *italic, *font_family))
+                    Some((*x, *y, text.clone(), *font_size, *max_width, *color, *bold, *italic, *font_family, *letter_spacing, *alignment))
                 }
                 _ => None,
             }
         });
-        let Some((x, y, text, font_size, max_width, color, bold, italic, font_family)) = selected else {
+        let Some((x, y, text, font_size, max_width, color, bold, italic, font_family, letter_spacing, alignment)) = selected else {
             self.annotation_selected_text = None;
             self.annotation_text_position = None;
             self.annotation_text_bold = false;
@@ -738,6 +742,8 @@ impl RootView {
         self.annotation_text_bold = bold;
         self.annotation_text_italic = italic;
         self.annotation_text_font_family = font_family;
+        self.annotation_text_letter_spacing = letter_spacing;
+        self.annotation_text_alignment = alignment;
         if let Ok(mut input) = self.annotation_text_input.lock() {
             input.text = text;
             let end = utf16_len(&input.text);
@@ -780,7 +786,7 @@ impl RootView {
                 let color = editor.color();
                 editor.update_text_annotation_with_style(
                     index, text, self.annotation_text_font_size, width, color,
-                    TextEmphasis { bold: self.annotation_text_bold, italic: self.annotation_text_italic, font_family: self.annotation_text_font_family },
+                    TextEmphasis { bold: self.annotation_text_bold, italic: self.annotation_text_italic, font_family: self.annotation_text_font_family, letter_spacing: self.annotation_text_letter_spacing, alignment: self.annotation_text_alignment },
                 )?;
                 Ok(width)
             });
@@ -1234,6 +1240,8 @@ impl RootView {
                             bold: self.annotation_text_bold,
                             italic: self.annotation_text_italic,
                             font_family: self.annotation_text_font_family,
+                            letter_spacing: self.annotation_text_letter_spacing,
+                            alignment: self.annotation_text_alignment,
                         },
                     )?;
                     Ok(index)
@@ -3947,6 +3955,8 @@ fn main() {
                     annotation_text_bold: false,
                     annotation_text_italic: false,
                     annotation_text_font_family: TextFontFamily::SansSerif,
+                    annotation_text_letter_spacing: 0,
+                    annotation_text_alignment: TextAlignment::Left,
                     capturable_windows: Vec::new(),
                     window_status: "尚未刷新窗口列表".to_owned(),
                     capturable_monitors: Vec::new(),
