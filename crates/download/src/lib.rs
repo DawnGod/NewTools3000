@@ -65,14 +65,10 @@ impl DownloadManager {
         let client = Client::builder().connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(60))
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                let started_with_https = attempt.previous().first()
-                    .is_some_and(|previous| previous.scheme() == "https");
-                if attempt.previous().len() >= 10
-                    || (started_with_https && attempt.url().scheme() != "https")
-                {
-                    attempt.stop()
-                } else {
+                if redirect_allowed(attempt.previous(), attempt.url()) {
                     attempt.follow()
+                } else {
+                    attempt.stop()
                 }
             }))
             .user_agent(concat!("NewTools3000/", env!("CARGO_PKG_VERSION"))).build()?;
@@ -256,6 +252,12 @@ impl DownloadManager {
 
 enum Transfer { Complete(u64, Option<u64>), Paused(u64, Option<u64>) }
 
+fn redirect_allowed(previous: &[Url], next: &Url) -> bool {
+    previous.len() < 10
+        && (!previous.first().is_some_and(|url| url.scheme() == "https")
+            || next.scheme() == "https")
+}
+
 fn map_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadRecord> {
     let status: String = row.get(4)?;
     let destination: String = row.get(3)?;
@@ -347,6 +349,17 @@ pub fn spawn_download(runtime: &CoreRuntime, manager: DownloadManager, id: i64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn https_redirects_cannot_downgrade_to_http() {
+        let https = Url::parse("https://example.com/file").unwrap();
+        let https_cdn = Url::parse("https://cdn.example.com/file").unwrap();
+        let http = Url::parse("http://cdn.example.com/file").unwrap();
+        assert!(redirect_allowed(std::slice::from_ref(&https), &https_cdn));
+        assert!(!redirect_allowed(std::slice::from_ref(&https), &http));
+        assert!(redirect_allowed(&[http.clone()], &https_cdn));
+        assert!(!redirect_allowed(&vec![https.clone(); 10], &https_cdn));
+    }
 
     #[test]
     fn only_http_schemes_are_supported() {
