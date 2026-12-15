@@ -2812,7 +2812,12 @@ impl Render for RootView {
                                                             }
                                                         }))
                                                         .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| { this.annotation_text_key_down(event, cx); }))
-                                                        .child(text))
+                                                        .child(text)
+                                                        .child({
+                                                            let bounds = self.annotation_text_input_bounds.clone();
+                                                            canvas(move |rect, _, _| { *bounds.borrow_mut() = Some(rect); }, |_, _, _, _| {})
+                                                                .absolute().top_0().left_0().size_full()
+                                                        }))
                                                     .child(div().flex().gap_2()
                                                         .child(div().id("input-json-save").px_3().py_2().rounded_md().bg(accent).child("验证并保存")
                                                             .on_click(cx.listener(|this, _, _, cx| { this.save_input_json_edit(); cx.notify(); })))
