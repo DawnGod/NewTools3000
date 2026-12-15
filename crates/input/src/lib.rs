@@ -47,6 +47,9 @@ pub enum RuleError {
     PrefixMustBeNonEmpty(String),
     HotkeyMustHaveNoTextTrigger(String),
     ManualMustHaveNoTextTrigger(String),
+    TooManyRules(usize),
+    FieldTooLong { field: &'static str, max: usize },
+    InvalidControlCharacter { field: &'static str },
 }
 
 impl std::fmt::Display for RuleError {
@@ -62,6 +65,9 @@ impl std::fmt::Display for RuleError {
             Self::PrefixMustBeNonEmpty(id) => write!(f, "前缀触发规则 {id} 必须配置前缀"),
             Self::HotkeyMustHaveNoTextTrigger(id) => write!(f, "快捷键规则 {id} 不应配置文本触发词"),
             Self::ManualMustHaveNoTextTrigger(id) => write!(f, "手动规则 {id} 不应配置文本触发词"),
+            Self::TooManyRules(count) => write!(f, "规则数量 {count} 超出上限 1000"),
+            Self::FieldTooLong { field, max } => write!(f, "{field} 超出长度上限 {max}"),
+            Self::InvalidControlCharacter { field } => write!(f, "{field} 包含不允许的控制字符"),
         }
     }
 }
@@ -82,10 +88,27 @@ pub struct RuleSet {
 
 impl RuleSet {
     pub fn validate(&self) -> Result<(), RuleError> {
+        if self.rules.len() > 1000 {
+            return Err(RuleError::TooManyRules(self.rules.len()));
+        }
         let mut ids = HashSet::new();
         for rule in &self.rules {
             if rule.id.trim().is_empty() { return Err(RuleError::EmptyId); }
             if rule.name.trim().is_empty() { return Err(RuleError::EmptyName); }
+            for (field, value, max) in [
+                ("规则 ID", rule.id.as_str(), 128usize),
+                ("规则名称", rule.name.as_str(), 256usize),
+                ("触发内容", rule.trigger.as_str(), 256usize),
+                ("展开内容", rule.replacement.as_str(), 65_536usize),
+            ] {
+                if value.len() > max { return Err(RuleError::FieldTooLong { field, max }); }
+                if value.chars().any(|ch| ch == '\0' || (ch.is_control() && ch != '\n' && ch != '\r' && ch != '\t')) {
+                    return Err(RuleError::InvalidControlCharacter { field });
+                }
+            }
+            if rule.applications.len() > 128 || rule.excluded_applications.len() > 128 {
+                return Err(RuleError::FieldTooLong { field: "应用范围列表", max: 128 });
+            }
             if !ids.insert(rule.id.as_str()) { return Err(RuleError::DuplicateId(rule.id.clone())); }
             match rule.mode {
                 TriggerMode::Abbreviation => {
@@ -423,6 +446,17 @@ mod tests {
         let set = RuleSet { rules: vec![rule("one", ";;mail", TriggerMode::Prefix)] };
         assert!(set.match_text(";;mail", Some('\n'), None).is_some());
         assert!(set.match_text("/mail", Some('\n'), None).is_none());
+    }
+
+    #[test]
+    fn validation_rejects_oversized_and_control_character_fields() {
+        let mut oversized = rule("a", "x", TriggerMode::Abbreviation);
+        oversized.replacement = "x".repeat(65_537);
+        assert!(matches!(RuleSet { rules: vec![oversized] }.validate(), Err(RuleError::FieldTooLong { .. })));
+
+        let mut invalid = rule("b", "x", TriggerMode::Abbreviation);
+        invalid.trigger = "x\u{0007}".into();
+        assert!(matches!(RuleSet { rules: vec![invalid] }.validate(), Err(RuleError::InvalidControlCharacter { .. })));
     }
 
     #[test]
