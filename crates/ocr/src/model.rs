@@ -363,8 +363,8 @@ mod tests {
 
     fn manifest() -> OcrModelBundleManifest {
         OcrModelBundleManifest {
-            id: "pp-ocr-v6-small".into(),
-            version: "1.0.0".into(),
+            id: crate::PP_OCR_V6_SMALL_MODEL_ID.into(),
+            version: crate::PP_OCR_V6_SMALL_MODEL_VERSION.into(),
             detection: artifact("det.mnn", b"detection-model"),
             recognition: artifact("rec.mnn", b"recognition-model"),
             charset: artifact("charset.txt", b"character-dictionary"),
@@ -378,6 +378,19 @@ mod tests {
             "charset.txt" => b"character-dictionary",
             _ => unreachable!(),
         }
+    }
+
+    #[test]
+    fn pp_ocr_v6_small_manifest_uses_the_application_model_identity() {
+        let value = manifest();
+        assert_eq!(value.id, crate::PP_OCR_V6_SMALL_MODEL_ID);
+        assert_eq!(value.version, crate::PP_OCR_V6_SMALL_MODEL_VERSION);
+        assert_eq!(
+            value.install_directory("models/ocr"),
+            std::path::Path::new("models/ocr")
+                .join(crate::PP_OCR_V6_SMALL_MODEL_ID)
+                .join(crate::PP_OCR_V6_SMALL_MODEL_VERSION)
+        );
     }
 
     #[test]
