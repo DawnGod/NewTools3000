@@ -348,7 +348,7 @@ impl InputSession {
         &self.buffer
     }
 
-    pub fn handle_event(
+    pub(crate) fn handle_event(
         &mut self,
         event: InputEvent,
         rules: &RuleSet,
@@ -397,7 +397,7 @@ impl InputSession {
 
     /// Process text that has already been committed by the platform text-input
     /// system. IME adapters must call this only after composition commit.
-    pub fn committed_text(
+    fn committed_text(
         &mut self,
         text: &str,
         rules: &RuleSet,
