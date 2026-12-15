@@ -18,9 +18,9 @@ use crate::{
 use uiautomation::{
     events::{UIEventHandler, UIEventType},
     patterns::{
-        TextPatternRangeEndpoint, TextUnit, UITextEditPattern, UITextPattern, UIValuePattern,
+        UITextEditPattern, UITextPattern, UIValuePattern,
     },
-    types::TreeScope,
+    types::{TextPatternRangeEndpoint, TextUnit, TreeScope},
     UIAutomation, UIElement,
 };
 use windows_sys::Win32::{
@@ -320,13 +320,120 @@ fn process_text_edit_event(sender: &UIElement, state: &Arc<SharedState>) {
 
     let previous = {
         let Ok(mut snapshots) = state.snapshots.lock() else { return; };
+        let previous = snapshots.get(&control_id).cloned();
         snapshots.insert(control_id.clone(), Snapshot { text: document.clone(), caret_utf16 });
-        snapshots.get(&control_id).cloned()
+        previous
     };
-    // The snapshot above is the current one; retrieve the prior one separately
-    // from the event baseline stored below.
     let Some(previous) = previous else { return; };
-    let _ = previous;
+    let Some(inserted) = inserted_text_at_caret(
+        &previous.text,
+        previous.caret_utf16,
+        &document,
+        caret_utf16,
+    ) else {
+        if let Ok(mut session) = state.session.lock() {
+            session.handle_event_with_context(InputEvent::FocusChanged, &RuleSet::default(), &context);
+        }
+        return;
+    };
+
+    let rules = match state.rules.read() {
+        Ok(rules) => rules.clone(),
+        Err(_) => return,
+    };
+    let replacements = {
+        let Ok(mut session) = state.session.lock() else { return; };
+        session.committed_text_with_context(&inserted, &rules, &context)
+    };
+    if replacements.is_empty() { return; }
+    let Some(resolved) = resolve_replacements_for_context(&inserted, &replacements, &context) else {
+        if let Ok(mut session) = state.session.lock() {
+            session.handle_event_with_context(InputEvent::ReplacementFailed, &rules, &context);
+        }
+        return;
+    };
+
+    let event_start_utf16 = previous.caret_utf16;
+    let mut updated_document = document.clone();
+    let mut caret_adjustment: isize = 0;
+    for replacement in &resolved {
+        let absolute_start = event_start_utf16.checked_add(replacement.range_utf16.start);
+        let absolute_end = event_start_utf16.checked_add(replacement.range_utf16.end);
+        let (Some(absolute_start), Some(absolute_end)) = (absolute_start, absolute_end) else {
+            reset_after_replacement_failure(state, &control_id, &rules, &context);
+            return;
+        };
+        let Some(start_byte) = utf16_offset_to_byte(&updated_document, absolute_start) else {
+            reset_after_replacement_failure(state, &control_id, &rules, &context);
+            return;
+        };
+        let Some(end_byte) = utf16_offset_to_byte(&updated_document, absolute_end) else {
+            reset_after_replacement_failure(state, &control_id, &rules, &context);
+            return;
+        };
+        if start_byte > end_byte {
+            reset_after_replacement_failure(state, &control_id, &rules, &context);
+            return;
+        }
+        updated_document.replace_range(start_byte..end_byte, &replacement.insert_text);
+        caret_adjustment += replacement.insert_text.encode_utf16().count() as isize
+            - replacement.range_utf16.len() as isize;
+    }
+
+    let new_caret_utf16 = (caret_utf16 as isize + caret_adjustment).max(0) as usize;
+    state.replacing.store(true, Ordering::SeqCst);
+    let write_result = value.set_value(&updated_document)
+        .and_then(|_| restore_caret(&text, &updated_document, new_caret_utf16));
+    state.replacing.store(false, Ordering::SeqCst);
+    if write_result.is_err() {
+        reset_after_replacement_failure(state, &control_id, &rules, &context);
+        return;
+    }
+    let Some(caret_byte) = utf16_offset_to_byte(&updated_document, new_caret_utf16) else {
+        reset_after_replacement_failure(state, &control_id, &rules, &context);
+        return;
+    };
+    if let Ok(mut snapshots) = state.snapshots.lock() {
+        snapshots.insert(control_id, Snapshot {
+            text: updated_document.clone(),
+            caret_utf16: updated_document[..caret_byte].encode_utf16().count(),
+        });
+    }
+}
+
+fn reset_after_replacement_failure(
+    state: &SharedState,
+    control_id: &str,
+    rules: &RuleSet,
+    context: &InputContext,
+) {
+    if let Ok(mut session) = state.session.lock() {
+        session.handle_event_with_context(InputEvent::ReplacementFailed, rules, context);
+    }
+    if let Ok(mut snapshots) = state.snapshots.lock() {
+        snapshots.remove(control_id);
+    }
+}
+
+fn restore_caret(
+    text_pattern: &UITextPattern,
+    updated_document: &str,
+    caret_utf16: usize,
+) -> uiautomation::Result<()> {
+    let caret_byte = utf16_offset_to_byte(updated_document, caret_utf16)
+        .ok_or_else(|| uiautomation::Error::from("Caret offset is not a UTF-16 boundary"))?;
+    let character_offset = updated_document[..caret_byte].chars().count() as i32;
+    let total_characters = updated_document.chars().count() as i32;
+    let remaining = total_characters.saturating_sub(character_offset);
+    let mut caret = text_pattern.get_document_range()?;
+    caret.move_endpoint_by_unit(TextPatternRangeEndpoint::End, TextUnit::Character, -remaining)?;
+    let collapsed = caret.clone();
+    caret.move_endpoint_by_range(
+        TextPatternRangeEndpoint::Start,
+        &collapsed,
+        TextPatternRangeEndpoint::End,
+    )?;
+    caret.select()
 }
 
 fn process_application_id(pid: u32) -> Option<String> {
@@ -371,4 +478,25 @@ fn inserted_text_at_caret(
     }
     let inserted = &new_prefix[old_prefix.len()..];
     (!inserted.is_empty()).then(|| inserted.to_owned())
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn committed_insert_detection_requires_pure_insertion_at_old_caret() {
+        assert_eq!(
+            inserted_text_at_caret("hello", 5, "hello world", 11).as_deref(),
+            Some(" world")
+        );
+        assert_eq!(
+            inserted_text_at_caret("abXYcd", 2, "abZZXYcd", 4).as_deref(),
+            Some("ZZ")
+        );
+        assert!(inserted_text_at_caret("hello", 5, "hell", 4).is_none());
+        assert!(inserted_text_at_caret("hello", 5, "hello!", 6).is_some());
+        assert!(inserted_text_at_caret("😀", 1, "😀x", 3).is_none());
+    }
 }
