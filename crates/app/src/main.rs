@@ -4119,61 +4119,86 @@ fn main() {
                                         view.capture_status = format!("截图失败：{}", message.trim_start_matches("selection-capture-error:"));
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("long-capture-frame-success:") => {
-                                        if let Some(handle) = view.main_window_handle.take() {
-                                            let _ = handle.update(cx, |_, window, _| window.activate_window());
-                                        }
                                         let payload = message.trim_start_matches("long-capture-frame-success:");
                                         match serde_json::from_str::<serde_json::Value>(payload) {
                                             Ok(value) => {
-                                                if let Some(path) = value.get("path").and_then(|v| v.as_str()) {
-                                                    if view.long_capture_active {
-                                                        view.long_capture_frames.push(PathBuf::from(path));
-                                                    } else {
-                                                        let stale = PathBuf::from(path);
-                                                        let _ = view.runtime.spawn("long-capture-stale-frame-cleanup", move |_| { let _ = std::fs::remove_file(stale); });
+                                                let generation = value.get("generation").and_then(|v| v.as_u64()).unwrap_or(u64::MAX);
+                                                if generation == view.long_capture_generation && view.long_capture_active {
+                                                    if let Some(handle) = view.main_window_handle.take() {
+                                                        let _ = handle.update(cx, |_, window, _| window.activate_window());
                                                     }
-                                                    let width = value.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
-                                                    let height = value.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
-                                                    view.long_capture_status = format!("已采集 {} 帧 · 最近一帧 {}×{}；滚动页面后继续采集", view.long_capture_frames.len(), width, height);
-                                                } else {
-                                                    view.long_capture_status = "长截图帧数据缺少文件路径".to_owned();
+                                                    if let Some(path) = value.get("path").and_then(|v| v.as_str()) {
+                                                        view.long_capture_frames.push(PathBuf::from(path));
+                                                        let width = value.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
+                                                        let height = value.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
+                                                        view.long_capture_status = format!("已采集 {} 帧 · 最近一帧 {}×{}；滚动页面后继续采集", view.long_capture_frames.len(), width, height);
+                                                    } else {
+                                                        view.long_capture_status = "长截图帧数据缺少文件路径".to_owned();
+                                                    }
+                                                } else if let Some(path) = value.get("path").and_then(|v| v.as_str()) {
+                                                    let stale = PathBuf::from(path);
+                                                    let _ = view.runtime.spawn("long-capture-stale-frame-cleanup", move |_| { let _ = std::fs::remove_file(stale); });
                                                 }
                                             }
                                             Err(error) => view.long_capture_status = format!("解析长截图帧失败：{error}"),
                                         }
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("long-capture-frame-error:") => {
-                                        if let Some(handle) = view.main_window_handle.take() {
-                                            let _ = handle.update(cx, |_, window, _| window.activate_window());
+                                        let payload = message.trim_start_matches("long-capture-frame-error:");
+                                        if let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) {
+                                            let generation = value.get("generation").and_then(|v| v.as_u64()).unwrap_or(u64::MAX);
+                                            if generation == view.long_capture_generation {
+                                                if let Some(handle) = view.main_window_handle.take() {
+                                                    let _ = handle.update(cx, |_, window, _| window.activate_window());
+                                                }
+                                                let error = value.get("error").and_then(|v| v.as_str()).unwrap_or("未知错误");
+                                                view.long_capture_status = format!("采集长截图帧失败：{error}");
+                                                if view.long_capture_frames.is_empty() { view.long_capture_active = false; }
+                                            }
                                         }
-                                        view.long_capture_status = format!("采集长截图帧失败：{}", message.trim_start_matches("long-capture-frame-error:"));
-                                        if view.long_capture_frames.is_empty() { view.long_capture_active = false; }
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("long-capture-finish-success:") => {
                                         let payload = message.trim_start_matches("long-capture-finish-success:");
                                         match serde_json::from_str::<serde_json::Value>(payload) {
                                             Ok(value) => {
-                                                if let Some(path) = value.get("path").and_then(|v| v.as_str()) {
-                                                    let width = value.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
-                                                    let height = value.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
-                                                    view.reset_annotation_for_new_capture();
-                                                    view.reset_ocr_for_new_capture();
-                                                    view.latest_capture_path = Some(PathBuf::from(path).into());
-                                                    view.long_capture_frames.clear();
-                                                    view.long_capture_active = false;
-                                                    view.long_capture_stitching = false;
-                                                    view.long_capture_status = format!("长截图完成：{width}×{height}");
-                                                    view.capture_status = format!("长截图已保存：{path}");
-                                                } else {
-                                                    view.long_capture_status = "拼接结果缺少文件路径".to_owned();
+                                                let generation = value.get("generation").and_then(|v| v.as_u64()).unwrap_or(u64::MAX);
+                                                if generation == view.long_capture_generation {
+                                                    if let Some(path) = value.get("path").and_then(|v| v.as_str()) {
+                                                        let width = value.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
+                                                        let height = value.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
+                                                        view.reset_annotation_for_new_capture();
+                                                        view.reset_ocr_for_new_capture();
+                                                        view.latest_capture_path = Some(PathBuf::from(path).into());
+                                                        view.long_capture_frames.clear();
+                                                        view.long_capture_active = false;
+                                                        view.long_capture_stitching = false;
+                                                        view.long_capture_status = format!("长截图完成：{width}×{height}");
+                                                        view.capture_status = format!("长截图已保存：{path}");
+                                                    } else {
+                                                        view.long_capture_stitching = false;
+                                                        view.long_capture_status = "拼接结果缺少文件路径".to_owned();
+                                                    }
+                                                } else if let Some(path) = value.get("path").and_then(|v| v.as_str()) {
+                                                    let stale = PathBuf::from(path);
+                                                    let _ = view.runtime.spawn("long-capture-stale-output-cleanup", move |_| { let _ = std::fs::remove_file(stale); });
                                                 }
                                             }
-                                            Err(error) => view.long_capture_status = format!("解析拼接结果失败：{error}"),
+                                            Err(error) => {
+                                                view.long_capture_stitching = false;
+                                                view.long_capture_status = format!("解析拼接结果失败：{error}");
+                                            }
                                         }
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("long-capture-finish-error:") => {
-                                        view.long_capture_stitching = false;
-                                        view.long_capture_status = format!("长截图拼接失败，原始帧已保留，可调整滚动位置后重试或取消：{}", message.trim_start_matches("long-capture-finish-error:"));
+                                        let payload = message.trim_start_matches("long-capture-finish-error:");
+                                        if let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) {
+                                            let generation = value.get("generation").and_then(|v| v.as_u64()).unwrap_or(u64::MAX);
+                                            if generation == view.long_capture_generation {
+                                                view.long_capture_stitching = false;
+                                                let error = value.get("error").and_then(|v| v.as_str()).unwrap_or("未知错误");
+                                                view.long_capture_status = format!("长截图拼接失败，原始帧已保留，可调整滚动位置后重试或取消：{error}");
+                                            }
+                                        }
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("capture-success:") => {
                                         let details = message.trim_start_matches("capture-success:");
