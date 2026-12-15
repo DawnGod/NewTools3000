@@ -93,6 +93,27 @@ mod model_file_tests {
     use super::*;
 
     #[test]
+    fn ocr_document_supports_safe_text_edits_and_removal() {
+        let mut document = OcrDocument {
+            image_width: 100,
+            image_height: 80,
+            regions: vec![
+                OcrTextRegion { order: 0, text: "hello".into(), confidence: 0.9, bounds: ImageRect { x: 1, y: 2, width: 10, height: 5 } },
+                OcrTextRegion { order: 1, text: "world".into(), confidence: 0.8, bounds: ImageRect { x: 20, y: 2, width: 10, height: 5 } },
+            ],
+        };
+        document.update_region_text(0, "你好").unwrap();
+        assert_eq!(document.plain_text(), "你好\nworld");
+        assert!(document.update_region_text(0, "  ").is_err());
+        assert!(document.update_region_text(0, "bad\0text").is_err());
+        assert!(document.update_region_text(0, "x".repeat(65_537)).is_err());
+        let removed = document.remove_region(1).unwrap();
+        assert_eq!(removed.text, "world");
+        assert_eq!(document.regions.len(), 1);
+        assert!(document.remove_region(1).is_err());
+    }
+
+    #[test]
     fn validates_only_regular_nonempty_model_files() {
         let directory = tempfile::tempdir().unwrap();
         let detection = directory.path().join("det.mnn");
@@ -156,6 +177,33 @@ pub struct OcrDocument {
     pub image_height: u32,
     pub regions: Vec<OcrTextRegion>,
 }
+
+impl OcrDocument {
+    /// Update one recognized text region without changing its source geometry.
+    pub fn update_region_text(&mut self, index: usize, text: impl Into<String>) -> Result<()> {
+        let text = text.into();
+        ensure!(!text.trim().is_empty(), "OCR text cannot be empty");
+        ensure!(text.len() <= 65_536, "OCR text exceeds the 64 KiB limit");
+        ensure!(!text.contains('\0'), "OCR text cannot contain NUL characters");
+        let region = self.regions.get_mut(index).context("OCR text region does not exist")?;
+        region.text = text;
+        Ok(())
+    }
+
+    /// Remove a recognized text region from the editable result document.
+    pub fn remove_region(&mut self, index: usize) -> Result<OcrTextRegion> {
+        ensure!(index < self.regions.len(), "OCR text region does not exist");
+        let removed = self.regions.remove(index);
+        for (order, region) in self.regions.iter_mut().enumerate() { region.order = order; }
+        Ok(removed)
+    }
+
+    /// Combine the current, possibly edited region text in display order.
+    pub fn plain_text(&self) -> String {
+        self.regions.iter().map(|region| region.text.as_str()).collect::<Vec<_>>().join("\n")
+    }
+}
+
 
 /// A cancellable background OCR task.
 ///

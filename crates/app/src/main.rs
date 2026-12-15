@@ -29,6 +29,7 @@ enum InputRuleField {
     Replacement,
     Applications,
     ExcludedApplications,
+    OcrText,
 }
 
 impl InputRuleField {
@@ -39,6 +40,7 @@ impl InputRuleField {
             Self::Replacement => "展开内容",
             Self::Applications => "适用应用（每行一个）",
             Self::ExcludedApplications => "排除应用（每行一个）",
+            Self::OcrText => "OCR 识别文本",
         }
     }
 }
@@ -1792,9 +1794,17 @@ impl RootView {
         self.ocr_task = Some(task);
     }
 
+    fn remove_ocr_region(&mut self, index: usize) {
+        let Some(document) = self.ocr_document.as_mut() else { return; };
+        match document.remove_region(index) {
+            Ok(_) => self.ocr_status = format!("已删除第 {} 条识别文本。", index + 1),
+            Err(error) => self.ocr_status = format!("删除识别文本失败：{error}"),
+        }
+    }
+
     fn copy_ocr_text(&mut self) {
         let Some(document) = self.ocr_document.as_ref() else { return; };
-        let text = document.regions.iter().map(|region| region.text.as_str()).collect::<Vec<_>>().join("\n");
+        let text = document.plain_text();
         if text.is_empty() {
             self.ocr_status = "没有可复制的识别文本。".to_owned();
             return;
@@ -1828,7 +1838,7 @@ impl RootView {
             self.ocr_status = "找不到本次识别对应的图片路径。".to_owned();
             return;
         };
-        let text = document.regions.iter().map(|region| region.text.as_str()).collect::<Vec<_>>().join("\n");
+        let text = document.plain_text();
         if text.trim().is_empty() {
             self.ocr_status = "没有可导出的识别文本。".to_owned();
             return;
@@ -1941,6 +1951,28 @@ impl RootView {
     }
 
     fn begin_input_rule_field_edit(&mut self, id: &str, field: InputRuleField) {
+        if field == InputRuleField::OcrText {
+            let Ok(index) = id.parse::<usize>() else {
+                self.ocr_status = "无效的 OCR 文本区域索引。".to_owned();
+                return;
+            };
+            let Some(region) = self.ocr_document.as_ref().and_then(|document| document.regions.get(index)) else {
+                self.ocr_status = "该 OCR 文本区域已不存在。".to_owned();
+                return;
+            };
+            self.input_field_previous_text_state = self.annotation_text_input.lock().ok().map(|state| state.clone());
+            if let Ok(mut state) = self.annotation_text_input.lock() {
+                state.text = region.text.clone();
+                let end = utf16_len(&state.text);
+                state.selection = end..end;
+                state.selection_reversed = false;
+                state.marked_range = None;
+                end_text_mouse_selection(&mut state);
+            }
+            self.input_field_editing = Some((id.to_owned(), field));
+            self.ocr_status = format!("正在编辑第 {} 条识别文本", index + 1);
+            return;
+        }
         if self.input_json_editing || self.input_search_active {
             self.input_status = "请先关闭当前编辑界面。".to_owned();
             return;
@@ -1959,6 +1991,7 @@ impl RootView {
             InputRuleField::Replacement => rule.replacement.clone(),
             InputRuleField::Applications => rule.applications.join("\n"),
             InputRuleField::ExcludedApplications => rule.excluded_applications.join("\n"),
+            InputRuleField::OcrText => unreachable!("OCR text editing is handled before rule lookup"),
         };
         self.input_field_previous_text_state = self.annotation_text_input.lock().ok().map(|state| state.clone());
         if let Ok(mut state) = self.annotation_text_input.lock() {
@@ -1976,6 +2009,24 @@ impl RootView {
     fn save_input_rule_field_edit(&mut self) {
         let Some((id, field)) = self.input_field_editing.clone() else { return; };
         let value = self.annotation_text_input.lock().map(|state| state.text.clone()).unwrap_or_default();
+        if field == InputRuleField::OcrText {
+            let Ok(index) = id.parse::<usize>() else {
+                self.ocr_status = "无效的 OCR 文本区域索引。".to_owned();
+                return;
+            };
+            let Some(document) = self.ocr_document.as_mut() else {
+                self.ocr_status = "OCR 结果已清空，无法保存。".to_owned();
+                return;
+            };
+            if let Err(error) = document.update_region_text(index, value) {
+                self.ocr_status = format!("保存识别文本失败：{error}");
+                return;
+            }
+            self.input_field_editing = None;
+            self.restore_input_rule_field_text_state();
+            self.ocr_status = "识别文本已更新；复制和导出将使用修改后的内容。".to_owned();
+            return;
+        }
         let Some(mut rule) = self.input_rules.get(&id).cloned() else {
             self.input_status = "规则已不存在，无法保存。".to_owned();
             return;
@@ -1986,6 +2037,7 @@ impl RootView {
             InputRuleField::Replacement => rule.replacement = value,
             InputRuleField::Applications => rule.applications = value.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect(),
             InputRuleField::ExcludedApplications => rule.excluded_applications = value.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect(),
+            InputRuleField::OcrText => unreachable!("OCR text editing is handled before rule lookup"),
         }
         let mut candidate = self.input_rules.clone();
         if let Err(error) = candidate.upsert(rule) {
@@ -3173,6 +3225,33 @@ impl Render for RootView {
                                             let document = self.ocr_document.as_ref().expect("checked above");
                                             panel_content
                                                 .child(format!("识别完成：{}×{}，{} 条文本", document.image_width, document.image_height, document.regions.len()))
+                                                .when(self.input_field_editing.as_ref().is_some_and(|(_, field)| *field == InputRuleField::OcrText), |panel| {
+                                                    let text = self.annotation_text_input.lock().map(|state| state.text.clone()).unwrap_or_default();
+                                                    panel.child(div().p_3().rounded_md().bg(background).border_1().border_color(panel_border).gap_2()
+                                                        .child("编辑识别文本")
+                                                        .child(div().w_full().min_h(px(120.0)).p_3().rounded_md().bg(panel).border_1().border_color(panel_border)
+                                                            .track_focus(&self.annotation_text_focus)
+                                                            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                                                                window.focus(&this.annotation_text_focus, cx);
+                                                                if let Ok(mut state) = this.annotation_text_input.lock() {
+                                                                    let end = utf16_len(&state.text);
+                                                                    state.selection = end..end;
+                                                                    state.selection_reversed = false;
+                                                                }
+                                                            }))
+                                                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| { this.annotation_text_key_down(event, cx); }))
+                                                            .child(text)
+                                                            .child({
+                                                                let bounds = self.annotation_text_input_bounds.clone();
+                                                                canvas(move |rect, _, _| { *bounds.borrow_mut() = Some(rect); }, |_, _, _, _| {})
+                                                                    .absolute().top_0().left_0().size_full()
+                                                            }))
+                                                        .child(div().flex().gap_2()
+                                                            .child(div().id("ocr-save-edited-text").px_3().py_2().rounded_md().bg(accent).child("保存文本")
+                                                                .on_click(cx.listener(|this, _, _, cx| { this.save_input_rule_field_edit(); cx.notify(); })))
+                                                            .child(div().id("ocr-cancel-edited-text").px_3().py_2().rounded_md().bg(panel_border).child("取消")
+                                                                .on_click(cx.listener(|this, _, _, cx| { this.cancel_input_rule_field_edit(); cx.notify(); })))))
+                                                })
                                                 .child(
                                                     div().flex().flex_wrap().gap_2()
                                                         .child(div().id("ocr-copy-all").px_3().py_2().rounded_md().bg(panel_border).child("复制全部文本")
@@ -3189,6 +3268,10 @@ impl Render for RootView {
                                                             .child(div().text_xs().text_color(muted).child(format!("置信度 {:.1}% · x:{} y:{} · {}×{}", region.confidence * 100.0, region.bounds.x, region.bounds.y, region.bounds.width, region.bounds.height)))
                                                             .child(div().id(format!("ocr-copy-region-{index}")).px_2().py_1().rounded_md().bg(panel).child("复制此条")
                                                                 .on_click(cx.listener(move |this, _, _, cx| { this.copy_ocr_region(index); cx.notify(); })))
+                                                            .child(div().id(format!("ocr-edit-region-{index}")).px_2().py_1().rounded_md().bg(panel).child("编辑文本")
+                                                                .on_click(cx.listener(move |this, _, window, cx| { this.begin_input_rule_field_edit(&index.to_string(), InputRuleField::OcrText); window.focus(&this.annotation_text_focus, cx); cx.notify(); })))
+                                                            .child(div().id(format!("ocr-remove-region-{index}")).px_2().py_1().rounded_md().bg(panel).child("删除此条")
+                                                                .on_click(cx.listener(move |this, _, _, cx| { this.remove_ocr_region(index); cx.notify(); })))
                                                             .child(div().id(format!("ocr-rerun-region-{index}")).px_2().py_1().rounded_md().bg(panel).child("重新识别")
                                                                 .on_click(cx.listener(move |this, _, _, cx| { this.run_ocr_region(index); cx.notify(); }))))
                                                 }))
