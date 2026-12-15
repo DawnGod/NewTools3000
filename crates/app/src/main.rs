@@ -4178,6 +4178,7 @@ impl Render for RootView {
                                                 _ => 0,
                                             };
                                         }))
+                                        .child(div().text_xs().text_color(muted).child("限速是所有并发下载任务共享的总带宽上限，运行中的任务也会同步生效。"))
                                         .child(format!("系统级输入功能：{}", if self.config.input_expansion_enabled { "开启" } else { "关闭" }))
                                         .child(div().id("toggle-input-expansion").px_3().py_2().rounded_md().bg(accent)
                                             .child(if self.config.input_expansion_enabled { "关闭系统输入功能" } else { "启用系统输入功能" })
