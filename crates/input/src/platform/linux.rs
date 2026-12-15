@@ -180,6 +180,7 @@ impl InputPlatformAdapter for SystemInputAdapter {
                 secure_field_detection: true,
                 native_text_replacement: true,
                 ime_commit_awareness: false,
+                global_hotkeys: true,
             },
             permission: PermissionState::NotRequired,
             lifecycle: if self.running {
