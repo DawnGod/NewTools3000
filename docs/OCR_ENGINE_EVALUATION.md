@@ -70,10 +70,10 @@ RapidOCR 的模型许可声明明确覆盖其 `default_models.yaml` 注册的模
 
 1. **进行中**：已在 workspace 加入固定版本 `ocr-rs = 2.4.1`；Windows MSVC CI 已通过 MNN 动态库链接、workspace 测试、Clippy、Release 构建、DLL 暂存和 Artifact 上传。上游静态 MNN 包与项目 CRT 不匹配，因此不使用忽略链接器检查的方式规避。
 2. **核心适配已提交**：`newtools-ocr` 提供 PP-OCRv6 small 文件路径与存在性检查、结果领域类型、边界框裁剪和 CoreRuntime 后台识别任务。GPUI 首版已接入最近截图识别、后台进度与取消、结果文本/置信度/源图像像素边界框列表和复制全部文本；此 UI 目前只消费本地模型目录，不会自动下载模型。
-3. **模型安装核心已提交**：版本化清单、HTTPS 来源校验、大小限制、SHA-256 流式校验、暂存目录、原子目录安装、取消清理和已安装模型复核均有实现与测试；下载传输尚未接入，正式模型 URL/大小/哈希/许可证尚未固定。
-4. 将安装器的 artifact reader 接入项目下载引擎，并固定 PP-OCRv6 small 模型及字典来源、许可证、大小和 SHA-256。
+3. **模型安装核心已提交**：版本化清单、HTTPS 来源校验、大小限制、SHA-256 流式校验、暂存目录、原子目录安装、取消清理和已安装模型复核均有实现与测试；OCR 安装流程现已通过共享下载管理器排队、下载、显示总体进度，并在安装后清理临时下载记录和文件。共享下载引擎也已增加 HTTPS 重定向降级保护及对应测试。
+4. **仍在进行**：固定 PP-OCRv6 small 检测/识别模型的可信字节数，并完成字典资源独立授权核验；在这些信息齐备前不发布默认 manifest。
 5. 用自有中英日截图样本建立可复现验收集，评估准确率、延迟、峰值内存、竖排/小字号/低对比度场景。
-6. 接入 GPUI OCR 页面：选择图片/最近截图、识别进度、取消、结果列表、复制和回看定位。
+6. **GPUI OCR 首版已接入**：最近截图识别、模型清单导入与安装、模型下载进度/取消、结果列表、逐条或全部复制、TXT/JSON 导出、单区域重新识别和回看定位。
 7. 再验证 macOS、Linux X11/Wayland；硬件加速后端作为可选优化，不作为 CPU 基础功能的前提。
 
 ## 参考资料
@@ -109,3 +109,10 @@ The model weights remain separately covered by the RapidOCR v3.10.0 model notice
 
 
 The PP-OCRv6 small manifest validator now also enforces the exact three runtime filenames expected by `OcrModelFiles::pp_ocr_v6_small`. This prevents a syntactically valid but mismatched manifest from installing files that the OCR runtime will never find. Unit fixtures use the production filenames and cover rejection of alternate detection, recognition, and charset names.
+
+
+## Shared download manager integration (2026-12-15)
+
+The GPUI OCR model installer now uses `DownloadManager` for each manifest artifact rather than opening a second, private HTTP download path. Downloads run in the shared task runtime, report aggregate bundle progress, honor task cancellation, and remove temporary queue records/files after verified installation or failure. The download manager now blocks redirects from an HTTPS origin to HTTP while continuing to support normal HTTP-origin downloads and HTTPS upgrades. A unit test covers HTTPS-to-HTTPS, HTTPS-to-HTTP, HTTP-to-HTTPS, and redirect-limit behavior.
+
+The installer continues to verify each downloaded stream against the manifest's declared byte size and SHA-256 before atomic installation. The user-facing model manifest remains user-supplied and must be reviewed; no guessed model sizes or unapproved dictionary license are embedded.
