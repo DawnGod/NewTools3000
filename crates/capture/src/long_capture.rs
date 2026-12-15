@@ -26,7 +26,7 @@ pub fn stitch_vertical_images(frames: &[RgbaImage]) -> Result<RgbaImage> {
     let first_bytes = u64::from(width).checked_mul(u64::from(first.height()))
         .and_then(|pixels| pixels.checked_mul(4)).context("首帧尺寸溢出")?;
     if first_bytes > MAX_OUTPUT_BYTES {
-        bail!("首帧超过 512 MiB 安全上限");
+        bail!("首帧超过 256 MiB 安全上限");
     }
     let mut output = first.clone();
 
@@ -46,7 +46,7 @@ pub fn stitch_vertical_images(frames: &[RgbaImage]) -> Result<RgbaImage> {
             .and_then(|pixels| pixels.checked_mul(4))
             .context("长截图尺寸溢出")?;
         if bytes > MAX_OUTPUT_BYTES {
-            bail!("长截图超过 512 MiB 安全上限，请减少帧数或分辨率");
+            bail!("长截图超过 256 MiB 安全上限，请减少帧数或分辨率");
         }
 
         let mut combined = RgbaImage::new(width, next_height);
