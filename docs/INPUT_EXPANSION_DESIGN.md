@@ -58,6 +58,7 @@ Implemented:
 - Basic manual snippet workflow: create a manual rule example and copy its replacement text through the background task runtime.
 - Core search API for enabled manual templates by case-insensitive name or replacement-content query.
 - GPUI searchable manual-template picker: editable search field filters enabled templates by name/content and offers direct copy; closing restores the previously active screenshot-annotation text-input state.
+- GPUI per-field rule editor: edits name, trigger, replacement, allowed applications, and excluded applications separately. Candidate rules are fully validated and persisted before replacing in-memory state; failed validation or persistence leaves the original rules intact.
 - Manual template renderer supports explicit `{date}`, `{time}`, and `{clipboard}` values. The core never reads the system clock or clipboard itself; callers opt in by supplying snapshots. Missing values remain literal, unknown placeholders are untouched, and rendered output is capped at 64 KiB.
 
 Not yet implemented:
