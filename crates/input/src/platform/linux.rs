@@ -324,22 +324,20 @@ fn to_native_hotkey(key: &str, modifiers: u8) -> Option<HotKey> {
         native_modifiers |= Modifiers::SUPER;
     }
 
-    let code = match key {
-        "SPACE" => Code::Space,
-        "TAB" => Code::Tab,
-        "ENTER" => Code::Enter,
-        "ESCAPE" => Code::Escape,
+    let code_name = match key {
+        "SPACE" => "Space".to_owned(),
+        "TAB" => "Tab".to_owned(),
+        "ENTER" => "Enter".to_owned(),
+        "ESCAPE" => "Escape".to_owned(),
         _ if key.len() == 1 && key.as_bytes()[0].is_ascii_alphabetic() => {
-            Code::from_key(key.chars().next()?)?
+            format!("Key{key}")
         }
         _ if key.len() == 1 && key.as_bytes()[0].is_ascii_digit() => {
-            Code::from_digit(key.chars().next()?)?
+            format!("Digit{key}")
         }
-        _ => {
-            let number = key.strip_prefix('F')?.parse::<u8>().ok()?;
-            Code::from_function_key(number)?
-        }
+        _ => key.to_owned(),
     };
+    let code = code_name.parse::<Code>().ok()?;
     Some(HotKey::new(Some(native_modifiers), code))
 }
 
