@@ -802,7 +802,7 @@ mod portal_tests {
             Some("<Control><Shift>M")
         );
         assert_eq!(
-            portal_preferred_trigger("10:SPACE").as_deref(),
+            portal_preferred_trigger("2:SPACE").as_deref(),
             Some("<Alt>space")
         );
         assert_eq!(
