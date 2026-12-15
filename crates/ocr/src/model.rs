@@ -73,6 +73,10 @@ fn validate_source_url(value: &str) -> Result<()> {
     );
     let authority = remainder.split(['/', '?', '#']).next().unwrap_or_default();
     ensure!(!authority.is_empty(), "OCR model URL must contain a host");
+    ensure!(
+        !authority.contains('@'),
+        "OCR model URL must not contain embedded credentials"
+    );
 
     let parsed = url::Url::parse(value).context("URL is not a valid absolute URL")?;
     ensure!(parsed.scheme() == "https", "OCR model URL must use HTTPS");
@@ -554,6 +558,9 @@ mod tests {
             "http://models.example.invalid/det.mnn",
             "https:///det.mnn",
             "https://?query=missing-host",
+            "https:// models.example.invalid/det.mnn",
+            "https://models.example.invalid\\@attacker.invalid/det.mnn",
+            "https://@models.example.invalid/det.mnn",
             "https://user:secret@models.example.invalid/det.mnn",
             "https://models.example.invalid/det.mnn#fragment",
             "not a URL",
