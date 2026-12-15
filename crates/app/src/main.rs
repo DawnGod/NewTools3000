@@ -3298,9 +3298,9 @@ impl Render for RootView {
                                             let document = self.ocr_document.as_ref().expect("checked above");
                                             panel_content
                                                 .child(format!("识别完成：{}×{}，{} 条文本", document.image_width, document.image_height, document.regions.len()))
-                                                .when(self.input_field_editing.as_ref().is_some_and(|(_, field)| *field == InputRuleField::OcrText), |panel| {
+                                                .when(self.input_field_editing.as_ref().is_some_and(|(_, field)| *field == InputRuleField::OcrText), |ocr_content| {
                                                     let text = self.annotation_text_input.lock().map(|state| state.text.clone()).unwrap_or_default();
-                                                    panel.child(div().p_3().rounded_md().bg(background).border_1().border_color(panel_border).gap_2()
+                                                    ocr_content.child(div().p_3().rounded_md().bg(background).border_1().border_color(panel_border).gap_2()
                                                         .child("编辑识别文本")
                                                         .child(div().w_full().min_h(px(120.0)).p_3().rounded_md().bg(panel).border_1().border_color(panel_border)
                                                             .track_focus(&self.annotation_text_focus)
