@@ -8,6 +8,8 @@ pub struct TextEmphasis {
     pub bold: bool,
     pub italic: bool,
     pub font_family: TextFontFamily,
+    pub letter_spacing: i16,
+    pub alignment: TextAlignment,
 }
 
 /// Font family used by text annotations.
@@ -17,7 +19,14 @@ pub enum TextFontFamily {
     SansSerif,
     Serif,
     Monospace,
+    Arial,
+    SegoeUi,
+    NotoSansCjk,
+    YuGothic,
 }
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum TextAlignment { #[default] Left, Center, Right }
 
 /// A serializable-by-caller annotation operation in screenshot pixel coordinates.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -68,6 +77,10 @@ pub enum Annotation {
         italic: bool,
         #[serde(default)]
         font_family: TextFontFamily,
+        #[serde(default)]
+        letter_spacing: i16,
+        #[serde(default)]
+        alignment: TextAlignment,
     },
 }
 
