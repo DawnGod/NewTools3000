@@ -306,7 +306,7 @@ fn run_listener(
 
     let _ = ready_tx.send(Ok(()));
     let mut message: MSG = unsafe { std::mem::zeroed() };
-    let mut registered_hotkeys: HashMap<i32, String> = HashMap::new();
+    let mut registered_hotkeys: HashMap<i32, (String, String)> = HashMap::new();
     let mut last_hotkey_sync = Instant::now() - Duration::from_secs(1);
     loop {
         if last_hotkey_sync.elapsed() >= Duration::from_millis(500) {
@@ -316,7 +316,7 @@ fn run_listener(
         while unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
             if message.message == WM_HOTKEY {
                 let hotkey_id = message.wParam as i32;
-                if let Some(rule_id) = registered_hotkeys.get(&hotkey_id) {
+                if let Some((rule_id, _)) = registered_hotkeys.get(&hotkey_id) {
                     process_hotkey_rule(&automation, &state, rule_id);
                 }
             } else {
@@ -349,25 +349,37 @@ fn run_listener(
     }
 }
 
-fn sync_registered_hotkeys(state: &Arc<SharedState>, registered: &mut HashMap<i32, String>) {
+fn sync_registered_hotkeys(state: &Arc<SharedState>, registered: &mut HashMap<i32, (String, String)>) {
+    let mut desired: HashMap<i32, (String, String, u32, u32)> = HashMap::new();
+    if state.enabled.load(Ordering::SeqCst) {
+        if let Ok(rules) = state.rules.read() {
+            let mut next_id = 0x4000i32;
+            for rule in rules.rules.iter().filter(|rule| rule.enabled && rule.mode == crate::TriggerMode::Hotkey) {
+                let Some(chord) = rule.hotkey.as_deref().and_then(crate::parse_hotkey) else { continue; };
+                let Some(vk) = virtual_key_code(&chord.key) else { continue; };
+                let mut modifiers = MOD_NOREPEAT;
+                if chord.modifiers & 1 != 0 { modifiers |= MOD_CONTROL; }
+                if chord.modifiers & 2 != 0 { modifiers |= MOD_ALT; }
+                if chord.modifiers & 4 != 0 { modifiers |= MOD_SHIFT; }
+                if chord.modifiers & 8 != 0 { modifiers |= MOD_WIN; }
+                desired.insert(next_id, (rule.id.clone(), rule.hotkey.clone().unwrap_or_default(), modifiers, vk));
+                next_id += 1;
+            }
+        }
+    }
+    let unchanged = desired.len() == registered.len()
+        && desired.iter().all(|(id, (rule_id, chord, _, _))| {
+            registered.get(id).is_some_and(|current| current == &(rule_id.clone(), chord.clone()))
+        });
+    if unchanged { return; }
+
     for id in registered.keys() {
         unsafe { UnregisterHotKey(std::ptr::null_mut(), *id); }
     }
     registered.clear();
-    if !state.enabled.load(Ordering::SeqCst) { return; }
-    let Ok(rules) = state.rules.read() else { return; };
-    let mut next_id = 0x4000i32;
-    for rule in rules.rules.iter().filter(|rule| rule.enabled && rule.mode == crate::TriggerMode::Hotkey) {
-        let Some(chord) = rule.hotkey.as_deref().and_then(crate::parse_hotkey) else { continue; };
-        let Some(vk) = virtual_key_code(&chord.key) else { continue; };
-        let mut modifiers = MOD_NOREPEAT;
-        if chord.modifiers & 1 != 0 { modifiers |= MOD_CONTROL; }
-        if chord.modifiers & 2 != 0 { modifiers |= MOD_ALT; }
-        if chord.modifiers & 4 != 0 { modifiers |= MOD_SHIFT; }
-        if chord.modifiers & 8 != 0 { modifiers |= MOD_WIN; }
-        if unsafe { RegisterHotKey(std::ptr::null_mut(), next_id, modifiers, vk) } != 0 {
-            registered.insert(next_id, rule.id.clone());
-            next_id += 1;
+    for (id, (rule_id, chord, modifiers, vk)) in desired {
+        if unsafe { RegisterHotKey(std::ptr::null_mut(), id, modifiers, vk) } != 0 {
+            registered.insert(id, (rule_id, chord));
         }
     }
 }
