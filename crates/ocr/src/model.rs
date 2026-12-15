@@ -190,12 +190,49 @@ fn validate_windows_device_name(value: &str) -> Result<()> {
     Ok(())
 }
 
+/// Ensure a model path component is a real directory rather than a symlink.
+fn ensure_real_directory(path: &Path, label: &str) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            ensure!(
+                metadata.file_type().is_dir(),
+                "{label} must be a real directory, not a symlink or special file: {}",
+                path.display()
+            );
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match fs::create_dir(path) {
+                Ok(()) => {}
+                Err(create_error) if create_error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(create_error) => {
+                    return Err(create_error).with_context(|| {
+                        format!("failed to create {label}: {}", path.display())
+                    });
+                }
+            }
+            let metadata = fs::symlink_metadata(path)
+                .with_context(|| format!("failed to inspect {label}: {}", path.display()))?;
+            ensure!(
+                metadata.file_type().is_dir(),
+                "{label} must be a real directory, not a symlink or special file: {}",
+                path.display()
+            );
+        }
+        Err(error) => {
+            return Err(error).with_context(|| format!("failed to inspect {label}: {}", path.display()));
+        }
+    }
+    Ok(())
+}
+
 /// Verify all three installed assets against their manifest metadata.
 pub fn verify_model_bundle(
     manifest: &OcrModelBundleManifest,
     model_root: impl AsRef<Path>,
 ) -> Result<OcrModelFiles> {
     manifest.validate()?;
+    let model_directory = model_root.as_ref().join(&manifest.id);
+    ensure_real_directory(&model_directory, "OCR model identity directory")?;
     let directory = manifest.install_directory(model_root);
     let directory_metadata = fs::symlink_metadata(&directory).with_context(|| {
         format!("OCR model bundle is not installed: {}", directory.display())
@@ -241,11 +278,10 @@ where
             .context("an OCR model bundle already exists but failed verification");
     }
 
-    let parent = destination
-        .parent()
-        .context("OCR model installation path has no parent directory")?;
-    fs::create_dir_all(parent)
-        .with_context(|| format!("failed to create OCR model directory: {}", parent.display()))?;
+    fs::create_dir_all(root)
+        .with_context(|| format!("failed to create OCR model root: {}", root.display()))?;
+    let parent = root.join(&manifest.id);
+    ensure_real_directory(&parent, "OCR model identity directory")?;
 
     let staging = tempfile::Builder::new()
         .prefix(".ocr-model-stage-")
@@ -519,6 +555,32 @@ mod tests {
         )
         .unwrap();
         assert_eq!(first, second);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installation_and_verification_reject_symlinked_model_identity_directory() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let value = manifest();
+        let external_model_directory = outside.path().join(&value.version);
+        fs::create_dir_all(&external_model_directory).unwrap();
+        let identity_directory = directory.path().join(&value.id);
+        symlink(outside.path(), &identity_directory).unwrap();
+
+        assert!(verify_model_bundle(&value, directory.path()).is_err());
+        assert!(
+            install_model_bundle(
+                &value,
+                directory.path(),
+                |item| Ok(Cursor::new(content_for(item))),
+                || false,
+            )
+            .is_err()
+        );
+        assert!(!external_model_directory.join("det.mnn").exists());
     }
 
     #[cfg(unix)]
