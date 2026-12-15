@@ -170,6 +170,20 @@ mod tests {
     }
 
     #[test]
+    fn stitches_three_frames_in_order_without_duplicate_overlap_rows() {
+        let frames = [page(96, 120, 0), page(96, 120, 80), page(96, 120, 160)];
+        let stitched = stitch_vertical_images(&frames).unwrap();
+        assert_eq!(stitched.dimensions(), (96, 280));
+        assert_eq!(stitched.get_pixel(37, 240), &page(96, 280, 0).get_pixel(37, 240));
+    }
+
+    #[test]
+    fn rejects_repeated_flat_content_when_overlap_is_ambiguous() {
+        let flat = RgbaImage::from_pixel(96, 120, Rgba([80, 80, 80, 255]));
+        assert!(stitch_vertical_images(&[flat.clone(), flat]).is_err());
+    }
+
+    #[test]
     fn rejects_unrelated_frames_and_inconsistent_widths() {
         let first = page(96, 120, 0);
         let unrelated = RgbaImage::from_pixel(96, 120, Rgba([255, 0, 255, 255]));
