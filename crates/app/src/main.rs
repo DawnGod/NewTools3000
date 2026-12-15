@@ -8,7 +8,7 @@ use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_pr
 use newtools_clipboard::{ClipboardEntry, ClipboardStore, get_clipboard_text, set_clipboard_text, watch_clipboard_with_callback};
 use newtools_download::{DownloadManager, DownloadRecord, DownloadStatus, spawn_download};
 use newtools_ocr::{OcrDocument, OcrModelBundleManifest, OcrModelFiles, OcrTask, PP_OCR_V6_SMALL_MODEL_ID, PP_OCR_V6_SMALL_MODEL_VERSION, download_and_install_model_bundle, spawn_ocr_file, spawn_ocr_region_file};
-use newtools_input::{RuleSet, RuleStore, TextRule, TriggerEnd, TriggerMode};
+use newtools_input::{RuleSet, RuleStore, TemplateContext, TextRule, TriggerEnd, TriggerMode, render_template};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2214,9 +2214,22 @@ impl RootView {
             return;
         };
         let replacement = rule.replacement.clone();
+        let date = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let time = chrono::Local::now().format("%H:%M:%S").to_string();
+        let rendered = match render_template(&replacement, &TemplateContext {
+            date: Some(&date),
+            time: Some(&time),
+            clipboard: None,
+        }) {
+            Ok(value) => value,
+            Err(error) => {
+                self.input_status = format!("模板渲染失败：{error:?}");
+                return;
+            }
+        };
         let task = self.runtime.spawn("input-manual-snippet-copy", move |context| {
-            let message = match set_clipboard_text(&replacement) {
-                Ok(()) => "input-manual-snippet-copy:模板内容已复制".to_owned(),
+            let message = match set_clipboard_text(&rendered) {
+                Ok(()) => "input-manual-snippet-copy:模板内容已渲染并复制".to_owned(),
                 Err(error) => format!("input-manual-snippet-copy-error:{error}"),
             };
             context.report_progress(1.0, message);

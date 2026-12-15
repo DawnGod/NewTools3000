@@ -64,4 +64,5 @@ Implemented:
 Not yet implemented:
 - Native platform adapters and actual permission/security-control detection, plus per-application identity providers.
 - Field-by-field rule editing form (the advanced JSON editor currently covers all fields).
-- Searchable manual snippet picker, global hotkey execution, and dynamic date/time/clipboard template variables.
+- Global hotkey execution and a user-controlled clipboard-variable permission/context provider.
+- Manual template copy now supplies local date/time snapshots. Clipboard is deliberately not read automatically; `{clipboard}` remains unchanged until a future explicit opt-in provider is added.

@@ -25,3 +25,4 @@ newtools-ocr = { path = "../ocr" }
 newtools-input = { path = "../input" }
 newtools-download = { path = "../download" }
 rfd = "0.15"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }

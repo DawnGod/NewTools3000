@@ -21,8 +21,15 @@ impl DownloadStatus {
     fn as_str(&self) -> &'static str {
         match self { Self::Queued => "queued", Self::Downloading => "downloading", Self::Paused => "paused", Self::Completed => "completed", Self::Failed => "failed" }
     }
-    fn parse(value: &str) -> Result<Self> {
-        match value { "queued" => Ok(Self::Queued), "downloading" => Ok(Self::Downloading), "paused" => Ok(Self::Paused), "completed" => Ok(Self::Completed), "failed" => Ok(Self::Failed), _ => bail!("Unknown download status: {value}") }
+    fn parse(value: &str) -> std::result::Result<Self, std::io::Error> {
+        match value {
+            "queued" => Ok(Self::Queued),
+            "downloading" => Ok(Self::Downloading),
+            "paused" => Ok(Self::Paused),
+            "completed" => Ok(Self::Completed),
+            "failed" => Ok(Self::Failed),
+            _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("Unknown download status: {value}"))),
+        }
     }
 }
 
@@ -147,7 +154,16 @@ impl DownloadManager {
         if existing > 0 { request = request.header(RANGE, format!("bytes={existing}-")); }
         let mut response = request.send().context("HTTP request failed")?;
         ensure!(response.status().is_success(), "HTTP server returned {}", response.status());
-        let append = existing > 0 && response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+        let is_partial = response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+        ensure!(existing > 0 || !is_partial, "Server returned an unsolicited partial response");
+        let append = existing > 0 && is_partial;
+        if append {
+            let content_range = response.headers().get(CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| anyhow!("Server returned partial content without Content-Range"))?;
+            let expected_prefix = format!("bytes {existing}-");
+            ensure!(content_range.starts_with(&expected_prefix), "Unexpected Content-Range: {content_range}");
+        }
         let offset = if append { existing } else { 0 };
         let length = response.headers().get(CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
         let total = length.map(|v| v.saturating_add(offset));
