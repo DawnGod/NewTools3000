@@ -4446,6 +4446,17 @@ fn main() {
                     ocr_model_install_task: None,
                     ocr_model_install_task_id: None,
                 };
+                let thumbnail_task = view.runtime.spawn("clipboard-thumbnail-prewarm", move |context| {
+                    match ClipboardStore::open_existing_platform() {
+                        Ok(Some(store)) => match store.generate_image_thumbnails(500) {
+                            Ok(count) => context.report_progress(1.0, format!("clipboard-thumbnails-ready:{count}")),
+                            Err(error) => context.report_progress(1.0, format!("clipboard-thumbnails-error:{error}")),
+                        },
+                        Ok(None) => context.report_progress(1.0, "clipboard-thumbnails-ready:0"),
+                        Err(error) => context.report_progress(1.0, format!("clipboard-thumbnails-error:{error}")),
+                    }
+                });
+                view.action_tasks.push(thumbnail_task);
                 if view.config.clipboard_history_enabled {
                     view.start_clipboard_watch();
                 }
@@ -4474,6 +4485,12 @@ fn main() {
                                     CoreEvent::TaskProgress { message, .. } if message == "clipboard-captured" => {
                                         view.watch_status = "监听中 · 已捕获新内容".to_owned();
                                         refresh_history = true;
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("clipboard-thumbnails-ready:") => {
+                                        refresh_history = true;
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("clipboard-thumbnails-error:") => {
+                                        view.clipboard_status = format!("图片缩略图生成失败：{}", message.trim_start_matches("clipboard-thumbnails-error:"));
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("clipboard-error:") => {
                                         view.watch_status = format!("监听启动失败：{}", message.trim_start_matches("clipboard-error:"));
@@ -4875,16 +4892,13 @@ fn main() {
                         }
 
                         if refresh_history {
-                            let entries = cx.background_executor().spawn(async move {
+                            let (entries, groups) = cx.background_executor().spawn(async move {
                                 match ClipboardStore::open_existing_platform() {
-                                    Ok(Some(store)) => store.list(500).unwrap_or_default(),
-                                    _ => Vec::new(),
-                                }
-                            }).await;
-                            let groups = cx.background_executor().spawn(async move {
-                                match ClipboardStore::open_existing_platform() {
-                                    Ok(Some(store)) => store.list_groups().unwrap_or_default(),
-                                    _ => Vec::new(),
+                                    Ok(Some(store)) => {
+                                        let _ = store.generate_image_thumbnails(500);
+                                        (store.list(500).unwrap_or_default(), store.list_groups().unwrap_or_default())
+                                    }
+                                    _ => (Vec::new(), Vec::new()),
                                 }
                             }).await;
                             if this.update(cx, |view: &mut RootView, cx: &mut Context<RootView>| {
