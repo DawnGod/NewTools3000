@@ -6,7 +6,7 @@ use gpui_platform::application;
 use newtools_capture::annotation::{Annotation, AnnotationCanvasTransform, AnnotationDocument, AnnotationEditor, AnnotationTool, TextEmphasis, TextFontFamily};
 use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, DesktopPoint, DesktopSelectionSession, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
 use newtools_clipboard::{ClipboardEntry, ClipboardStore, set_clipboard_text, watch_clipboard_with_callback};
-use newtools_ocr::{OcrDocument, OcrModelFiles, OcrTask, spawn_ocr_file};
+use newtools_ocr::{OcrDocument, OcrModelFiles, OcrTask, PP_OCR_V6_SMALL_MODEL_ID, PP_OCR_V6_SMALL_MODEL_VERSION, spawn_ocr_file};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2679,7 +2679,7 @@ fn main() {
                     region_y: 0,
                     region_width: 640,
                     region_height: 360,
-                    ocr_model_directory: PathBuf::from(&config_path).parent().unwrap_or_else(|| std::path::Path::new(".")).join("models").join("ocr").join("pp-ocrv6-small").join("1.0.0"),
+                    ocr_model_directory: PathBuf::from(&config_path).parent().unwrap_or_else(|| std::path::Path::new(".")).join("models").join("ocr").join(PP_OCR_V6_SMALL_MODEL_ID).join(PP_OCR_V6_SMALL_MODEL_VERSION),
                     ocr_model_available: false,
                     ocr_status: "尚未开始识别；需要先安装模型文件。".to_owned(),
                     ocr_progress: 0.0,
