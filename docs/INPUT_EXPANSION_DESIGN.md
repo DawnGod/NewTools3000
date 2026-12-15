@@ -46,14 +46,16 @@ Before forwarding committed text, an adapter must provide an `InputContext` conf
 
 ## Current implementation boundary
 
-Implemented in `newtools-input`:
+Implemented:
 - Validated rules and conflict detection.
 - Platform-specific rule configuration path, atomic JSON persistence, import/export validation.
 - Platform-neutral committed-text event/session state machine.
-- IME composition, focus reset, backspace, Unicode/CJK punctuation and boundary-aware matching.
-- Replacement actions with byte-range metadata.
+- IME composition, focus reset, grapheme-aware backspace, Unicode/CJK punctuation and boundary-aware matching.
+- Replacement actions with byte-range metadata and checked UTF-8-to-UTF-16 range conversion.
+- Verified focus-context gate in the core; secure/unknown/unsupported contexts fail closed.
+- GPUI basic rule actions, advanced validated JSON editor, and file-picker-based JSON import/export. Import files are size-limited and validated before replacing active rules; exports use a temporary file before final placement.
 
 Not yet implemented:
-- Native platform adapters, permission UX, secure-field detection, and per-application identity providers.
-- The GPUI page provides basic rule actions, an advanced validated JSON editor, and file-picker-based JSON import/export. A field-by-field form remains a usability improvement. Import files are size-limited and validated before replacing active rules; exports use a temporary file before final placement.
+- Native platform adapters and actual permission/security-control detection, plus per-application identity providers.
+- Field-by-field rule editing form (the advanced JSON editor currently covers all fields).
 - Hotkey selector and manual snippet picker.
