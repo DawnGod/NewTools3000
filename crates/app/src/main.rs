@@ -110,6 +110,7 @@ struct RootView {
     capture_status: String,
     long_capture_active: bool,
     long_capture_stitching: bool,
+    long_capture_generation: u64,
     long_capture_frames: Vec<PathBuf>,
     long_capture_status: String,
     latest_capture_path: Option<Arc<std::path::Path>>,
@@ -1705,10 +1706,11 @@ impl RootView {
             return;
         }
         self.main_window_handle = Some(main_window);
+        self.long_capture_generation = self.long_capture_generation.wrapping_add(1);
         self.long_capture_frames.clear();
         self.long_capture_active = true;
         self.long_capture_status = "正在采集首帧；应用最小化后会自动截图".to_owned();
-        self.capture_long_frame(true);
+        self.capture_long_frame(self.long_capture_generation);
     }
 
     fn capture_next_long_frame(&mut self, main_window: AnyWindowHandle) {
@@ -1718,10 +1720,10 @@ impl RootView {
         }
         self.main_window_handle = Some(main_window);
         self.long_capture_status = "正在采集下一帧；请保持与上一帧相同的页面宽度".to_owned();
-        self.capture_long_frame(false);
+        self.capture_long_frame(self.long_capture_generation);
     }
 
-    fn capture_long_frame(&mut self, first: bool) {
+    fn capture_long_frame(&mut self, generation: u64) {
         self.action_tasks.retain(|task| !task.is_finished());
         let task = self.runtime.spawn("long-capture-frame", move |context| {
             // Let the main window minimize and the previously active target window
@@ -1730,14 +1732,18 @@ impl RootView {
             match capture_primary_screen() {
                 Ok(output) => {
                     let payload = serde_json::json!({
-                        "first": first,
+                        "generation": generation,
+                        "generation": generation,
                         "path": output.path.display().to_string(),
                         "width": output.width,
                         "height": output.height
                     });
                     context.report_progress(1.0, format!("long-capture-frame-success:{payload}"));
                 }
-                Err(error) => context.report_progress(1.0, format!("long-capture-frame-error:{error}")),
+                Err(error) => {
+                    let payload = serde_json::json!({"generation": generation, "error": error.to_string()});
+                    context.report_progress(1.0, format!("long-capture-frame-error:{payload}"));
+                },
             }
         });
         self.action_tasks.push(task);
@@ -1751,6 +1757,7 @@ impl RootView {
         self.long_capture_stitching = true;
         self.long_capture_status = "正在匹配重叠区域并拼接长截图…".to_owned();
         let paths = self.long_capture_frames.clone();
+        let generation = self.long_capture_generation;
         let task = self.runtime.spawn("long-capture-stitch", move |context| {
             match stitch_vertical_capture_files(&paths) {
                 Ok(output) => {
@@ -1762,7 +1769,10 @@ impl RootView {
                     });
                     context.report_progress(1.0, format!("long-capture-finish-success:{payload}"));
                 }
-                Err(error) => context.report_progress(1.0, format!("long-capture-finish-error:{error}")),
+                Err(error) => {
+                    let payload = serde_json::json!({"generation": generation, "error": error.to_string()});
+                    context.report_progress(1.0, format!("long-capture-finish-error:{payload}"));
+                },
             }
         });
         self.action_tasks.push(task);
@@ -1773,6 +1783,7 @@ impl RootView {
             self.long_capture_status = "拼接正在进行，完成后再开始新的长截图".to_owned();
             return;
         }
+        self.long_capture_generation = self.long_capture_generation.wrapping_add(1);
         let paths = std::mem::take(&mut self.long_capture_frames);
         self.long_capture_active = false;
         self.long_capture_status = "长截图已取消".to_owned();
@@ -3986,6 +3997,7 @@ fn main() {
                     capture_status: "尚未截图".to_owned(),
                     long_capture_active: false,
                     long_capture_stitching: false,
+                    long_capture_generation: 0,
                     long_capture_frames: Vec::new(),
                     long_capture_status: "尚未开始长截图".to_owned(),
                     latest_capture_path: None,
