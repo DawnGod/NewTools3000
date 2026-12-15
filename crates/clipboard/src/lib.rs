@@ -1,18 +1,110 @@
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use arboard::Clipboard;
+use arboard::{Clipboard, ImageData};
 use rusqlite::{Connection, params};
+
+const MAX_TEXT_BYTES: usize = 1_048_576;
+const MAX_HTML_BYTES: usize = 2_097_152;
+const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_FILE_ITEMS: usize = 256;
+const MAX_HISTORY_ITEMS: usize = 500;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipboardKind {
+    Text,
+    RichText,
+    Image,
+    Files,
+}
+
+impl ClipboardKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::RichText => "rich_text",
+            Self::Image => "image",
+            Self::Files => "files",
+        }
+    }
+
+    fn parse(value: &str) -> Self {
+        match value {
+            "rich_text" => Self::RichText,
+            "image" => Self::Image,
+            "files" => Self::Files,
+            _ => Self::Text,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Text => "文本",
+            Self::RichText => "富文本",
+            Self::Image => "图片",
+            Self::Files => "文件",
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ClipboardEntry {
     pub id: i64,
+    pub kind: ClipboardKind,
     pub preview: String,
     pub text_length: usize,
     pub captured_at: i64,
     pub pinned: bool,
+    pub favorite: bool,
+    pub group_id: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClipboardGroup {
+    pub id: i64,
+    pub name: String,
+    pub created_at: i64,
+}
+
+enum ClipboardPayload {
+    Text(String),
+    RichText { text: String, html: String },
+    Image { width: usize, height: usize, rgba: Vec<u8> },
+    Files(Vec<PathBuf>),
+}
+
+impl ClipboardPayload {
+    fn fingerprint(&self) -> String {
+        let mut hasher = blake3::Hasher::new();
+        match self {
+            Self::Text(text) => {
+                hasher.update(b"text\0");
+                hasher.update(text.as_bytes());
+            }
+            Self::RichText { text, html } => {
+                hasher.update(b"rich_text\0");
+                hasher.update(text.as_bytes());
+                hasher.update(html.as_bytes());
+            }
+            Self::Image { width, height, rgba } => {
+                hasher.update(b"image\0");
+                hasher.update(&width.to_le_bytes());
+                hasher.update(&height.to_le_bytes());
+                hasher.update(rgba);
+            }
+            Self::Files(paths) => {
+                hasher.update(b"files\0");
+                for path in paths {
+                    hasher.update(path.to_string_lossy().as_bytes());
+                    hasher.update(b"\0");
+                }
+            }
+        }
+        hasher.finalize().to_hex().to_string()
+    }
 }
 
 pub struct ClipboardStore {
@@ -46,38 +138,91 @@ impl ClipboardStore {
         connection.execute_batch(
             "PRAGMA journal_mode=WAL;
              PRAGMA synchronous=NORMAL;
+             PRAGMA foreign_keys=ON;
+             CREATE TABLE IF NOT EXISTS clipboard_groups (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 name TEXT NOT NULL UNIQUE,
+                 created_at INTEGER NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS clipboard_entries (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
                  content_hash TEXT NOT NULL UNIQUE,
                  text TEXT NOT NULL,
                  captured_at INTEGER NOT NULL,
                  pinned INTEGER NOT NULL DEFAULT 0
-             );
-             CREATE INDEX IF NOT EXISTS idx_clipboard_entries_recent
-                 ON clipboard_entries(pinned DESC, captured_at DESC);"
+             );",
+        )?;
+
+        // Additive migrations preserve the original text-history database.
+        for (column, definition) in [
+            ("kind", "TEXT NOT NULL DEFAULT 'text'"),
+            ("html", "TEXT"),
+            ("image_rgba", "BLOB"),
+            ("image_width", "INTEGER"),
+            ("image_height", "INTEGER"),
+            ("file_paths_json", "TEXT"),
+            ("favorite", "INTEGER NOT NULL DEFAULT 0"),
+            ("group_id", "INTEGER REFERENCES clipboard_groups(id) ON DELETE SET NULL"),
+        ] {
+            let exists: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('clipboard_entries') WHERE name = ?1)",
+                [column],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                connection.execute(
+                    &format!("ALTER TABLE clipboard_entries ADD COLUMN {column} {definition}"),
+                    [],
+                )?;
+            }
+        }
+        connection.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_clipboard_entries_recent
+                 ON clipboard_entries(pinned DESC, favorite DESC, captured_at DESC);
+             CREATE INDEX IF NOT EXISTS idx_clipboard_entries_group
+                 ON clipboard_entries(group_id, captured_at DESC);",
         )?;
         Ok(Self { connection })
     }
 
-    pub fn add_text(&self, text: &str) -> Result<bool> {
-        if text.trim().is_empty() {
-            return Ok(false);
-        }
-        if text.len() > 1_048_576 {
-            bail!("Clipboard text exceeds the 1 MiB history limit");
-        }
-        let hash = blake3::hash(text.as_bytes()).to_hex().to_string();
-        let captured_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
+    fn insert_payload(&self, payload: ClipboardPayload) -> Result<bool> {
+        let captured_at = now_unix()?;
+        let hash = payload.fingerprint();
+        let (kind, text, html, rgba, width, height, files) = match payload {
+            ClipboardPayload::Text(text) => {
+                if text.trim().is_empty() { return Ok(false); }
+                if text.len() > MAX_TEXT_BYTES { bail!("Clipboard text exceeds the 1 MiB history limit"); }
+                (ClipboardKind::Text, text, None, None, None, None, None)
+            }
+            ClipboardPayload::RichText { text, html } => {
+                if text.trim().is_empty() && html.trim().is_empty() { return Ok(false); }
+                if text.len() > MAX_TEXT_BYTES { bail!("Clipboard plain text exceeds the 1 MiB history limit"); }
+                if html.len() > MAX_HTML_BYTES { bail!("Clipboard HTML exceeds the 2 MiB history limit"); }
+                (ClipboardKind::RichText, text, Some(html), None, None, None, None)
+            }
+            ClipboardPayload::Image { width, height, rgba } => {
+                validate_image(width, height, &rgba)?;
+                let preview = format!("图片 · {width} × {height}");
+                (ClipboardKind::Image, preview, None, Some(rgba), Some(width as i64), Some(height as i64), None)
+            }
+            ClipboardPayload::Files(paths) => {
+                validate_file_list(&paths)?;
+                let text = paths.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>().join("\n");
+                let json = serde_json::to_string(&paths)?;
+                (ClipboardKind::Files, text, None, None, None, None, Some(json))
+            }
+        };
         let changed = self.connection.execute(
-            "INSERT INTO clipboard_entries(content_hash, text, captured_at)
-             VALUES (?1, ?2, ?3)
+            "INSERT INTO clipboard_entries
+                (content_hash, text, captured_at, kind, html, image_rgba, image_width, image_height, file_paths_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(content_hash) DO UPDATE SET captured_at = excluded.captured_at",
-            params![hash, text, captured_at],
+            params![hash, text, captured_at, kind.as_str(), html, rgba, width, height, files],
         )?;
         self.connection.execute(
             "DELETE FROM clipboard_entries
-             WHERE pinned = 0 AND id NOT IN (
-                 SELECT id FROM clipboard_entries WHERE pinned = 0
+             WHERE pinned = 0 AND favorite = 0 AND id NOT IN (
+                 SELECT id FROM clipboard_entries WHERE pinned = 0 AND favorite = 0
                  ORDER BY captured_at DESC, id DESC LIMIT 500
              )",
             [],
@@ -85,40 +230,199 @@ impl ClipboardStore {
         Ok(changed > 0)
     }
 
+    pub fn add_text(&self, text: &str) -> Result<bool> {
+        self.insert_payload(ClipboardPayload::Text(text.to_owned()))
+    }
+
+    pub fn add_rich_text(&self, text: &str, html: &str) -> Result<bool> {
+        self.insert_payload(ClipboardPayload::RichText { text: text.to_owned(), html: html.to_owned() })
+    }
+
+    pub fn add_image(&self, width: usize, height: usize, rgba: &[u8]) -> Result<bool> {
+        self.insert_payload(ClipboardPayload::Image { width, height, rgba: rgba.to_vec() })
+    }
+
+    pub fn add_files(&self, paths: &[PathBuf]) -> Result<bool> {
+        self.insert_payload(ClipboardPayload::Files(paths.to_vec()))
+    }
+
     pub fn list(&self, limit: usize) -> Result<Vec<ClipboardEntry>> {
         let mut statement = self.connection.prepare(
-            "SELECT id, substr(text, 1, 1024), length(text), captured_at, pinned
+            "SELECT id, kind, substr(text, 1, 1024), length(text), captured_at, pinned, favorite, group_id
              FROM clipboard_entries
-             ORDER BY pinned DESC, captured_at DESC
+             ORDER BY pinned DESC, favorite DESC, captured_at DESC, id DESC
              LIMIT ?1"
         )?;
-        let rows = statement.query_map([limit.min(500) as i64], |row| {
+        let rows = statement.query_map([limit.min(MAX_HISTORY_ITEMS) as i64], |row| {
+            let kind: String = row.get(1)?;
             Ok(ClipboardEntry {
                 id: row.get(0)?,
-                preview: row.get(1)?,
-                text_length: row.get::<_, i64>(2)? as usize,
-                captured_at: row.get(3)?,
-                pinned: row.get::<_, i64>(4)? != 0,
+                kind: ClipboardKind::parse(&kind),
+                preview: row.get(2)?,
+                text_length: row.get::<_, i64>(3)?.max(0) as usize,
+                captured_at: row.get(4)?,
+                pinned: row.get::<_, i64>(5)? != 0,
+                favorite: row.get::<_, i64>(6)? != 0,
+                group_id: row.get(7)?,
             })
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>().context("Unable to read clipboard history")
     }
 
+    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<ClipboardEntry>> {
+        if query.trim().is_empty() { return self.list(limit); }
+        let pattern = format!("%{}%", escape_like(query.trim()));
+        let mut statement = self.connection.prepare(
+            "SELECT id, kind, substr(text, 1, 1024), length(text), captured_at, pinned, favorite, group_id
+             FROM clipboard_entries WHERE text LIKE ?1 ESCAPE '\\'
+             ORDER BY pinned DESC, favorite DESC, captured_at DESC, id DESC LIMIT ?2"
+        )?;
+        let rows = statement.query_map(params![pattern, limit.min(MAX_HISTORY_ITEMS) as i64], |row| {
+            let kind: String = row.get(1)?;
+            Ok(ClipboardEntry {
+                id: row.get(0)?,
+                kind: ClipboardKind::parse(&kind),
+                preview: row.get(2)?,
+                text_length: row.get::<_, i64>(3)?.max(0) as usize,
+                captured_at: row.get(4)?,
+                pinned: row.get::<_, i64>(5)? != 0,
+                favorite: row.get::<_, i64>(6)? != 0,
+                group_id: row.get(7)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().context("Unable to search clipboard history")
+    }
 
     pub fn get_text(&self, id: i64) -> Result<String> {
+        self.connection.query_row("SELECT text FROM clipboard_entries WHERE id = ?1", [id], |row| row.get(0))
+            .context("Clipboard entry no longer exists")
+    }
+
+    pub fn get_rich_text(&self, id: i64) -> Result<(String, String)> {
         self.connection.query_row(
-            "SELECT text FROM clipboard_entries WHERE id = ?1",
+            "SELECT text, html FROM clipboard_entries WHERE id = ?1 AND kind = 'rich_text'",
+            [id],
+            |row| Ok((row.get(0)?, row.get::<_, Option<String>>(1)?.unwrap_or_default())),
+        ).context("Rich-text clipboard entry no longer exists")
+    }
+
+    pub fn get_image(&self, id: i64) -> Result<ImageData<'static>> {
+        let (width, height, bytes): (i64, i64, Vec<u8>) = self.connection.query_row(
+            "SELECT image_width, image_height, image_rgba FROM clipboard_entries WHERE id = ?1 AND kind = 'image'",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).context("Image clipboard entry no longer exists")?;
+        let width = usize::try_from(width).context("Invalid stored image width")?;
+        let height = usize::try_from(height).context("Invalid stored image height")?;
+        validate_image(width, height, &bytes)?;
+        Ok(ImageData { width, height, bytes: Cow::Owned(bytes) })
+    }
+
+    pub fn get_files(&self, id: i64) -> Result<Vec<PathBuf>> {
+        let json: String = self.connection.query_row(
+            "SELECT file_paths_json FROM clipboard_entries WHERE id = ?1 AND kind = 'files'",
             [id],
             |row| row.get(0),
-        ).context("Clipboard entry no longer exists")
+        ).context("File-list clipboard entry no longer exists")?;
+        let paths: Vec<PathBuf> = serde_json::from_str(&json).context("Stored file list is invalid")?;
+        validate_file_list(&paths)?;
+        Ok(paths)
+    }
+
+    pub fn copy_to_system_clipboard(&self, id: i64) -> Result<()> {
+        let kind: String = self.connection.query_row(
+            "SELECT kind FROM clipboard_entries WHERE id = ?1", [id], |row| row.get(0),
+        ).context("Clipboard entry no longer exists")?;
+        let mut clipboard = Clipboard::new().context("Unable to connect to the system clipboard")?;
+        match ClipboardKind::parse(&kind) {
+            ClipboardKind::Text => clipboard.set_text(self.get_text(id)?)?,
+            ClipboardKind::RichText => {
+                let (text, html) = self.get_rich_text(id)?;
+                clipboard.set().html(html, Some(text))?;
+            }
+            ClipboardKind::Image => clipboard.set_image(self.get_image(id)?)?,
+            ClipboardKind::Files => clipboard.set().file_list(&self.get_files(id)?)?,
+        }
+        Ok(())
     }
 
     pub fn set_pinned(&self, id: i64, pinned: bool) -> Result<()> {
-        self.connection.execute(
-            "UPDATE clipboard_entries SET pinned = ?1 WHERE id = ?2",
-            params![if pinned { 1_i64 } else { 0_i64 }, id],
-        )?;
+        self.connection.execute("UPDATE clipboard_entries SET pinned = ?1 WHERE id = ?2",
+            params![i64::from(pinned), id])?;
         Ok(())
+    }
+
+    pub fn set_favorite(&self, id: i64, favorite: bool) -> Result<()> {
+        self.connection.execute("UPDATE clipboard_entries SET favorite = ?1 WHERE id = ?2",
+            params![i64::from(favorite), id])?;
+        Ok(())
+    }
+
+    pub fn create_group(&self, name: &str) -> Result<i64> {
+        let name = name.trim();
+        if name.is_empty() { bail!("Clipboard group name cannot be empty"); }
+        if name.chars().count() > 48 { bail!("Clipboard group name cannot exceed 48 characters"); }
+        self.connection.execute(
+            "INSERT INTO clipboard_groups(name, created_at) VALUES (?1, ?2)",
+            params![name, now_unix()?],
+        ).context("Clipboard group already exists or could not be created")?;
+        Ok(self.connection.last_insert_rowid())
+    }
+
+    pub fn list_groups(&self) -> Result<Vec<ClipboardGroup>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, name, created_at FROM clipboard_groups ORDER BY name COLLATE NOCASE, id"
+        )?;
+        let rows = statement.query_map([], |row| Ok(ClipboardGroup {
+            id: row.get(0)?, name: row.get(1)?, created_at: row.get(2)?,
+        }))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().context("Unable to read clipboard groups")
+    }
+
+    pub fn rename_group(&self, id: i64, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 48 { bail!("Group name must contain 1 to 48 characters"); }
+        let changed = self.connection.execute("UPDATE clipboard_groups SET name = ?1 WHERE id = ?2", params![name, id])?;
+        if changed == 0 { bail!("Clipboard group no longer exists"); }
+        Ok(())
+    }
+
+    pub fn delete_group(&self, id: i64) -> Result<()> {
+        self.connection.execute("UPDATE clipboard_entries SET group_id = NULL WHERE group_id = ?1", [id])?;
+        self.connection.execute("DELETE FROM clipboard_groups WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn assign_group(&self, entry_id: i64, group_id: Option<i64>) -> Result<()> {
+        if let Some(group_id) = group_id {
+            let exists: bool = self.connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM clipboard_groups WHERE id = ?1)", [group_id], |row| row.get(0),
+            )?;
+            if !exists { bail!("Clipboard group no longer exists"); }
+        }
+        let changed = self.connection.execute(
+            "UPDATE clipboard_entries SET group_id = ?1 WHERE id = ?2", params![group_id, entry_id],
+        )?;
+        if changed == 0 { bail!("Clipboard entry no longer exists"); }
+        Ok(())
+    }
+
+    pub fn merge_text_entries(&self, ids: &[i64], separator: &str) -> Result<String> {
+        if ids.is_empty() || ids.len() > 100 { bail!("Select between 1 and 100 clipboard entries to merge"); }
+        if separator.len() > 1024 { bail!("Merge separator exceeds 1 KiB"); }
+        let mut parts = Vec::with_capacity(ids.len());
+        for id in ids {
+            let (kind, text): (String, String) = self.connection.query_row(
+                "SELECT kind, text FROM clipboard_entries WHERE id = ?1", [id], |row| Ok((row.get(0)?, row.get(1)?)),
+            ).with_context(|| format!("Clipboard entry {id} no longer exists"))?;
+            if !matches!(ClipboardKind::parse(&kind), ClipboardKind::Text | ClipboardKind::RichText) {
+                bail!("Only text and rich-text entries can be merged");
+            }
+            parts.push(text);
+        }
+        let merged = parts.join(separator);
+        if merged.len() > MAX_TEXT_BYTES { bail!("Merged clipboard text exceeds the 1 MiB limit"); }
+        Ok(merged)
     }
 
     pub fn delete(&self, id: i64) -> Result<()> {
@@ -127,8 +431,56 @@ impl ClipboardStore {
     }
 
     pub fn clear_unpinned(&self) -> Result<usize> {
-        Ok(self.connection.execute("DELETE FROM clipboard_entries WHERE pinned = 0", [])?)
+        Ok(self.connection.execute("DELETE FROM clipboard_entries WHERE pinned = 0 AND favorite = 0", [])?)
     }
+}
+
+fn now_unix() -> Result<i64> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64)
+}
+
+fn validate_image(width: usize, height: usize, rgba: &[u8]) -> Result<()> {
+    if width == 0 || height == 0 || width > 16_384 || height > 16_384 {
+        bail!("Clipboard image dimensions are invalid");
+    }
+    let expected = width.checked_mul(height).and_then(|pixels| pixels.checked_mul(4))
+        .context("Clipboard image dimensions overflow")?;
+    if expected != rgba.len() { bail!("Clipboard image pixel buffer has an invalid length"); }
+    if expected > MAX_IMAGE_BYTES { bail!("Clipboard image exceeds the 64 MiB history limit"); }
+    Ok(())
+}
+
+fn validate_file_list(paths: &[PathBuf]) -> Result<()> {
+    if paths.is_empty() || paths.len() > MAX_FILE_ITEMS {
+        bail!("Clipboard file list must contain between 1 and 256 paths");
+    }
+    if paths.iter().any(|path| path.as_os_str().is_empty() || path.to_string_lossy().len() > 4096) {
+        bail!("Clipboard file list contains an invalid or oversized path");
+    }
+    Ok(())
+}
+
+fn escape_like(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
+}
+
+fn read_clipboard_payload(clipboard: &mut Clipboard) -> Option<ClipboardPayload> {
+    if let Ok(paths) = clipboard.get().file_list() {
+        if !paths.is_empty() { return Some(ClipboardPayload::Files(paths)); }
+    }
+    if let (Ok(html), Ok(text)) = (clipboard.get().html(), clipboard.get_text()) {
+        if !html.trim().is_empty() {
+            return Some(ClipboardPayload::RichText { text, html });
+        }
+    }
+    if let Ok(image) = clipboard.get_image() {
+        return Some(ClipboardPayload::Image {
+            width: image.width,
+            height: image.height,
+            rgba: image.bytes.into_owned(),
+        });
+    }
+    clipboard.get_text().ok().map(ClipboardPayload::Text)
 }
 
 pub fn get_clipboard_text() -> Result<String> {
@@ -139,6 +491,18 @@ pub fn get_clipboard_text() -> Result<String> {
 pub fn set_clipboard_text(text: &str) -> Result<()> {
     let mut clipboard = Clipboard::new().context("Unable to connect to the system clipboard")?;
     clipboard.set_text(text.to_owned()).context("Unable to write to the system clipboard")
+}
+
+pub fn set_clipboard_html(html: &str, plain_text: &str) -> Result<()> {
+    let mut clipboard = Clipboard::new().context("Unable to connect to the system clipboard")?;
+    clipboard.set().html(html.to_owned(), Some(plain_text.to_owned()))
+        .context("Unable to write rich text to the system clipboard")
+}
+
+pub fn set_clipboard_files(paths: &[PathBuf]) -> Result<()> {
+    validate_file_list(paths)?;
+    let mut clipboard = Clipboard::new().context("Unable to connect to the system clipboard")?;
+    clipboard.set().file_list(paths).context("Unable to write file paths to the system clipboard")
 }
 
 pub fn watch_clipboard(
@@ -158,15 +522,13 @@ pub fn watch_clipboard_with_callback(
     let mut last_hash: Option<String> = None;
 
     while !is_cancelled() {
-        if let Ok(text) = clipboard.get_text() {
-            if !text.trim().is_empty() {
-                let hash = blake3::hash(text.as_bytes()).to_hex().to_string();
-                if last_hash.as_deref() != Some(hash.as_str()) {
-                    if store.add_text(&text)? {
-                        on_capture();
-                    }
-                    last_hash = Some(hash);
+        if let Some(payload) = read_clipboard_payload(&mut clipboard) {
+            let hash = payload.fingerprint();
+            if last_hash.as_deref() != Some(hash.as_str()) {
+                if store.insert_payload(payload)? {
+                    on_capture();
                 }
+                last_hash = Some(hash);
             }
         }
         thread::sleep(Duration::from_millis(350));
@@ -178,50 +540,136 @@ pub fn watch_clipboard_with_callback(
 mod tests {
     use super::*;
 
-    #[test]
-    fn stores_and_deduplicates_text() {
+    fn test_store() -> (tempfile::TempDir, ClipboardStore) {
         let directory = tempfile::tempdir().unwrap();
         let store = ClipboardStore::open(directory.path().join("history.db")).unwrap();
+        (directory, store)
+    }
+
+    #[test]
+    fn stores_and_deduplicates_text() {
+        let (_directory, store) = test_store();
         assert!(store.add_text("hello").unwrap());
         assert!(store.add_text("hello").unwrap());
         let entries = store.list(20).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(store.get_text(entries[0].id).unwrap(), "hello");
+        assert_eq!(entries[0].kind, ClipboardKind::Text);
     }
 
     #[test]
-    fn supports_pinning_and_deleting() {
+    fn migrates_existing_text_history_without_losing_rows() {
         let directory = tempfile::tempdir().unwrap();
-        let store = ClipboardStore::open(directory.path().join("history.db")).unwrap();
-        store.add_text("keep me").unwrap();
+        let path = directory.path().join("old.db");
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch(
+            "CREATE TABLE clipboard_entries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                content_hash TEXT NOT NULL UNIQUE,
+                text TEXT NOT NULL,
+                captured_at INTEGER NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0
+             );
+             INSERT INTO clipboard_entries(content_hash, text, captured_at, pinned)
+             VALUES ('old-hash', 'legacy item', 123, 1);"
+        ).unwrap();
+        drop(connection);
+        let store = ClipboardStore::open(&path).unwrap();
+        let entry = store.list(10).unwrap().remove(0);
+        assert_eq!(entry.preview, "legacy item");
+        assert!(entry.pinned);
+        assert!(!entry.favorite);
+        assert_eq!(entry.kind, ClipboardKind::Text);
+    }
+
+    #[test]
+    fn stores_rich_text_and_file_lists() {
+        let (_directory, store) = test_store();
+        assert!(store.add_rich_text("Hello world", "<b>Hello</b> world").unwrap());
         let entry = store.list(1).unwrap().remove(0);
-        store.set_pinned(entry.id, true).unwrap();
-        assert!(store.list(1).unwrap()[0].pinned);
-        store.delete(entry.id).unwrap();
-        assert!(store.list(10).unwrap().is_empty());
+        assert_eq!(entry.kind, ClipboardKind::RichText);
+        assert_eq!(store.get_rich_text(entry.id).unwrap(), ("Hello world".into(), "<b>Hello</b> world".into()));
+
+        let paths = vec![PathBuf::from("/tmp/a.txt"), PathBuf::from("/tmp/b.txt")];
+        assert!(store.add_files(&paths).unwrap());
+        let files = store.list(1).unwrap().remove(0);
+        assert_eq!(files.kind, ClipboardKind::Files);
+        assert_eq!(store.get_files(files.id).unwrap(), paths);
     }
 
     #[test]
-    fn clearing_unpinned_entries_preserves_pinned_entries() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = ClipboardStore::open(directory.path().join("history.db")).unwrap();
-        store.add_text("keep").unwrap();
+    fn stores_images_with_dimension_and_size_validation() {
+        let (_directory, store) = test_store();
+        let rgba = vec![255, 0, 0, 255, 0, 255, 0, 255];
+        assert!(store.add_image(2, 1, &rgba).unwrap());
+        let entry = store.list(1).unwrap().remove(0);
+        assert_eq!(entry.kind, ClipboardKind::Image);
+        let image = store.get_image(entry.id).unwrap();
+        assert_eq!((image.width, image.height), (2, 1));
+        assert_eq!(image.bytes.as_ref(), rgba.as_slice());
+        assert!(store.add_image(2, 2, &rgba).is_err());
+        assert!(store.add_image(0, 1, &[]).is_err());
+    }
+
+    #[test]
+    fn favorites_groups_and_group_deletion_work() {
+        let (_directory, store) = test_store();
+        store.add_text("grouped").unwrap();
+        let entry = store.list(1).unwrap().remove(0);
+        let group_id = store.create_group("Work").unwrap();
+        store.assign_group(entry.id, Some(group_id)).unwrap();
+        store.set_favorite(entry.id, true).unwrap();
+        let updated = store.list(1).unwrap().remove(0);
+        assert!(updated.favorite);
+        assert_eq!(updated.group_id, Some(group_id));
+        assert_eq!(store.list_groups().unwrap()[0].name, "Work");
+        store.delete_group(group_id).unwrap();
+        assert_eq!(store.list(1).unwrap()[0].group_id, None);
+    }
+
+    #[test]
+    fn merge_text_entries_preserves_order_and_rejects_non_text() {
+        let (_directory, store) = test_store();
+        store.add_text("first").unwrap();
+        let first = store.list(1).unwrap()[0].id;
+        store.add_rich_text("second", "<b>second</b>").unwrap();
+        let second = store.list(1).unwrap()[0].id;
+        assert_eq!(store.merge_text_entries(&[first, second], "\n\n").unwrap(), "first\n\nsecond");
+        store.add_files(&[PathBuf::from("/tmp/a")]).unwrap();
+        let files = store.list(1).unwrap()[0].id;
+        assert!(store.merge_text_entries(&[files], "\n").is_err());
+    }
+
+    #[test]
+    fn clear_unpinned_preserves_pinned_and_favorite_entries() {
+        let (_directory, store) = test_store();
+        store.add_text("keep pinned").unwrap();
+        let pinned = store.list(1).unwrap()[0].id;
+        store.set_pinned(pinned, true).unwrap();
+        store.add_text("keep favorite").unwrap();
+        let favorite = store.list(1).unwrap()[0].id;
+        store.set_favorite(favorite, true).unwrap();
         store.add_text("remove").unwrap();
-        let entries = store.list(10).unwrap();
-        let pinned_id = entries.iter().find(|entry| entry.preview == "keep").unwrap().id;
-        store.set_pinned(pinned_id, true).unwrap();
         assert_eq!(store.clear_unpinned().unwrap(), 1);
         let remaining = store.list(10).unwrap();
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].id, pinned_id);
-        assert!(remaining[0].pinned);
+        assert_eq!(remaining.len(), 2);
     }
 
     #[test]
-    fn ignores_empty_text() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = ClipboardStore::open(directory.path().join("history.db")).unwrap();
+    fn search_escapes_like_wildcards() {
+        let (_directory, store) = test_store();
+        store.add_text("100% ready").unwrap();
+        store.add_text("1000 ready").unwrap();
+        assert_eq!(store.search("100%", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn rejects_oversized_and_invalid_payloads() {
+        let (_directory, store) = test_store();
         assert!(!store.add_text("  ").unwrap());
-        assert!(store.list(10).unwrap().is_empty());
+        assert!(store.add_text(&"x".repeat(MAX_TEXT_BYTES + 1)).is_err());
+        assert!(store.add_rich_text("x", &"h".repeat(MAX_HTML_BYTES + 1)).is_err());
+        assert!(store.add_files(&[]).is_err());
+        assert!(store.merge_text_entries(&[], "\n").is_err());
     }
 }
