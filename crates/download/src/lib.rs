@@ -2,7 +2,7 @@
 //! Tasks are stored in SQLite and streamed to private partial files. A partial
 //! file is retained on cancellation and atomically moved into place on success.
 
-use std::{fs::{self, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+use std::{fs::{self, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use newtools_core::{CoreRuntime, TaskHandle};
 use reqwest::blocking::Client;
@@ -51,7 +51,26 @@ impl DownloadProgress {
 }
 
 #[derive(Clone, Debug)]
-pub struct DownloadManager { database_path: PathBuf, client: Client }
+pub struct DownloadManager {
+    database_path: PathBuf,
+    client: Client,
+    rate_limiter: Arc<Mutex<RateLimitState>>,
+}
+
+#[derive(Debug)]
+struct RateLimitState {
+    bytes_per_sec: Option<u64>,
+    next_allowed: Instant,
+}
+
+impl RateLimitState {
+    fn reserve_delay(&mut self, bytes: usize, now: Instant) -> Duration {
+        let Some(limit) = self.bytes_per_sec else { return Duration::ZERO; };
+        let slot = self.next_allowed.max(now);
+        self.next_allowed = slot + Duration::from_secs_f64(bytes as f64 / limit as f64);
+        slot.saturating_duration_since(now)
+    }
+}
 
 impl DownloadManager {
     pub fn platform_database_path() -> Result<PathBuf> {
@@ -72,7 +91,11 @@ impl DownloadManager {
                 }
             }))
             .user_agent(concat!("NewTools3000/", env!("CARGO_PKG_VERSION"))).build()?;
-        let manager = Self { database_path, client };
+        let manager = Self {
+            database_path,
+            client,
+            rate_limiter: Arc::new(Mutex::new(RateLimitState { bytes_per_sec: None, next_allowed: Instant::now() })),
+        };
         manager.connection()?.execute_batch(
             "PRAGMA journal_mode=WAL;
              PRAGMA synchronous=NORMAL;
@@ -174,7 +197,21 @@ impl DownloadManager {
         self.run_inner(id, Some(max_bytes), None, cancelled, progress)
     }
 
-    /// Run a download with an optional per-task hard speed limit in bytes per second.
+    /// Set the shared download bandwidth cap for this manager and all of its clones.
+    /// The limit is aggregate across concurrent tasks. `None` means unlimited.
+    pub fn set_global_speed_limit(&self, speed_limit_bytes_per_sec: Option<u64>) -> Result<()> {
+        if let Some(limit) = speed_limit_bytes_per_sec {
+            ensure!(limit > 0, "Speed limit must be greater than zero");
+        }
+        let mut state = self.rate_limiter.lock().map_err(|_| anyhow!("Download rate limiter is unavailable"))?;
+        if state.bytes_per_sec != speed_limit_bytes_per_sec {
+            state.bytes_per_sec = speed_limit_bytes_per_sec;
+            state.next_allowed = Instant::now();
+        }
+        Ok(())
+    }
+
+    /// Run a download after setting the shared aggregate speed cap.
     /// A zero limit is rejected; `None` means unlimited.
     pub fn run_with_speed_limit(
         &self,
@@ -183,10 +220,8 @@ impl DownloadManager {
         cancelled: impl FnMut() -> bool,
         progress: impl FnMut(DownloadProgress),
     ) -> Result<DownloadRecord> {
-        if let Some(limit) = speed_limit_bytes_per_sec {
-            ensure!(limit > 0, "Speed limit must be greater than zero");
-        }
-        self.run_inner(id, None, speed_limit_bytes_per_sec, cancelled, progress)
+        self.set_global_speed_limit(speed_limit_bytes_per_sec)?;
+        self.run_inner(id, None, None, cancelled, progress)
     }
 
     fn run_inner(
@@ -205,7 +240,7 @@ impl DownloadManager {
             ensure!(existing <= limit, "Existing partial download exceeds the size limit");
         }
         self.claim_download(id, existing, record.total_bytes)?;
-        let result = self.transfer(&record, &partial, existing, max_bytes, speed_limit_bytes_per_sec, &mut cancelled, &mut progress);
+        let result = self.transfer(&record, &partial, existing, max_bytes, &mut cancelled, &mut progress);
         match result {
             Ok(Transfer::Paused(bytes, total)) => self.set_state(id, DownloadStatus::Paused, bytes, total, None)?,
             Ok(Transfer::Complete(bytes, total)) => {
@@ -225,7 +260,7 @@ impl DownloadManager {
         self.get(id)?.ok_or_else(|| anyhow!("Download disappeared after transfer"))
     }
 
-    fn transfer(&self, record: &DownloadRecord, partial: &Path, existing: u64, max_bytes: Option<u64>, speed_limit_bytes_per_sec: Option<u64>, cancelled: &mut impl FnMut() -> bool, progress: &mut impl FnMut(DownloadProgress)) -> Result<Transfer> {
+    fn transfer(&self, record: &DownloadRecord, partial: &Path, existing: u64, max_bytes: Option<u64>, cancelled: &mut impl FnMut() -> bool, progress: &mut impl FnMut(DownloadProgress)) -> Result<Transfer> {
         let mut request = self.client.get(&record.url);
         if existing > 0 { request = request.header(RANGE, format!("bytes={existing}-")); }
         let mut response = request.send().context("HTTP request failed")?;
@@ -274,21 +309,21 @@ impl DownloadManager {
             if let Some(limit) = max_bytes {
                 ensure!(next_bytes <= limit, "Download exceeds the configured size limit");
             }
+            let wait = {
+                let mut limiter = self.rate_limiter.lock().map_err(|_| anyhow!("Download rate limiter is unavailable"))?;
+                limiter.reserve_delay(count, Instant::now())
+            };
+            let deadline = Instant::now() + wait;
+            while Instant::now() < deadline {
+                if cancelled() {
+                    file.flush()?;
+                    file.sync_all()?;
+                    return Ok(Transfer::Paused(bytes, total));
+                }
+                std::thread::sleep(deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(25)));
+            }
             file.write_all(&buffer[..count])?;
             bytes = next_bytes;
-            if let Some(limit) = speed_limit_bytes_per_sec {
-                let transferred = bytes.saturating_sub(offset);
-                let target_elapsed = Duration::from_secs_f64(transferred as f64 / limit as f64);
-                while transfer_started.elapsed() < target_elapsed {
-                    if cancelled() {
-                        file.flush()?;
-                        file.sync_all()?;
-                        return Ok(Transfer::Paused(bytes, total));
-                    }
-                    let remaining = target_elapsed.saturating_sub(transfer_started.elapsed());
-                    std::thread::sleep(remaining.min(Duration::from_millis(25)));
-                }
-            }
             let elapsed = transfer_started.elapsed().as_secs_f64().max(0.001);
             let speed = (bytes.saturating_sub(offset) as f64 / elapsed).round() as u64;
             let eta_seconds = total.map(|total| total.saturating_sub(bytes))
@@ -572,6 +607,15 @@ mod tests {
         server.join().unwrap();
         assert!(!task.destination.exists());
         assert!(manager.delete(task.id, true).unwrap());
+    }
+
+    #[test]
+    fn aggregate_rate_limiter_shares_bandwidth_reservations() {
+        let now = Instant::now();
+        let mut state = RateLimitState { bytes_per_sec: Some(1024), next_allowed: now };
+        assert_eq!(state.reserve_delay(1024, now), Duration::ZERO);
+        assert_eq!(state.reserve_delay(512, now), Duration::from_millis(1000));
+        assert_eq!(state.reserve_delay(512, now), Duration::from_millis(1500));
     }
 
     #[test]
