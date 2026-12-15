@@ -91,6 +91,8 @@ struct RootView {
     config_status: String,
     clipboard_entries: Vec<ClipboardEntry>,
     clipboard_status: String,
+    clipboard_search_active: bool,
+    clipboard_search_previous_text_state: Option<AnnotationTextInputState>,
     clipboard_database_path: Option<PathBuf>,
     download_manager: Option<DownloadManager>,
     download_records: Vec<DownloadRecord>,
@@ -936,6 +938,12 @@ impl RootView {
 
     fn annotation_text_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
+        if key.eq_ignore_ascii_case("escape") && self.clipboard_search_active {
+            self.close_clipboard_search();
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if key.eq_ignore_ascii_case("escape") && self.input_field_editing.is_some() {
             self.cancel_input_rule_field_edit();
             cx.notify();
@@ -2346,6 +2354,31 @@ impl RootView {
     }
 
 
+    fn begin_clipboard_search(&mut self) {
+        if self.input_json_editing || self.input_search_active || self.input_field_editing.is_some() {
+            self.clipboard_status = "请先关闭当前编辑界面。".to_owned();
+            return;
+        }
+        if self.clipboard_search_active { return; }
+        self.clipboard_search_previous_text_state = self.annotation_text_input.lock().ok().map(|state| state.clone());
+        if let Ok(mut state) = self.annotation_text_input.lock() {
+            state.text.clear();
+            state.selection = 0..0;
+            state.selection_reversed = false;
+            state.marked_range = None;
+            end_text_mouse_selection(&mut state);
+        }
+        self.clipboard_search_active = true;
+        self.clipboard_status = "输入关键词筛选剪贴板记录（搜索每条记录前 1024 个字符）。".to_owned();
+    }
+
+    fn close_clipboard_search(&mut self) {
+        self.clipboard_search_active = false;
+        if let Some(previous) = self.clipboard_search_previous_text_state.take() {
+            if let Ok(mut state) = self.annotation_text_input.lock() { *state = previous; }
+        }
+    }
+
     fn refresh_download_records(&mut self) {
         if let Some(manager) = &self.download_manager {
             match manager.list(500) {
@@ -3132,6 +3165,12 @@ impl Render for RootView {
                                 )
                             })
                             .when(self.page == AppPage::Clipboard, |content| {
+                                let clipboard_query = if self.clipboard_search_active {
+                                    self.annotation_text_input.lock().map(|state| state.text.to_lowercase()).unwrap_or_default()
+                                } else { String::new() };
+                                let filtered_entries: Vec<_> = self.clipboard_entries.iter()
+                                    .filter(|entry| clipboard_query.is_empty() || entry.preview.to_lowercase().contains(&clipboard_query))
+                                    .collect();
                                 content.child(
                                     div()
                                         .mt_4()
@@ -3144,17 +3183,46 @@ impl Render for RootView {
                                                 .border_1()
                                                 .border_color(panel_border)
                                                 .text_color(secondary)
-                                                .child(format!("{}  ·  {}", self.clipboard_status, self.watch_status)),
+                                                .child(format!("{}  ·  {}", self.clipboard_status, self.watch_status))
+                                                .child(div().flex().gap_2()
+                                                    .child(div().id("clipboard-search-toggle").px_3().py_2().rounded_md().bg(panel_border)
+                                                        .child(if self.clipboard_search_active { "关闭搜索" } else { "搜索历史" })
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            if this.clipboard_search_active { this.close_clipboard_search(); }
+                                                            else { this.begin_clipboard_search(); window.focus(&this.annotation_text_focus, cx); }
+                                                            cx.notify();
+                                                        })))
+                                                    .when(self.clipboard_search_active, |row| row.child(div().text_xs().text_color(muted).child(format!("匹配 {} 条", filtered_entries.len()))))),
                                         )
-                                        .when(self.clipboard_entries.is_empty(), |list| {
+                                        .when(self.clipboard_search_active, |panel| {
+                                            let text = self.annotation_text_input.lock().map(|state| state.text.clone()).unwrap_or_default();
+                                            panel.child(div().w_full().min_h(px(42.0)).p_3().rounded_md().bg(panel).border_1().border_color(panel_border)
+                                                .track_focus(&self.annotation_text_focus)
+                                                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                                                    window.focus(&this.annotation_text_focus, cx);
+                                                    if let Ok(mut state) = this.annotation_text_input.lock() {
+                                                        let end = utf16_len(&state.text);
+                                                        state.selection = end..end;
+                                                        state.selection_reversed = false;
+                                                    }
+                                                }))
+                                                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| { this.annotation_text_key_down(event, cx); }))
+                                                .child(if text.is_empty() { "搜索剪贴板文本…" } else { text.as_str() })
+                                                .child({
+                                                    let bounds = self.annotation_text_input_bounds.clone();
+                                                    canvas(move |rect, _, _| { *bounds.borrow_mut() = Some(rect); }, |_, _, _, _| {})
+                                                        .absolute().top_0().left_0().size_full()
+                                                }))
+                                        })
+                                        .when(filtered_entries.is_empty(), |list| {
                                             list.child(
                                                 div()
                                                     .p_5()
                                                     .text_color(muted)
-                                                    .child("暂无已保存的文本记录"),
+                                                    .child(if self.clipboard_entries.is_empty() { "暂无已保存的文本记录" } else { "没有匹配的剪贴板记录" }),
                                             )
                                         })
-                                        .children(self.clipboard_entries.iter().map(|entry| {
+                                        .children(filtered_entries.iter().map(|entry| {
                                             div()
                                                 .p_4()
                                                 .rounded_lg()
@@ -3659,7 +3727,7 @@ fn main() {
     };
 
     let (clipboard_entries, clipboard_status) = match ClipboardStore::open_existing_platform() {
-        Ok(Some(store)) => match store.list(100) {
+        Ok(Some(store)) => match store.list(500) {
             Ok(entries) => (entries, "已读取本机保存的记录。".to_owned()),
             Err(error) => (Vec::new(), format!("读取历史记录失败：{error}")),
         },
@@ -3720,6 +3788,8 @@ fn main() {
                     config_status,
                     clipboard_entries,
                     clipboard_status,
+                    clipboard_search_active: false,
+                    clipboard_search_previous_text_state: None,
                     clipboard_database_path,
                     download_manager,
                     download_records,
@@ -4094,7 +4164,7 @@ fn main() {
                         if refresh_history {
                             let entries = cx.background_executor().spawn(async move {
                                 match ClipboardStore::open_existing_platform() {
-                                    Ok(Some(store)) => store.list(100).unwrap_or_default(),
+                                    Ok(Some(store)) => store.list(500).unwrap_or_default(),
                                     _ => Vec::new(),
                                 }
                             }).await;

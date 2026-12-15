@@ -87,7 +87,7 @@ impl ClipboardStore {
 
     pub fn list(&self, limit: usize) -> Result<Vec<ClipboardEntry>> {
         let mut statement = self.connection.prepare(
-            "SELECT id, substr(text, 1, 256), length(text), captured_at, pinned
+            "SELECT id, substr(text, 1, 1024), length(text), captured_at, pinned
              FROM clipboard_entries
              ORDER BY pinned DESC, captured_at DESC
              LIMIT ?1"
