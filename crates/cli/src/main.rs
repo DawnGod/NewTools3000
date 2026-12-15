@@ -1,5 +1,7 @@
 use anyhow::{Result, bail};
 use newtools_search::{SearchOptions, search_files};
+use newtools_download::{DownloadManager, DownloadStatus};
+use std::path::PathBuf;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 
@@ -18,9 +20,48 @@ fn main() -> Result<()> {
             eprintln!("scanned={} skipped={} truncated={}", summary.scanned_entries, summary.skipped_errors, summary.truncated);
         }
         Some("mcp") => run_mcp()?,
+        Some("download") => run_download(args.collect())?,
         _ => {
-            eprintln!("NewTools3000 local CLI\n\nCommands:\n  search <query>  Search files under your home directory\n  mcp             Start the local stdio MCP server");
+            eprintln!("NewTools3000 local CLI\n\nCommands:\n  search <query>  Search files under your home directory\n  download add <url> <directory>  Queue an HTTP/HTTPS download
+  download list                   List persisted downloads
+  download run <id>               Run or resume one download
+  mcp                             Start the local stdio MCP server");
         }
+    }
+    Ok(())
+}
+
+
+fn download_database_path() -> Result<PathBuf> {
+    let root = dirs::data_local_dir().ok_or_else(|| anyhow::anyhow!("Unable to locate the local data directory"))?;
+    Ok(root.join("NewTools3000").join("downloads.db"))
+}
+
+fn run_download(args: Vec<String>) -> Result<()> {
+    let manager = DownloadManager::open(download_database_path()?)?;
+    match args.first().map(String::as_str) {
+        Some("add") if args.len() >= 3 => {
+            let record = manager.enqueue(&args[1], PathBuf::from(&args[2]))?;
+            println!("Queued #{} {} -> {}", record.id, record.url, record.destination.display());
+        }
+        Some("list") => {
+            for record in manager.list(500)? {
+                println!("#{}\t{:?}\t{} / {}\t{}", record.id, record.status, record.downloaded_bytes,
+                    record.total_bytes.map(|v| v.to_string()).unwrap_or_else(|| "?".into()), record.destination.display());
+                if let Some(error) = record.error { eprintln!("  {error}"); }
+            }
+        }
+        Some("run") if args.len() == 2 => {
+            let id = args[1].parse::<i64>()?;
+            let record = manager.run(id, || false, |progress| {
+                let total = progress.total_bytes.map(|v| v.to_string()).unwrap_or_else(|| "?".into());
+                eprint!("\\r#{} {} / {} bytes", id, progress.downloaded_bytes, total);
+            })?;
+            eprintln!();
+            if record.status == DownloadStatus::Completed { println!("Completed: {}", record.destination.display()); }
+            else { println!("Status: {:?}", record.status); }
+        }
+        _ => bail!("Usage: newtools3000-cli download add <url> <directory> | list | run <id>"),
     }
     Ok(())
 }

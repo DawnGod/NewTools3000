@@ -65,6 +65,9 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo run -p newtools3000
 cargo run -p newtools-cli -- search <query>
+cargo run -p newtools-cli -- download add <url> <directory>
+cargo run -p newtools-cli -- download list
+cargo run -p newtools-cli -- download run <id>
 cargo build --release -p newtools3000 -p newtools-cli
 ```
 
