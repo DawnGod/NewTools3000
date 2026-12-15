@@ -27,7 +27,7 @@ pub struct AppConfig {
     pub clipboard_capture_files_enabled: bool,
     pub clipboard_template_variable_enabled: bool,
     pub input_expansion_enabled: bool,
-    /// Per-download speed cap in KiB/s; zero means unlimited.
+    /// Aggregate bandwidth cap shared by concurrent downloads, in KiB/s; zero means unlimited.
     pub download_speed_limit_kib: u32,
     pub language: String,
 }
