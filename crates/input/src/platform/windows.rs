@@ -405,9 +405,10 @@ fn process_text_edit_event(sender: &UIElement, state: &Arc<SharedState>) {
         return;
     }
     let focused_now = automation.get_focused_element();
-    if !sender.has_keyboard_focus().unwrap_or(false)
-        || focused_now.map(|focused| automation.compare_elements(sender, &focused).unwrap_or(false)).unwrap_or(false) == false
-    {
+    let focus_matches = focused_now
+        .map(|focused| automation.compare_elements(sender, &focused).unwrap_or(false))
+        .unwrap_or(false);
+    if !sender.has_keyboard_focus().unwrap_or(false) || !focus_matches {
         reset_after_replacement_failure(state, &control_id, &rules, &context);
         return;
     }
