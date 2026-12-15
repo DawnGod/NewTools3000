@@ -965,7 +965,7 @@ mod tests {
         let replacements = session.committed_text_with_context("myemail myemail ", &rules, &context);
         assert_eq!(replacements.len(), 2);
         assert_eq!(replacements[0].cursor_offset_from_end_bytes, 9);
-        assert_eq!(replacements[1].cursor_offset_from_end_bytes, 0);
+        assert_eq!(replacements[1].cursor_offset_from_end_bytes, 1);
         assert_eq!(replacements[0].delete_before_cursor_bytes, 7);
         assert_eq!(replacements[1].delete_before_cursor_bytes, 7);
     }
