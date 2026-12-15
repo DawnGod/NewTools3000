@@ -1,5 +1,8 @@
 use std::borrow::Cow;
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
+
+use image::{DynamicImage, ImageBuffer, ImageFormat, Rgba};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -60,6 +63,7 @@ pub struct ClipboardEntry {
     pub pinned: bool,
     pub favorite: bool,
     pub group_id: Option<i64>,
+    pub thumbnail_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -116,6 +120,7 @@ impl ClipboardPayload {
 
 pub struct ClipboardStore {
     connection: Connection,
+    preview_directory: PathBuf,
 }
 
 impl ClipboardStore {
@@ -141,6 +146,8 @@ impl ClipboardStore {
         }
         let connection = Connection::open(path)
             .with_context(|| format!("Unable to open clipboard database {}", path.display()))?;
+        let preview_directory = path.parent().unwrap_or_else(|| Path::new("."))
+            .join("clipboard-previews");
         connection.busy_timeout(Duration::from_secs(3))?;
         connection.execute_batch(
             "PRAGMA journal_mode=WAL;
@@ -212,7 +219,7 @@ impl ClipboardStore {
              CREATE INDEX IF NOT EXISTS idx_clipboard_entries_group
                  ON clipboard_entries(group_id, captured_at DESC);",
         )?;
-        Ok(Self { connection })
+        Ok(Self { connection, preview_directory })
     }
 
     fn insert_payload(&self, payload: ClipboardPayload) -> Result<bool> {
@@ -296,7 +303,9 @@ impl ClipboardStore {
                 group_id: row.get(7)?,
             })
         })?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().context("Unable to read clipboard history")
+        let mut entries = rows.collect::<rusqlite::Result<Vec<_>>>().context("Unable to read clipboard history")?;
+        self.attach_image_thumbnails(&mut entries);
+        Ok(entries)
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<ClipboardEntry>> {
@@ -320,7 +329,35 @@ impl ClipboardStore {
                 group_id: row.get(7)?,
             })
         })?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().context("Unable to search clipboard history")
+        let mut entries = rows.collect::<rusqlite::Result<Vec<_>>>().context("Unable to search clipboard history")?;
+        self.attach_image_thumbnails(&mut entries);
+        Ok(entries)
+    }
+
+    fn attach_image_thumbnails(&self, entries: &mut [ClipboardEntry]) {
+        for entry in entries.iter_mut().filter(|entry| entry.kind == ClipboardKind::Image) {
+            entry.thumbnail_path = self.ensure_image_thumbnail(entry.id).ok();
+        }
+    }
+
+    fn ensure_image_thumbnail(&self, id: i64) -> Result<PathBuf> {
+        std::fs::create_dir_all(&self.preview_directory)
+            .with_context(|| format!("Unable to create {}", self.preview_directory.display()))?;
+        let target = self.preview_directory.join(format!("{id}.png"));
+        if target.is_file() { return Ok(target); }
+        let image = self.get_image(id)?;
+        let buffer = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(image.width as u32, image.height as u32, image.bytes.into_owned())
+            .context("Stored clipboard image has an invalid pixel buffer")?;
+        let thumbnail = image::imageops::thumbnail(&buffer, 192, 128);
+        let mut encoded = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(thumbnail).write_to(&mut encoded, ImageFormat::Png)?;
+        let temporary = self.preview_directory.join(format!(".{id}-{}.tmp", std::process::id()));
+        std::fs::write(&temporary, encoded.into_inner())?;
+        match std::fs::rename(&temporary, &target) {
+            Ok(()) => Ok(target),
+            Err(error) if target.is_file() => { let _ = std::fs::remove_file(&temporary); Ok(target) }
+            Err(error) => { let _ = std::fs::remove_file(&temporary); Err(error.into()) }
+        }
     }
 
     pub fn get_text(&self, id: i64) -> Result<String> {
@@ -457,11 +494,18 @@ impl ClipboardStore {
 
     pub fn delete(&self, id: i64) -> Result<()> {
         self.connection.execute("DELETE FROM clipboard_entries WHERE id = ?1", [id])?;
+        let _ = std::fs::remove_file(self.preview_directory.join(format!("{id}.png")));
         Ok(())
     }
 
     pub fn clear_unpinned(&self) -> Result<usize> {
-        Ok(self.connection.execute("DELETE FROM clipboard_entries WHERE pinned = 0 AND favorite = 0", [])?)
+        let mut statement = self.connection.prepare("SELECT id FROM clipboard_entries WHERE pinned = 0 AND favorite = 0 AND kind = 'image'")?;
+        let ids = statement.query_map([], |row| row.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(statement);
+        let removed = self.connection.execute("DELETE FROM clipboard_entries WHERE pinned = 0 AND favorite = 0", [])?;
+        for id in ids { let _ = std::fs::remove_file(self.preview_directory.join(format!("{id}.png"))); }
+        Ok(removed)
     }
 }
 
