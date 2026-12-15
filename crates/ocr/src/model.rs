@@ -74,7 +74,7 @@ pub struct OcrModelBundleManifest {
 impl OcrModelBundleManifest {
     pub fn validate(&self) -> Result<()> {
         validate_component("model id", &self.id)?;
-        validate_component("model version", &self.version)?;
+        validate_version_component(&self.version)?;
         self.detection.validate()?;
         self.recognition.validate()?;
         self.charset.validate()?;
@@ -117,6 +117,19 @@ fn validate_component(label: &str, value: &str) -> Result<()> {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')),
         "invalid OCR {label}: {value}"
+    );
+    Ok(())
+}
+
+fn validate_version_component(value: &str) -> Result<()> {
+    ensure!(
+        !value.is_empty()
+            && value != "."
+            && value != ".."
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')),
+        "invalid OCR model version: {value}"
     );
     Ok(())
 }
@@ -329,6 +342,14 @@ mod tests {
         assert!(value.validate().is_ok());
         value.id = "../escape".into();
         assert!(value.validate().is_err());
+
+        value = manifest();
+        value.version = "../escape".into();
+        assert!(value.validate().is_err());
+
+        value = manifest();
+        value.version = "1.0.0+build.7".into();
+        assert!(value.validate().is_ok());
     }
 
     #[test]
