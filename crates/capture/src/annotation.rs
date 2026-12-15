@@ -925,6 +925,33 @@ mod tests {
     }
 
     #[test]
+    fn text_tracking_is_range_checked_and_alignment_is_preserved() {
+        let mut editor = super::AnnotationEditor::new(super::AnnotationDocument::new(RgbaImage::new(160, 100)));
+        editor.add_text((8, 8), "tracking".to_owned(), 20, 120).unwrap();
+        let style = super::TextEmphasis {
+            bold: false,
+            italic: false,
+            font_family: super::TextFontFamily::NotoSansCjk,
+            letter_spacing: 125,
+            alignment: super::TextAlignment::Right,
+        };
+        editor.update_text_annotation_with_style(0, "tracking".to_owned(), 20, 120, [255, 255, 255, 255], style).unwrap();
+        assert!(matches!(editor.document().operations()[0], Annotation::Text {
+            font_family: super::TextFontFamily::NotoSansCjk,
+            letter_spacing: 125,
+            alignment: super::TextAlignment::Right,
+            ..
+        }));
+        let invalid = Annotation::Text {
+            x: 8, y: 8, text: "invalid tracking".to_owned(), font_size: 20, max_width: 120,
+            color: [255, 255, 255, 255], bold: false, italic: false,
+            font_family: super::TextFontFamily::SansSerif, letter_spacing: 301,
+            alignment: super::TextAlignment::Left,
+        };
+        assert!(super::AnnotationDocument::new(RgbaImage::new(160, 100)).push(invalid).is_err());
+    }
+
+    #[test]
     fn text_emphasis_survives_edit_move_duplicate_and_history() {
         let mut editor = super::AnnotationEditor::new(super::AnnotationDocument::new(RgbaImage::new(160, 100)));
         editor.add_text((8, 8), "styled".to_owned(), 20, 120).unwrap();

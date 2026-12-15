@@ -4170,6 +4170,7 @@ fn main() {
                                                 }
                                                 let error = value.get("error").and_then(|v| v.as_str()).unwrap_or("未知错误");
                                                 view.long_capture_capturing = false;
+                                                view.long_capture_capturing = false;
                                                 view.long_capture_status = format!("采集长截图帧失败：{error}");
                                                 if view.long_capture_frames.is_empty() { view.long_capture_active = false; }
                                             }

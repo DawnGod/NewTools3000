@@ -3,7 +3,7 @@ use image::{RgbaImage, imageops};
 
 use crate::{CaptureOutput, save_capture};
 
-const MAX_OUTPUT_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_OUTPUT_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_MATCH_ERROR: f64 = 30.0;
 
 /// Stitch sequential screen captures into one tall image.
@@ -60,6 +60,9 @@ pub fn stitch_vertical_images(frames: &[RgbaImage]) -> Result<RgbaImage> {
 
 /// Read captured PNG frames, stitch them, and persist a unique PNG output.
 pub fn stitch_vertical_capture_files(paths: &[std::path::PathBuf]) -> Result<CaptureOutput> {
+    if paths.len() < 2 || paths.len() > 200 {
+        bail!("长截图文件数量必须在 2 到 200 帧之间");
+    }
     let mut frames = Vec::with_capacity(paths.len());
     for (index, path) in paths.iter().enumerate() {
         let image = image::open(path)
