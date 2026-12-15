@@ -726,6 +726,11 @@ mod tests {
         rules.upsert(rule("mail", "myemail", TriggerMode::Abbreviation)).unwrap();
         store.save(&rules).unwrap();
         assert_eq!(store.load().unwrap().rules, rules.rules);
+
+        let mut updated = rules.clone();
+        updated.rules[0].replacement = "updated@example.com".into();
+        store.save(&updated).unwrap();
+        assert_eq!(store.load().unwrap().rules, updated.rules);
     }
 
     #[test]
