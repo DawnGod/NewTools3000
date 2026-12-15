@@ -2983,12 +2983,13 @@ fn main() {
                                                     if let Some(target) = view.ocr_region_target.take() {
                                                         if let Some(existing) = view.ocr_document.as_mut() {
                                                             if target < existing.regions.len() {
+                                                                let replacement_count = document.regions.len();
                                                                 existing.regions.splice(target..=target, document.regions.drain(..));
                                                                 for (order, region) in existing.regions.iter_mut().enumerate() {
                                                                     region.order = order;
                                                                 }
                                                                 view.ocr_status = format!("第 {} 个区域已重新识别，替换为 {} 条文本", target + 1,
-                                                                    existing.regions.len().saturating_sub(1));
+                                                                    replacement_count);
                                                             } else {
                                                                 view.ocr_status = "原文本区域已变化，未应用重新识别结果".to_owned();
                                                             }
