@@ -114,6 +114,41 @@ mod model_file_tests {
     }
 
     #[test]
+    fn text_edit_rejects_document_limit_overflow_without_mutating_original() {
+        let mut regions = Vec::with_capacity(257);
+        for order in 0..255 {
+            regions.push(OcrTextRegion {
+                order,
+                text: "x".repeat(65_536),
+                confidence: 0.9,
+                bounds: ImageRect { x: 0, y: 0, width: 1, height: 1 },
+            });
+        }
+        regions.push(OcrTextRegion {
+            order: 255,
+            text: "y".repeat(65_534),
+            confidence: 0.9,
+            bounds: ImageRect { x: 0, y: 0, width: 1, height: 1 },
+        });
+        regions.push(OcrTextRegion {
+            order: 256,
+            text: "z".into(),
+            confidence: 0.9,
+            bounds: ImageRect { x: 0, y: 0, width: 1, height: 1 },
+        });
+        let mut document = OcrDocument {
+            image_width: 1,
+            image_height: 1,
+            regions,
+        };
+        document.validate().unwrap();
+        let original = document.clone();
+
+        assert!(document.update_region_text(256, "z".repeat(65_536)).is_err());
+        assert_eq!(document, original);
+    }
+
+    #[test]
     fn validates_only_regular_nonempty_model_files() {
         let directory = tempfile::tempdir().unwrap();
         let detection = directory.path().join("det.mnn");
@@ -221,8 +256,11 @@ impl OcrDocument {
         ensure!(!text.trim().is_empty(), "OCR text cannot be empty");
         ensure!(text.len() <= 65_536, "OCR text exceeds the 64 KiB limit");
         ensure!(!text.contains('\0'), "OCR text cannot contain NUL characters");
-        let region = self.regions.get_mut(index).context("OCR text region does not exist")?;
+        let mut candidate = self.clone();
+        let region = candidate.regions.get_mut(index).context("OCR text region does not exist")?;
         region.text = text;
+        candidate.validate().context("updated OCR document is invalid")?;
+        *self = candidate;
         Ok(())
     }
 
