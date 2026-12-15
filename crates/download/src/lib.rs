@@ -47,6 +47,11 @@ impl DownloadProgress {
 pub struct DownloadManager { database_path: PathBuf, client: Client }
 
 impl DownloadManager {
+    pub fn platform_database_path() -> Result<PathBuf> {
+        let data_dir = dirs::data_local_dir().context("Unable to locate the platform local data directory")?;
+        Ok(data_dir.join("NewTools3000").join("downloads.db"))
+    }
+
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let database_path = path.as_ref().to_path_buf();
         if let Some(parent) = database_path.parent() { fs::create_dir_all(parent)?; }

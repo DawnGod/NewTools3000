@@ -5,7 +5,8 @@ use gpui::prelude::*;
 use gpui_platform::application;
 use newtools_capture::annotation::{Annotation, AnnotationCanvasTransform, AnnotationDocument, AnnotationEditor, AnnotationTool, TextEmphasis, TextFontFamily};
 use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, DesktopPoint, DesktopSelectionSession, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
-use newtools_clipboard::{ClipboardEntry, ClipboardStore, set_clipboard_text, watch_clipboard_with_callback};
+use newtools_clipboard::{ClipboardEntry, ClipboardStore, get_clipboard_text, set_clipboard_text, watch_clipboard_with_callback};
+use newtools_download::{DownloadManager, DownloadRecord, DownloadStatus, spawn_download};
 use newtools_ocr::{OcrDocument, OcrModelFiles, OcrTask, PP_OCR_V6_SMALL_MODEL_ID, PP_OCR_V6_SMALL_MODEL_VERSION, spawn_ocr_file, spawn_ocr_region_file};
 use newtools_input::{RuleSet, RuleStore, TextRule, TriggerEnd, TriggerMode};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
@@ -68,7 +69,7 @@ impl AppPage {
     }
 
     fn is_implemented(self) -> bool {
-        matches!(self, Self::Overview | Self::Clipboard | Self::Capture | Self::Ocr | Self::Input | Self::Settings)
+        matches!(self, Self::Overview | Self::Clipboard | Self::Capture | Self::Ocr | Self::Input | Self::Downloads | Self::Settings)
     }
 }
 
@@ -89,6 +90,10 @@ struct RootView {
     clipboard_entries: Vec<ClipboardEntry>,
     clipboard_status: String,
     clipboard_database_path: Option<PathBuf>,
+    download_manager: Option<DownloadManager>,
+    download_records: Vec<DownloadRecord>,
+    download_status: String,
+    download_tasks: Vec<(i64, TaskHandle)>,
     config_store: Option<ConfigStore>,
     runtime: Arc<CoreRuntime>,
     overlay_open_task: Option<Box<dyn std::any::Any>>,
@@ -2221,6 +2226,74 @@ impl RootView {
         }
     }
 
+
+    fn refresh_download_records(&mut self) {
+        if let Some(manager) = &self.download_manager {
+            match manager.list(500) {
+                Ok(records) => self.download_records = records,
+                Err(error) => self.download_status = format!("读取下载任务失败：{error}"),
+            }
+        }
+    }
+
+    fn add_download_from_clipboard(&mut self) {
+        let url = match get_clipboard_text() {
+            Ok(value) => value.trim().to_owned(),
+            Err(error) => { self.download_status = format!("读取剪贴板失败：{error}"); return; }
+        };
+        if url.is_empty() {
+            self.download_status = "剪贴板没有可用的下载链接".to_owned();
+            return;
+        }
+        let Some(directory) = rfd::FileDialog::new().set_title("选择下载保存目录").pick_folder() else {
+            self.download_status = "已取消添加下载".to_owned();
+            return;
+        };
+        let Some(manager) = &self.download_manager else {
+            self.download_status = "下载数据库不可用".to_owned();
+            return;
+        };
+        match manager.enqueue(&url, directory) {
+            Ok(record) => {
+                self.download_status = format!("已加入下载队列：#{} {}", record.id, record.file_name);
+                self.refresh_download_records();
+            }
+            Err(error) => self.download_status = format!("添加下载失败：{error}"),
+        }
+    }
+
+    fn start_download(&mut self, id: i64) {
+        if self.download_tasks.iter().any(|(task_id, task)| *task_id == id && !task.is_finished()) {
+            self.download_status = format!("下载任务 #{id} 正在运行");
+            return;
+        }
+        let Some(manager) = self.download_manager.clone() else {
+            self.download_status = "下载数据库不可用".to_owned();
+            return;
+        };
+        let task = spawn_download(&self.runtime, manager, id);
+        self.download_tasks.retain(|(_, task)| !task.is_finished());
+        self.download_tasks.push((id, task));
+        self.download_status = format!("已启动下载任务 #{id}");
+    }
+
+    fn cancel_download(&mut self, id: i64) {
+        if let Some((_, task)) = self.download_tasks.iter().find(|(task_id, task)| *task_id == id && !task.is_finished()) {
+            task.cancel();
+            self.download_status = format!("正在暂停下载任务 #{id}…");
+        }
+    }
+
+    fn delete_download(&mut self, id: i64) {
+        let Some(manager) = &self.download_manager else { return; };
+        match manager.delete(id, true) {
+            Ok(true) => self.download_status = format!("已删除下载任务 #{id}（不会删除已完成文件）"),
+            Ok(false) => self.download_status = format!("下载任务 #{id} 不存在"),
+            Err(error) => self.download_status = format!("删除下载任务失败：{error}"),
+        }
+        self.refresh_download_records();
+    }
+
     fn persist_config(&mut self) {
         match &self.config_store {
             Some(store) => match store.save(&self.config) {
@@ -3017,7 +3090,39 @@ impl Render for RootView {
                                         })
                                 )
                             })
+
+                            .when(self.page == AppPage::Downloads, |content| {
+                                content.child(
+                                    div().mt_4().p_5().rounded_lg().bg(panel).border_1().border_color(panel_border).gap_3()
+                                        .child("HTTP / HTTPS 下载")
+                                        .child("将下载链接复制到剪贴板，然后添加到本地队列。任务记录会持久化；暂停或程序异常退出后可继续下载。")
+                                        .child(format!("{} · 共 {} 个任务", self.download_status, self.download_records.len()))
+                                        .child(div().flex().gap_2()
+                                            .child(div().id("download-add-from-clipboard").px_3().py_2().rounded_md().bg(accent).child("从剪贴板添加链接")
+                                                .on_click(cx.listener(|this, _, _, cx| { this.add_download_from_clipboard(); cx.notify(); })))
+                                            .child(div().id("download-refresh").px_3().py_2().rounded_md().bg(panel_border).child("刷新")
+                                                .on_click(cx.listener(|this, _, _, cx| { this.refresh_download_records(); cx.notify(); }))))
+                                        .when(self.download_records.is_empty(), |panel| panel.child(div().p_3().text_color(muted).child("暂无下载任务")))
+                                        .children(self.download_records.iter().map(|record| {
+                                            let id = record.id;
+                                            let active = self.download_tasks.iter().any(|(task_id, task)| *task_id == id && !task.is_finished());
+                                            div().p_3().rounded_md().bg(background).border_1().border_color(panel_border).gap_2()
+                                                .child(format!("#{} · {}", record.id, record.file_name))
+                                                .child(format!("{:?} · {} / {} bytes", record.status, record.downloaded_bytes, record.total_bytes.map(|v| v.to_string()).unwrap_or_else(|| "?".to_owned())))
+                                                .child(format!("保存位置：{}", record.destination.display()))
+                                                .when(record.error.is_some(), |row| row.child(div().text_xs().text_color(muted).child(record.error.clone().unwrap_or_default())))
+                                                .child(div().flex().gap_2()
+                                                    .when(!active && record.status != DownloadStatus::Completed, |row| row.child(div().id(format!("download-run-{id}")).px_3().py_2().rounded_md().bg(accent).child(if record.status == DownloadStatus::Paused || record.status == DownloadStatus::Failed { "继续" } else { "开始" })
+                                                        .on_click(cx.listener(move |this, _, _, cx| { this.start_download(id); cx.notify(); }))))
+                                                    .when(active, |row| row.child(div().id(format!("download-pause-{id}")).px_3().py_2().rounded_md().bg(panel_border).child("暂停")
+                                                        .on_click(cx.listener(move |this, _, _, cx| { this.cancel_download(id); cx.notify(); }))))
+                                                    .child(div().id(format!("download-delete-{id}")).px_3().py_2().rounded_md().bg(panel_border).child("删除任务")
+                                                        .on_click(cx.listener(move |this, _, _, cx| { this.delete_download(id); cx.notify(); }))))
+                                        }))
+                                )
+                            })
                             .when(self.page == AppPage::Input, |content| {
+
                                 content.child(
                                     div().mt_4().p_5().rounded_lg().bg(panel).border_1().border_color(panel_border).gap_3()
                                         .child("文本扩展规则")
@@ -3373,6 +3478,14 @@ fn main() {
     };
 
     let clipboard_database_path = ClipboardStore::platform_database_path().ok();
+    let download_manager = DownloadManager::platform_database_path().and_then(DownloadManager::open).ok();
+    let (download_records, download_status) = match &download_manager {
+        Some(manager) => match manager.list(500) {
+            Ok(records) => (records, "下载队列已加载".to_owned()),
+            Err(error) => (Vec::new(), format!("下载队列读取失败：{error}")),
+        },
+        None => (Vec::new(), "下载数据库不可用".to_owned()),
+    };
 
     let input_rule_store = RuleStore::platform_default().ok();
     let (input_rules, input_status) = match &input_rule_store {
@@ -3390,6 +3503,9 @@ fn main() {
         let clipboard_entries = clipboard_entries.clone();
         let clipboard_status = clipboard_status.clone();
         let clipboard_database_path = clipboard_database_path.clone();
+        let download_manager = download_manager.clone();
+        let download_records = download_records.clone();
+        let download_status = download_status.clone();
         let input_rules = input_rules.clone();
         let input_status = input_status.clone();
         let input_rule_store = input_rule_store.clone();
@@ -3415,6 +3531,10 @@ fn main() {
                     clipboard_entries,
                     clipboard_status,
                     clipboard_database_path,
+                    download_manager,
+                    download_records,
+                    download_status,
+                    download_tasks: Vec::new(),
                     config_store,
                     runtime,
                     overlay_open_task: None,
@@ -3480,6 +3600,7 @@ fn main() {
                         }
 
                         let mut refresh_history = false;
+                        let mut refresh_downloads = false;
                         if this.update(cx, |view: &mut RootView, cx: &mut Context<RootView>| {
                             for event in pending {
                                 match event {
@@ -3666,6 +3787,18 @@ fn main() {
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("input-manual-snippet-copy-error:") => {
                                         view.input_status = format!("模板复制失败：{}", message.trim_start_matches("input-manual-snippet-copy-error:"));
                                     }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("download:") => {
+                                        view.download_status = format!("下载进行中：{}", message.trim_start_matches("download:"));
+                                        refresh_downloads = true;
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("download-complete:") => {
+                                        view.download_status = message.trim_start_matches("download-complete:").to_owned();
+                                        refresh_downloads = true;
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("download-error:") => {
+                                        view.download_status = format!("下载失败：{}", message.trim_start_matches("download-error:"));
+                                        refresh_downloads = true;
+                                    }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("clipboard-action:") => {
                                         let status = message.trim_start_matches("clipboard-action:");
                                         if let Some(message) = status.strip_prefix("success:") {
@@ -3679,6 +3812,17 @@ fn main() {
                                         view.ocr_task = None;
                                         view.ocr_task_id = None;
                                         view.ocr_region_target = None;
+                                    }
+                                    CoreEvent::TaskCancelled { id } if view.download_tasks.iter().any(|(_, task)| task.id() == id) => {
+                                        view.download_status = "下载已暂停，可继续任务".to_owned();
+                                        refresh_downloads = true;
+                                    }
+                                    CoreEvent::TaskFinished { id } if view.download_tasks.iter().any(|(_, task)| task.id() == id) => {
+                                        refresh_downloads = true;
+                                    }
+                                    CoreEvent::TaskFailed { id, message } if view.download_tasks.iter().any(|(_, task)| task.id() == id) => {
+                                        view.download_status = format!("下载后台任务异常：{message}");
+                                        refresh_downloads = true;
                                     }
                                     CoreEvent::TaskCancelled { id } if view.ocr_task_id == Some(id) => {
                                         view.ocr_status = "识别任务已取消".to_owned();
@@ -3716,6 +3860,17 @@ fn main() {
                             cx.notify();
                         }).is_err() {
                             break;
+                        }
+
+                        if refresh_downloads {
+                            let manager = this.read(cx).download_manager.clone();
+                            if let Some(manager) = manager {
+                                let records = cx.background_executor().spawn(async move { manager.list(500).unwrap_or_default() }).await;
+                                if this.update(cx, |view: &mut RootView, cx: &mut Context<RootView>| {
+                                    view.download_records = records;
+                                    cx.notify();
+                                }).is_err() { break; }
+                            }
                         }
 
                         if refresh_history {

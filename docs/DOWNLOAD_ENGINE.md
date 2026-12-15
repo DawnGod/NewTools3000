@@ -26,6 +26,8 @@ The first engine increment supports ordinary HTTP and HTTPS file downloads. It i
 
 Implemented in the first increment: persistent task records, queue insertion/listing/deletion, single-task streaming, resumable partial files, progress callbacks, cancellation, failure recording, and safe destination naming.
 
-Not yet implemented: GPUI download page, multi-task scheduler, parallel segmented transfers, global/per-task speed limits, automatic startup recovery orchestration, content-disposition filename parsing, and platform-specific download notifications.
+The GPUI page supports adding a URL copied to the clipboard, choosing a destination folder, listing tasks, starting/resuming, pausing, and deleting task records. The CLI also exposes add/list/run commands.
+
+Not yet implemented: multi-task scheduler, parallel segmented transfers, global/per-task speed limits, content-disposition filename parsing, and platform-specific download notifications.
 
 The current implementation must be treated as an engine foundation, not as a completed user-facing download manager.
