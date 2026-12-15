@@ -382,10 +382,10 @@ fn process_text_edit_event(sender: &UIElement, state: &Arc<SharedState>) {
 
     let new_caret_utf16 = (caret_utf16 as isize + caret_adjustment).max(0) as usize;
     state.replacing.store(true, Ordering::SeqCst);
-    let write_result = value.set_value(&updated_document)
-        .and_then(|_| restore_caret(&text, &updated_document, new_caret_utf16));
+    let write_result = value.set_value(&updated_document).is_ok()
+        && restore_caret(&text, &updated_document, new_caret_utf16);
     state.replacing.store(false, Ordering::SeqCst);
-    if write_result.is_err() {
+    if !write_result {
         reset_after_replacement_failure(state, &control_id, &rules, &context);
         return;
     }
@@ -419,21 +419,26 @@ fn restore_caret(
     text_pattern: &UITextPattern,
     updated_document: &str,
     caret_utf16: usize,
-) -> uiautomation::Result<()> {
-    let caret_byte = utf16_offset_to_byte(updated_document, caret_utf16)
-        .ok_or_else(|| uiautomation::Error::from("Caret offset is not a UTF-16 boundary"))?;
+) -> bool {
+    let Some(caret_byte) = utf16_offset_to_byte(updated_document, caret_utf16) else {
+        return false;
+    };
     let character_offset = updated_document[..caret_byte].chars().count() as i32;
     let total_characters = updated_document.chars().count() as i32;
     let remaining = total_characters.saturating_sub(character_offset);
-    let mut caret = text_pattern.get_document_range()?;
-    caret.move_endpoint_by_unit(TextPatternRangeEndpoint::End, TextUnit::Character, -remaining)?;
+    let Ok(mut caret) = text_pattern.get_document_range() else { return false; };
+    if caret.move_endpoint_by_unit(TextPatternRangeEndpoint::End, TextUnit::Character, -remaining).is_err() {
+        return false;
+    }
     let collapsed = caret.clone();
-    caret.move_endpoint_by_range(
+    if caret.move_endpoint_by_range(
         TextPatternRangeEndpoint::Start,
         &collapsed,
         TextPatternRangeEndpoint::End,
-    )?;
-    caret.select()
+    ).is_err() {
+        return false;
+    }
+    caret.select().is_ok()
 }
 
 fn process_application_id(pid: u32) -> Option<String> {
