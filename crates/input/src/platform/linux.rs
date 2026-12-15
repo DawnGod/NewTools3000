@@ -392,15 +392,30 @@ fn insert_for_hotkey(state: &Arc<SharedState>, chord: &str) {
         return;
     };
 
+    // Re-resolve foreground and focused control immediately before insertion.
+    // This closes the race where focus moves after the first accessibility read.
+    let Ok(current_app) = App::foreground(Duration::ZERO) else {
+        return;
+    };
+    if current_app.pid != app.pid || current_app.name != application_id {
+        return;
+    }
+    let Some(current_element) = focused_editable_element(&current_app) else {
+        return;
+    };
+    if current_element.handle != element.handle {
+        return;
+    }
+
     // Only insert into a positively identified, editable, non-password text
     // control with a collapsed caret and no selection. No key simulation.
-    let text = element.text();
+    let text = current_element.text();
     if text.caret().ok().flatten().is_none()
         || !text.selections().is_ok_and(|ranges| ranges.is_empty())
     {
         return;
     }
-    if element.type_text(&rule.replacement).is_ok() {
+    if current_element.type_text(&rule.replacement).is_ok() {
         if let Ok(mut status) = state.hotkey_status.write() {
             *status = format!("已插入模板：{}", rule.name);
         }
