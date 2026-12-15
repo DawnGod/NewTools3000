@@ -179,6 +179,39 @@ pub struct OcrDocument {
 }
 
 impl OcrDocument {
+    /// Validate document invariants before exposing or exporting OCR results.
+    ///
+    /// This is also used after coordinate translation for region re-runs so
+    /// malformed engine output can never escape the OCR boundary.
+    pub fn validate(&self) -> Result<()> {
+        ensure!(self.image_width > 0 && self.image_height > 0, "OCR document has zero image dimensions");
+        ensure!(self.regions.len() <= 100_000, "OCR document contains too many text regions");
+
+        let mut previous_order = None;
+        for (index, region) in self.regions.iter().enumerate() {
+            ensure!(!region.text.trim().is_empty(), "OCR region {index} has empty text");
+            ensure!(region.text.len() <= 65_536, "OCR region {index} text exceeds the 64 KiB limit");
+            ensure!(!region.text.contains('\\0'), "OCR region {index} text contains a NUL character");
+            ensure!(
+                region.confidence.is_finite() && (0.0..=1.0).contains(&region.confidence),
+                "OCR region {index} has an invalid confidence value"
+            );
+            ensure!(
+                region.bounds.width > 0 && region.bounds.height > 0
+                    && region.bounds.x < self.image_width
+                    && region.bounds.y < self.image_height
+                    && region.bounds.width <= self.image_width - region.bounds.x
+                    && region.bounds.height <= self.image_height - region.bounds.y,
+                "OCR region {index} has bounds outside the source image"
+            );
+            if let Some(previous) = previous_order {
+                ensure!(region.order > previous, "OCR region order must be strictly increasing");
+            }
+            previous_order = Some(region.order);
+        }
+        Ok(())
+    }
+
     /// Update one recognized text region without changing its source geometry.
     pub fn update_region_text(&mut self, index: usize, text: impl Into<String>) -> Result<()> {
         let text = text.into();
@@ -275,7 +308,9 @@ pub fn spawn_ocr_region_file(
                 region.bounds.y = region.bounds.y.saturating_add(bounds.y);
             }
             ensure!(!context.is_cancelled(), "OCR task cancelled");
-            Ok(OcrDocument { image_width, image_height, regions })
+            let document = OcrDocument { image_width, image_height, regions };
+            document.validate()?;
+            Ok(document)
         })()
         .map_err(|error| error.to_string());
 
@@ -319,11 +354,9 @@ pub fn spawn_ocr_file(
             let regions = engine.recognize(&image)?;
 
             ensure!(!context.is_cancelled(), "OCR task cancelled");
-            Ok(OcrDocument {
-                image_width,
-                image_height,
-                regions,
-            })
+            let document = OcrDocument { image_width, image_height, regions };
+            document.validate()?;
+            Ok(document)
         })()
         .map_err(|error| error.to_string());
 
@@ -458,6 +491,61 @@ fn clip_rect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn document_validation_accepts_valid_regions_and_empty_result() {
+        let document = OcrDocument {
+            image_width: 100,
+            image_height: 80,
+            regions: vec![OcrTextRegion {
+                order: 2,
+                text: "你好".into(),
+                confidence: 0.95,
+                bounds: ImageRect { x: 90, y: 70, width: 10, height: 10 },
+            }],
+        };
+        assert!(document.validate().is_ok());
+        assert!(OcrDocument { image_width: 1, image_height: 1, regions: vec![] }.validate().is_ok());
+    }
+
+    #[test]
+    fn document_validation_rejects_invalid_dimensions_confidence_bounds_and_order() {
+        let valid = OcrTextRegion {
+            order: 0,
+            text: "text".into(),
+            confidence: 0.5,
+            bounds: ImageRect { x: 1, y: 1, width: 5, height: 5 },
+        };
+        let make = |region: OcrTextRegion| OcrDocument {
+            image_width: 10, image_height: 10, regions: vec![region],
+        };
+
+        let mut invalid = make(valid.clone());
+        invalid.image_width = 0;
+        assert!(invalid.validate().is_err());
+
+        let mut invalid_region = valid.clone();
+        invalid_region.confidence = f32::NAN;
+        assert!(make(invalid_region).validate().is_err());
+
+        let mut invalid_region = valid.clone();
+        invalid_region.confidence = 1.01;
+        assert!(make(invalid_region).validate().is_err());
+
+        let mut invalid_region = valid.clone();
+        invalid_region.bounds = ImageRect { x: 9, y: 9, width: 2, height: 1 };
+        assert!(make(invalid_region).validate().is_err());
+
+        let mut invalid_region = valid.clone();
+        invalid_region.text = "bad\\0text".into();
+        assert!(make(invalid_region).validate().is_err());
+
+        let mut second = valid.clone();
+        second.order = 0;
+        let mut invalid = make(valid);
+        invalid.regions.push(second);
+        assert!(invalid.validate().is_err());
+    }
 
     #[test]
     fn region_bounds_accept_exact_image_edges() {
