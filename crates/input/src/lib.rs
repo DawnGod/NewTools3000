@@ -846,6 +846,17 @@ mod tests {
     }
 
     #[test]
+    fn legacy_rule_json_without_hotkey_field_remains_readable() {
+        let mut value = serde_json::to_value(RuleSet {
+            rules: vec![rule("legacy", "brb", TriggerMode::Abbreviation)],
+        }).unwrap();
+        value["rules"][0].as_object_mut().unwrap().remove("hotkey");
+        let parsed: RuleSet = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed.rules[0].hotkey, None);
+        assert!(parsed.validate().is_ok());
+    }
+
+    #[test]
     fn same_hotkey_is_allowed_for_disjoint_application_scopes() {
         let mut editor = rule("editor", "", TriggerMode::Hotkey);
         editor.hotkey = Some("Ctrl+Shift+M".into());
