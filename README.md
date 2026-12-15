@@ -2,7 +2,7 @@
 
 Tools3000 的独立 Rust + GPUI 重构版本。本仓库与原版 `DawnGod/Tools3000` 分离，所有新实现都在本仓库进行。
 
-> 当前状态：GPUI 桌面应用迁移已启动；共享 Rust Core、配置存储、后台任务运行时、文件名搜索、文本剪贴板历史，以及本地 CLI/MCP 已在代码库中。QuickLook 已从产品范围中移除。
+> 当前状态：GPUI 桌面应用迁移已启动；共享 Rust Core、配置存储、后台任务运行时、截图标注、OCR 基础流程、输入规则管理、文本剪贴板历史、HTTP/HTTPS 下载引擎，以及本地 CLI/MCP 已在代码库中。部分模块仍缺少完整 GPUI 工作流或实机验收；QuickLook 已从产品范围中移除。
 
 ## 技术方向
 
@@ -10,7 +10,7 @@ Tools3000 的独立 Rust + GPUI 重构版本。本仓库与原版 `DawnGod/Tools
 - **GPUI**：桌面窗口、导航、设置中心和功能页面。GPUI 固定到上游 Zed 仓库的明确 Git revision，避免跟随不稳定的主分支漂移。
 - **Windows API（优先 Rust bindings）**：截图、全局输入、剪贴板和系统集成。
 - **C++（按需保留）**：仅在成熟实现确实有价值时，通过窄小 C ABI 边界复用。
-- **下载管理**：计划评估并复用 FluxDown 的下载引擎能力；不引入它的 GPUI 桌面客户端。
+- **下载管理**：独立 HTTP/HTTPS 下载引擎已实现任务持久化、断点续传、取消恢复与安全落盘；不引入 FluxDown 桌面客户端。
 
 ## Workspace
 
@@ -20,6 +20,7 @@ Tools3000 的独立 Rust + GPUI 重构版本。本仓库与原版 `DawnGod/Tools
 | `newtools-core` | configuration persistence, task runtime, cancellation and events |
 | `newtools-search` | current cancellable fuzzy filesystem search; no planned expansion |
 | `newtools-clipboard` | opt-in local text clipboard history |
+| `newtools-download` | persistent HTTP/HTTPS downloads with resumable partial files |
 | `newtools-cli` | local CLI and read-only stdio MCP server |
 
 ## 当前已有功能
@@ -45,10 +46,9 @@ Tools3000 的独立 Rust + GPUI 重构版本。本仓库与原版 `DawnGod/Tools
 
 - 截图、标注、滚动长截图。
 - OCR、文本提取与翻译。
-- 屏幕录制、GIF/WebP 导出、录制编辑与演示辅助。
 - 剪贴板图片/富文本/文件能力及分组。
-- 文本扩展器、鼠标手势、键盘映射。
-- 下载管理：基于 FluxDown 评估可复用的分段下载、断点续传、任务队列、限速和持久化能力。
+- 文本扩展器（系统级平台适配仍待完成）。
+- 下载管理：补齐 GPUI 任务界面、并发调度、限速和多连接分段下载。
 
 ## 功能路线图
 
