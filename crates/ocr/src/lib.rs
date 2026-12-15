@@ -170,7 +170,6 @@ pub fn spawn_ocr_file(
             let regions = engine.recognize(&image)?;
 
             ensure!(!context.is_cancelled(), "OCR task cancelled");
-            context.report_progress(1.0, "文字识别完成");
             Ok(OcrDocument {
                 image_width,
                 image_height,
@@ -179,6 +178,13 @@ pub fn spawn_ocr_file(
         })()
         .map_err(|error| error.to_string());
 
+        match &result {
+            Ok(document) => match serde_json::to_string(document) {
+                Ok(payload) => context.report_progress(1.0, format!("ocr-result:{payload}")),
+                Err(error) => context.report_progress(1.0, format!("ocr-error:无法序列化识别结果：{error}")),
+            },
+            Err(error) => context.report_progress(1.0, format!("ocr-error:{error}")),
+        }
         let _ = sender.send(result);
     });
 
