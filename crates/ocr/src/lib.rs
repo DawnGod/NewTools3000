@@ -527,7 +527,7 @@ mod tests {
         let decoded: OcrDocument = serde_json::from_slice(&encoded).unwrap();
         decoded.validate().unwrap();
         assert_eq!(decoded, document);
-        assert_eq!(decoded.plain_text(), "日本語 OCR\\n简体中文 English\\n繁體中文");
+        assert_eq!(decoded.plain_text(), "日本語 OCR\n简体中文 English\n繁體中文");
     }
 
     #[test]
