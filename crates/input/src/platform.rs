@@ -39,6 +39,7 @@ mod unsupported {
         pub fn update_rules(&self, _rules: RuleSet) {}
         pub fn is_running(&self) -> bool { false }
         pub fn status(&self) -> &'static str { "当前平台暂不支持系统级自动展开" }
+        pub fn hotkey_status(&self) -> String { "当前平台暂不支持系统级快捷键".to_owned() }
     }
 
     impl InputPlatformAdapter for SystemInputAdapter {
