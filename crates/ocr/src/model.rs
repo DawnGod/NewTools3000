@@ -32,12 +32,15 @@ impl OcrModelArtifact {
             !self.file_name.is_empty()
                 && self.file_name != "."
                 && self.file_name != ".."
+                && !self.file_name.ends_with('.')
                 && self.file_name.bytes().all(|byte| {
                     byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
                 }),
             "invalid OCR model filename: {}",
             self.file_name
         );
+        validate_windows_device_name(&self.file_name)
+            .with_context(|| format!("invalid OCR model filename: {}", self.file_name))?;
         ensure!(
             self.source_url.starts_with("https://")
                 && self.source_url[8..]
@@ -85,8 +88,10 @@ impl OcrModelBundleManifest {
             self.charset.file_name.as_str(),
         ];
         ensure!(
-            names[0] != names[1] && names[0] != names[2] && names[1] != names[2],
-            "OCR model bundle contains duplicate filenames"
+            !names[0].eq_ignore_ascii_case(names[1])
+                && !names[0].eq_ignore_ascii_case(names[2])
+                && !names[1].eq_ignore_ascii_case(names[2]),
+            "OCR model bundle contains duplicate filenames (case-insensitive)"
         );
         Ok(())
     }
@@ -118,6 +123,8 @@ fn validate_component(label: &str, value: &str) -> Result<()> {
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')),
         "invalid OCR {label}: {value}"
     );
+    validate_windows_device_name(value)
+        .with_context(|| format!("invalid OCR {label}: {value}"))?;
     Ok(())
 }
 
@@ -126,10 +133,31 @@ fn validate_version_component(value: &str) -> Result<()> {
         !value.is_empty()
             && value != "."
             && value != ".."
+            && !value.ends_with('.')
             && value
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b'+')),
         "invalid OCR model version: {value}"
+    );
+    validate_windows_device_name(value)
+        .with_context(|| format!("invalid OCR model version: {value}"))?;
+    Ok(())
+}
+
+/// Windows reserves device names even when they have an extension. Reject
+/// them in every manifest path component so bundles behave consistently on
+/// Windows, macOS, and Linux.
+fn validate_windows_device_name(value: &str) -> Result<()> {
+    let stem = value.split('.').next().unwrap_or(value);
+    let upper = stem.to_ascii_uppercase();
+    ensure!(
+        !matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+            && !["COM", "LPT"].iter().any(|prefix| {
+                upper.strip_prefix(prefix).is_some_and(|suffix| {
+                    matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
+                })
+            }),
+        "path component uses a reserved Windows device name"
     );
     Ok(())
 }
@@ -350,6 +378,26 @@ mod tests {
         value = manifest();
         value.version = "1.0.0+build.7".into();
         assert!(value.validate().is_ok());
+
+        value = manifest();
+        value.detection.file_name = "CON.mnn".into();
+        assert!(value.validate().is_err());
+
+        value = manifest();
+        value.recognition.file_name = "det.MNN".into();
+        assert!(value.validate().is_err());
+
+        value = manifest();
+        value.charset.file_name = "charset.".into();
+        assert!(value.validate().is_err());
+
+        value = manifest();
+        value.id = "NUL".into();
+        assert!(value.validate().is_err());
+
+        value = manifest();
+        value.version = "1.0.0.".into();
+        assert!(value.validate().is_err());
     }
 
     #[test]
