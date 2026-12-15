@@ -606,7 +606,9 @@ mod tests {
 
     #[test]
     fn unicode_punctuation_is_a_terminator() {
-        let rules = RuleSet { rules: vec![rule("mail", "myemail", TriggerMode::Abbreviation)] };
+        let mut item = rule("mail", "myemail", TriggerMode::Abbreviation);
+        item.end = TriggerEnd::SpaceEnterOrPunctuation;
+        let rules = RuleSet { rules: vec![item] };
         let mut session = InputSession::new();
         assert_eq!(session.committed_text("myemail，", &rules, None).len(), 1);
     }
