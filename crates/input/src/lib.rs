@@ -93,6 +93,7 @@ pub enum RuleError {
     EmptyReplacement,
     DuplicateId(String),
     ConflictingTrigger { first: String, second: String, trigger: String },
+    ConflictingHotkey { first: String, second: String, hotkey: String },
     PrefixMustBeNonEmpty(String),
     HotkeyMustHaveNoTextTrigger(String),
     ManualMustHaveNoTextTrigger(String),
@@ -111,6 +112,8 @@ impl std::fmt::Display for RuleError {
             Self::DuplicateId(id) => write!(f, "规则 ID 重复：{id}"),
             Self::ConflictingTrigger { first, second, trigger } =>
                 write!(f, "触发内容“{trigger}”与规则“{first}”和“{second}”冲突"),
+            Self::ConflictingHotkey { first, second, hotkey } =>
+                write!(f, "快捷键“{hotkey}”与规则“{first}”和“{second}”冲突"),
             Self::PrefixMustBeNonEmpty(id) => write!(f, "前缀触发规则 {id} 必须配置前缀"),
             Self::HotkeyMustHaveNoTextTrigger(id) => write!(f, "快捷键规则 {id} 不应配置文本触发词"),
             Self::ManualMustHaveNoTextTrigger(id) => write!(f, "手动规则 {id} 不应配置文本触发词"),
@@ -198,7 +201,21 @@ impl RuleSet {
         }
 
         for (index, first) in self.rules.iter().enumerate() {
-            if !first.enabled || !matches!(first.mode, TriggerMode::Abbreviation | TriggerMode::Prefix) { continue; }
+            if !first.enabled { continue; }
+            if first.mode == TriggerMode::Hotkey {
+                if let Some(first_hotkey) = first.hotkey.as_deref().and_then(parse_hotkey) {
+                    for second in self.rules.iter().skip(index + 1) {
+                        if !second.enabled || second.mode != TriggerMode::Hotkey || !scopes_overlap(first, second) { continue; }
+                        if second.hotkey.as_deref().and_then(parse_hotkey).as_ref() == Some(&first_hotkey) {
+                            return Err(RuleError::ConflictingHotkey {
+                                first: first.name.clone(), second: second.name.clone(),
+                                hotkey: first.hotkey.clone().unwrap_or_default(),
+                            });
+                        }
+                    }
+                }
+            }
+            if !matches!(first.mode, TriggerMode::Abbreviation | TriggerMode::Prefix) { continue; }
             for second in self.rules.iter().skip(index + 1) {
                 if !second.enabled || !matches!(second.mode, TriggerMode::Abbreviation | TriggerMode::Prefix) { continue; }
                 // Text triggers share one input stream: identical strings conflict even
@@ -807,6 +824,16 @@ mod tests {
             id: id.into(), name: id.into(), trigger: trigger.into(), replacement: format!("expanded:{id}"),
             mode, end: TriggerEnd::SpaceOrEnter, enabled: true, applications: vec![], excluded_applications: vec![], hotkey: None,
         }
+    }
+
+    #[test]
+    fn duplicate_hotkeys_in_overlapping_application_scopes_are_rejected() {
+        let mut first = rule("first", "", TriggerMode::Hotkey);
+        first.hotkey = Some("Ctrl+Shift+M".into());
+        let mut second = rule("second", "", TriggerMode::Hotkey);
+        second.hotkey = Some("Shift+Control+M".into());
+        let set = RuleSet { rules: vec![first, second] };
+        assert!(matches!(set.validate(), Err(RuleError::ConflictingHotkey { .. })));
     }
 
     #[test]
