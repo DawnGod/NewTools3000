@@ -296,6 +296,71 @@ pub fn utf8_suffix_bytes_to_utf16_units(text_before_cursor: &str, suffix_bytes: 
     Some(text_before_cursor[start..].encode_utf16().count())
 }
 
+/// Explicit values supplied by the caller when rendering a manual template.
+/// The input core never reads the system clock or clipboard on its own.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TemplateContext<'a> {
+    pub date: Option<&'a str>,
+    pub time: Option<&'a str>,
+    pub clipboard: Option<&'a str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TemplateRenderError {
+    OutputTooLong { max_bytes: usize },
+}
+
+impl std::fmt::Display for TemplateRenderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OutputTooLong { max_bytes } => write!(f, "模板展开结果超过 {max_bytes} 字节上限"),
+        }
+    }
+}
+impl std::error::Error for TemplateRenderError {}
+
+/// Render only the documented placeholders. Missing values remain literal so
+/// callers never silently lose template content. Clipboard access is opt-in:
+/// pass a snapshot explicitly or leave it as None.
+pub fn render_template(
+    template: &str,
+    context: TemplateContext<'_>,
+) -> Result<String, TemplateRenderError> {
+    const MAX_OUTPUT_BYTES: usize = 65_536;
+    let mut output = String::with_capacity(template.len().min(MAX_OUTPUT_BYTES));
+    let mut remaining = template;
+    while !remaining.is_empty() {
+        let next = ["{date}", "{time}", "{clipboard}"]
+            .iter()
+            .filter_map(|token| remaining.find(token).map(|index| (index, *token)))
+            .min_by_key(|(index, _)| *index);
+        let Some((index, token)) = next else {
+            output.push_str(remaining);
+            break;
+        };
+        output.push_str(&remaining[..index]);
+        let value = match token {
+            "{date}" => context.date,
+            "{time}" => context.time,
+            "{clipboard}" => context.clipboard,
+            _ => None,
+        };
+        if let Some(value) = value {
+            output.push_str(value);
+        } else {
+            output.push_str(token);
+        }
+        remaining = &remaining[index + token.len()..];
+        if output.len() > MAX_OUTPUT_BYTES {
+            return Err(TemplateRenderError::OutputTooLong { max_bytes: MAX_OUTPUT_BYTES });
+        }
+    }
+    if output.len() > MAX_OUTPUT_BYTES {
+        return Err(TemplateRenderError::OutputTooLong { max_bytes: MAX_OUTPUT_BYTES });
+    }
+    Ok(output)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextReplacement {
     pub rule_id: String,
@@ -860,6 +925,32 @@ mod tests {
         let invalid = directory.path().join("invalid.json");
         std::fs::write(&invalid, r#"{"rules":[{"id":"x","name":"","trigger":"a","replacement":"b","mode":"abbreviation","end":"space_or_enter","enabled":true}]}"#).unwrap();
         assert!(store.import_file(&invalid).is_err());
+    }
+
+    #[test]
+    fn template_renderer_expands_only_explicit_values() {
+        let rendered = render_template(
+            "日期：{date} 时间：{time} 剪贴板：{clipboard} 未知：{unknown}",
+            TemplateContext {
+                date: Some("2026-12-15"),
+                time: Some("09:30"),
+                clipboard: Some("copied text"),
+            },
+        ).unwrap();
+        assert_eq!(rendered, "日期：2026-12-15 时间：09:30 剪贴板：copied text 未知：{unknown}");
+    }
+
+    #[test]
+    fn template_renderer_preserves_missing_values_and_enforces_output_limit() {
+        assert_eq!(
+            render_template("copy {clipboard}", TemplateContext::default()).unwrap(),
+            "copy {clipboard}"
+        );
+        let huge = "x".repeat(65_537);
+        assert!(matches!(
+            render_template(&huge, TemplateContext::default()),
+            Err(TemplateRenderError::OutputTooLong { .. })
+        ));
     }
 
     #[test]
