@@ -185,10 +185,10 @@ impl DownloadManager {
         ensure!(matches!(record.status, DownloadStatus::Queued | DownloadStatus::Paused | DownloadStatus::Failed), "Download task is not runnable");
         let partial = partial_path(&record);
         let existing = if partial.is_file() { fs::metadata(&partial)?.len() } else { 0 };
-        self.claim_download(id, existing, record.total_bytes)?;
         if let Some(limit) = max_bytes {
             ensure!(existing <= limit, "Existing partial download exceeds the size limit");
         }
+        self.claim_download(id, existing, record.total_bytes)?;
         let result = self.transfer(&record, &partial, existing, max_bytes, &mut cancelled, &mut progress);
         match result {
             Ok(Transfer::Paused(bytes, total)) => self.set_state(id, DownloadStatus::Paused, bytes, total, None)?,
@@ -507,7 +507,7 @@ mod tests {
             let body = b"12345678";
             write!(
                 stream,
-                "HTTP/1.1 200 OK\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n",
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
             ).unwrap();
             stream.write_all(body).unwrap();
