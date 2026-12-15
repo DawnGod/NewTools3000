@@ -499,6 +499,12 @@ fn run_listener(
                 &root,
                 &handler,
             );
+            if !power_handle.is_null() {
+                unsafe {
+                    UnregisterSuspendResumeNotification(power_handle);
+                    drop(Arc::from_raw(power_context.cast::<SharedState>()));
+                }
+            }
             unsafe {
                 UnhookWinEvent(foreground_hook);
                 UnhookWinEvent(desktop_hook);
