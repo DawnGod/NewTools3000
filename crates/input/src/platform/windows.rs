@@ -13,6 +13,7 @@ use std::{
 };
 
 use crate::{
+    adapter::{AdapterCapabilities, AdapterDescriptor, AdapterLifecycle, InputPlatformAdapter, PermissionState},
     resolve_replacements_for_context, InputContext, InputEvent, InputSession, RuleSet,
 };
 use uiautomation::{
@@ -154,6 +155,33 @@ impl SystemInputAdapter {
 
     pub fn is_running(&self) -> bool { self.running }
     pub fn status(&self) -> &str { &self.status }
+}
+
+impl InputPlatformAdapter for SystemInputAdapter {
+    type Error = String;
+
+    fn descriptor(&self) -> AdapterDescriptor {
+        AdapterDescriptor {
+            platform: "windows".to_owned(),
+            capabilities: AdapterCapabilities {
+                committed_text: true,
+                focus_identity: true,
+                secure_field_detection: true,
+                native_text_replacement: true,
+                ime_commit_awareness: true,
+            },
+            permission: PermissionState::NotRequired,
+            lifecycle: if self.running { AdapterLifecycle::Running } else { AdapterLifecycle::Stopped },
+        }
+    }
+
+    fn start(&mut self) -> Result<(), Self::Error> {
+        SystemInputAdapter::start(self)
+    }
+
+    fn stop(&mut self) {
+        SystemInputAdapter::stop(self);
+    }
 }
 
 impl Drop for SystemInputAdapter {
