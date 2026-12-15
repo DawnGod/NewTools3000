@@ -7,7 +7,7 @@ use newtools_capture::annotation::{Annotation, AnnotationCanvasTransform, Annota
 use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, DesktopPoint, DesktopSelectionSession, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
 use newtools_clipboard::{ClipboardEntry, ClipboardStore, get_clipboard_text, set_clipboard_text, watch_clipboard_with_callback};
 use newtools_download::{DownloadManager, DownloadRecord, DownloadStatus, spawn_download};
-use newtools_ocr::{OcrDocument, OcrModelFiles, OcrTask, PP_OCR_V6_SMALL_MODEL_ID, PP_OCR_V6_SMALL_MODEL_VERSION, spawn_ocr_file, spawn_ocr_region_file};
+use newtools_ocr::{OcrDocument, OcrModelBundleManifest, OcrModelFiles, OcrTask, PP_OCR_V6_SMALL_MODEL_ID, PP_OCR_V6_SMALL_MODEL_VERSION, download_and_install_model_bundle, spawn_ocr_file, spawn_ocr_region_file};
 use newtools_input::{RuleSet, RuleStore, TextRule, TriggerEnd, TriggerMode};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
 
@@ -140,6 +140,8 @@ struct RootView {
     ocr_task: Option<OcrTask>,
     ocr_task_id: Option<u64>,
     ocr_region_target: Option<usize>,
+    ocr_model_install_task: Option<TaskHandle>,
+    ocr_model_install_task_id: Option<u64>,
 }
 
 #[derive(Clone, Default)]
@@ -1683,6 +1685,50 @@ impl RootView {
         self.ocr_status = "图片已更新，请重新识别。".to_owned();
     }
 
+
+    fn install_ocr_model_bundle(&mut self) {
+        if self.ocr_model_install_task.as_ref().is_some_and(|task| !task.is_finished()) {
+            self.ocr_status = "模型安装任务正在执行。".to_owned();
+            return;
+        }
+        let Some(manifest_path) = rfd::FileDialog::new()
+            .set_title("选择经过审核的 OCR 模型清单")
+            .add_filter("JSON", &["json"])
+            .pick_file() else {
+            self.ocr_status = "已取消选择模型清单。".to_owned();
+            return;
+        };
+        let manifest = match std::fs::read(&manifest_path)
+            .context("无法读取模型清单")
+            .and_then(|bytes| serde_json::from_slice::<OcrModelBundleManifest>(&bytes).context("模型清单 JSON 无效"))
+        {
+            Ok(manifest) => manifest,
+            Err(error) => { self.ocr_status = format!("模型清单读取失败：{error}"); return; }
+        };
+        if manifest.id != PP_OCR_V6_SMALL_MODEL_ID || manifest.version != PP_OCR_V6_SMALL_MODEL_VERSION {
+            self.ocr_status = "模型清单 ID 或版本与当前 PP-OCRv6 small 配置不匹配。".to_owned();
+            return;
+        }
+        if let Err(error) = manifest.validate() {
+            self.ocr_status = format!("模型清单校验失败：{error}");
+            return;
+        }
+        let Some(model_root) = self.ocr_model_directory.parent().and_then(PathBuf::parent).map(PathBuf::from) else {
+            self.ocr_status = "无法确定模型安装目录。".to_owned();
+            return;
+        };
+        self.ocr_status = "正在通过 HTTPS 下载并校验模型文件…".to_owned();
+        let task = self.runtime.spawn("ocr-model-install", move |context| {
+            let result = download_and_install_model_bundle(&manifest, model_root, || context.is_cancelled());
+            match result {
+                Ok(_) => context.report_progress(1.0, "ocr-model-install-success"),
+                Err(error) => context.report_progress(1.0, format!("ocr-model-install-error:{error}")),
+            }
+        });
+        self.ocr_model_install_task_id = Some(task.id());
+        self.ocr_model_install_task = Some(task);
+    }
+
     fn run_ocr(&mut self) {
         let Some(image_path) = self.latest_capture_path.as_ref().map(|path| path.to_path_buf()) else {
             self.ocr_status = "请先在“截图与标注”页面截取一张图片。".to_owned();
@@ -3044,6 +3090,15 @@ impl Render for RootView {
                                         .child("离线 OCR · PP-OCRv6 small")
                                         .child(format!("模型目录：{}", self.ocr_model_directory.display()))
                                         .child(format!("模型状态：{}", if self.ocr_model_available { "已安装（文件检查通过）" } else { "未检测或文件不完整；点击识别时会校验" }))
+                                        .child(div().flex().gap_2()
+                                            .child(div().id("ocr-install-model").px_3().py_2().rounded_md().bg(panel_border).child("从清单安装模型")
+                                                .on_click(cx.listener(|this, _, _, cx| { this.install_ocr_model_bundle(); cx.notify(); })))
+                                            .when(self.ocr_model_install_task.is_some(), |panel| panel.child(div().id("ocr-cancel-model-install").px_3().py_2().rounded_md().bg(panel_border).child("取消模型安装")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if let Some(task) = this.ocr_model_install_task.as_ref() { task.cancel(); }
+                                                    this.ocr_status = "正在取消模型安装…".to_owned();
+                                                    cx.notify();
+                                                })))))
                                         .child(format!("当前图片：{}", self.latest_capture_path.as_ref().map(|path| path.display().to_string()).unwrap_or_else(|| "尚无最近截图".to_owned())))
                                         .child(format!("任务状态：{} · {:.0}%", self.ocr_status, self.ocr_progress * 100.0))
                                         .child(
@@ -3581,6 +3636,8 @@ fn main() {
                     ocr_task: None,
                     ocr_task_id: None,
                     ocr_region_target: None,
+                    ocr_model_install_task: None,
+                    ocr_model_install_task_id: None,
                 };
                 if view.config.clipboard_history_enabled {
                     view.start_clipboard_watch();
@@ -3786,6 +3843,28 @@ fn main() {
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("input-manual-snippet-copy-error:") => {
                                         view.input_status = format!("模板复制失败：{}", message.trim_start_matches("input-manual-snippet-copy-error:"));
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message == "ocr-model-install-success" => {
+                                        view.ocr_model_available = true;
+                                        view.ocr_status = "模型安装完成，文件完整性检查通过。".to_owned();
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("ocr-model-install-error:") => {
+                                        view.ocr_model_available = false;
+                                        view.ocr_status = format!("模型安装失败：{}", message.trim_start_matches("ocr-model-install-error:"));
+                                    }
+                                    CoreEvent::TaskFinished { id } if view.ocr_model_install_task_id == Some(id) => {
+                                        view.ocr_model_install_task = None;
+                                        view.ocr_model_install_task_id = None;
+                                    }
+                                    CoreEvent::TaskCancelled { id } if view.ocr_model_install_task_id == Some(id) => {
+                                        view.ocr_model_install_task = None;
+                                        view.ocr_model_install_task_id = None;
+                                        view.ocr_status = "模型安装已取消，未安装不完整模型。".to_owned();
+                                    }
+                                    CoreEvent::TaskFailed { id, message } if view.ocr_model_install_task_id == Some(id) => {
+                                        view.ocr_model_install_task = None;
+                                        view.ocr_model_install_task_id = None;
+                                        view.ocr_status = format!("模型安装后台任务异常：{message}");
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("download:") => {
                                         view.download_status = format!("下载进行中：{}", message.trim_start_matches("download:"));
