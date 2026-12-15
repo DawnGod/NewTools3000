@@ -729,7 +729,7 @@ fn insert_for_hotkey(state: &Arc<SharedState>, chord: &str) {
     let Some(current_element) = focused_editable_element(&current_app) else {
         return;
     };
-    if current_element.handle != element.handle {
+    if !current_element.same_as(&element).is_ok_and(|same| same) {
         return;
     }
 
