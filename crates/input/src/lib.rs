@@ -175,18 +175,33 @@ fn scopes_overlap(a: &TextRule, b: &TextRule) -> bool {
     let b_includes_all = b.applications.is_empty();
     if a_includes_all && b_includes_all { return true; }
     if a_includes_all {
-        return b.applications.iter().any(|app| !a.excluded_applications.contains(app));
+        return b.applications.iter().any(|app| {
+            !contains_application(&a.excluded_applications, app)
+                && !contains_application(&b.excluded_applications, app)
+        });
     }
     if b_includes_all {
-        return a.applications.iter().any(|app| !b.excluded_applications.contains(app));
+        return a.applications.iter().any(|app| {
+            !contains_application(&b.excluded_applications, app)
+                && !contains_application(&a.excluded_applications, app)
+        });
     }
-    a.applications.iter().any(|app| b.applications.contains(app)
-        && !a.excluded_applications.contains(app) && !b.excluded_applications.contains(app))
+    a.applications.iter().any(|app| {
+        contains_application(&b.applications, app)
+            && !contains_application(&a.excluded_applications, app)
+            && !contains_application(&b.excluded_applications, app)
+    })
+}
+
+fn contains_application(applications: &[String], target: &str) -> bool {
+    applications.iter().any(|item| item.eq_ignore_ascii_case(target))
 }
 
 fn application_allowed(rule: &TextRule, application: Option<&str>) -> bool {
     let Some(application) = application else {
-        return rule.applications.is_empty();
+        // Without foreground-app identity, do not activate rules that rely on
+        // exclusions: doing so could expand text inside a protected application.
+        return rule.applications.is_empty() && rule.excluded_applications.is_empty();
     };
     if rule.excluded_applications.iter().any(|item| item.eq_ignore_ascii_case(application)) {
         return false;
@@ -447,6 +462,24 @@ mod tests {
         let set = RuleSet { rules: vec![global] };
         assert!(set.match_text("sig", Some(' '), Some("game.exe")).is_none());
         assert!(set.match_text("sig", Some(' '), Some("editor.exe")).is_some());
+    }
+
+    #[test]
+    fn application_scope_comparison_is_case_insensitive() {
+        let mut a = rule("a", "same", TriggerMode::Abbreviation);
+        a.applications = vec!["Editor.EXE".into()];
+        let mut b = rule("b", "same", TriggerMode::Prefix);
+        b.applications = vec!["editor.exe".into()];
+        let set = RuleSet { rules: vec![a, b] };
+        assert!(matches!(set.validate(), Err(RuleError::ConflictingTrigger { .. })));
+    }
+
+    #[test]
+    fn excluded_rules_do_not_match_without_foreground_application_identity() {
+        let mut item = rule("a", "sig", TriggerMode::Abbreviation);
+        item.excluded_applications = vec!["terminal.exe".into()];
+        let set = RuleSet { rules: vec![item] };
+        assert!(set.match_text("sig", Some(' '), None).is_none());
     }
 
     #[test]
