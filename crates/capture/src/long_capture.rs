@@ -4,6 +4,7 @@ use image::{RgbaImage, imageops};
 use crate::{CaptureOutput, save_capture};
 
 const MAX_OUTPUT_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_INPUT_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_MATCH_ERROR: f64 = 30.0;
 
 /// Stitch sequential screen captures into one tall image.
@@ -64,7 +65,21 @@ pub fn stitch_vertical_capture_files(paths: &[std::path::PathBuf]) -> Result<Cap
         bail!("长截图文件数量必须在 2 到 200 帧之间");
     }
     let mut frames = Vec::with_capacity(paths.len());
+    let mut input_bytes = 0_u64;
     for (index, path) in paths.iter().enumerate() {
+        let dimensions = image::ImageReader::open(path)
+            .with_context(|| format!("无法打开长截图第 {} 帧：{}", index + 1, path.display()))?
+            .with_guessed_format()
+            .with_context(|| format!("无法识别长截图第 {} 帧格式：{}", index + 1, path.display()))?
+            .into_dimensions()
+            .with_context(|| format!("无法读取长截图第 {} 帧尺寸：{}", index + 1, path.display()))?;
+        let frame_bytes = u64::from(dimensions.0).checked_mul(u64::from(dimensions.1))
+            .and_then(|pixels| pixels.checked_mul(4))
+            .context("长截图帧尺寸溢出")?;
+        input_bytes = input_bytes.checked_add(frame_bytes).context("长截图输入尺寸溢出")?;
+        if input_bytes > MAX_INPUT_BYTES {
+            bail!("长截图所有输入帧总量超过 256 MiB 安全上限");
+        }
         let image = image::open(path)
             .with_context(|| format!("无法读取长截图第 {} 帧：{}", index + 1, path.display()))?
             .to_rgba8();
