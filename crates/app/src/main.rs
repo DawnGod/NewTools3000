@@ -2229,9 +2229,16 @@ impl RootView {
     }
 
     fn cancel_input_rule_field_edit(&mut self) {
+        let editing_ocr_text = self.input_field_editing
+            .as_ref()
+            .is_some_and(|(_, field)| *field == InputRuleField::OcrText);
         self.input_field_editing = None;
         self.restore_input_rule_field_text_state();
-        self.input_status = "已取消字段编辑，原规则保持不变。".to_owned();
+        if editing_ocr_text {
+            self.ocr_status = "已取消 OCR 文本编辑，识别结果保持不变。".to_owned();
+        } else {
+            self.input_status = "已取消字段编辑，原规则保持不变。".to_owned();
+        }
     }
 
     fn restore_input_rule_field_text_state(&mut self) {
