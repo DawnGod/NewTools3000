@@ -109,6 +109,22 @@ impl RuleSet {
             if rule.applications.len() > 128 || rule.excluded_applications.len() > 128 {
                 return Err(RuleError::FieldTooLong { field: "应用范围列表", max: 128 });
             }
+            for (field, entries) in [
+                ("适用应用", &rule.applications),
+                ("排除应用", &rule.excluded_applications),
+            ] {
+                for entry in entries {
+                    if entry.trim().is_empty() {
+                        return Err(RuleError::EmptyName);
+                    }
+                    if entry.len() > 256 {
+                        return Err(RuleError::FieldTooLong { field, max: 256 });
+                    }
+                    if entry.chars().any(|ch| ch == '\0' || ch.is_control()) {
+                        return Err(RuleError::InvalidControlCharacter { field });
+                    }
+                }
+            }
             if !ids.insert(rule.id.as_str()) { return Err(RuleError::DuplicateId(rule.id.clone())); }
             match rule.mode {
                 TriggerMode::Abbreviation => {
@@ -709,6 +725,17 @@ mod tests {
         ]};
         assert!(store.save(&invalid).is_err());
         assert_eq!(std::fs::read(store.path()).unwrap(), before);
+    }
+
+    #[test]
+    fn application_scope_entries_are_validated() {
+        let mut invalid = rule("a", "x", TriggerMode::Abbreviation);
+        invalid.applications = vec!["editor.exe\nother.exe".into()];
+        assert!(matches!(RuleSet { rules: vec![invalid] }.validate(), Err(RuleError::InvalidControlCharacter { .. })));
+
+        let mut oversized = rule("b", "y", TriggerMode::Abbreviation);
+        oversized.excluded_applications = vec!["x".repeat(257)];
+        assert!(matches!(RuleSet { rules: vec![oversized] }.validate(), Err(RuleError::FieldTooLong { .. })));
     }
 
     #[test]
