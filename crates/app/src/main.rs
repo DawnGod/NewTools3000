@@ -1750,6 +1750,10 @@ impl RootView {
     }
 
     fn finish_long_capture(&mut self) {
+        if self.long_capture_stitching {
+            self.long_capture_status = "长截图正在拼接，请稍候".to_owned();
+            return;
+        }
         if !self.long_capture_active || self.long_capture_frames.len() < 2 {
             self.long_capture_status = "至少采集两帧后才能完成长截图".to_owned();
             return;
