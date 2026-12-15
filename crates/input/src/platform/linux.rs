@@ -283,7 +283,7 @@ async fn run_wayland_portal(
         let _ = ready_tx.send(Ok(()));
         ready_state.store(true, Ordering::SeqCst);
     }
-    let mut current_session = None;
+    let mut current_session: Option<ashpd::desktop::Session<GlobalShortcuts>> = None;
     let mut active_shortcuts = HashMap::<String, String>::new();
     let mut current_fingerprint = String::new();
     let mut last_sync = tokio::time::Instant::now() - Duration::from_secs(1);
