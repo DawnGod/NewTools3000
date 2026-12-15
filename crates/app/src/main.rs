@@ -1,4 +1,4 @@
-use std::{cell::RefCell, ops::Range, path::PathBuf, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}, time::Duration};
+use std::{cell::RefCell, collections::VecDeque, ops::Range, path::PathBuf, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}, time::Duration};
 
 use gpui::{Bounds, Pixels, canvas, div, img, px, rgb, rgba, App, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, KeyDownEvent, Render, Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, AnyWindowHandle, WindowHandle, FocusHandle, InputHandler, ShapedLine, TextRun, UTF16Selection, Point as GpuiPoint};
 use gpui::prelude::*;
@@ -94,6 +94,7 @@ struct RootView {
     download_records: Vec<DownloadRecord>,
     download_status: String,
     download_tasks: Vec<(i64, TaskHandle)>,
+    download_pending: VecDeque<i64>,
     config_store: Option<ConfigStore>,
     runtime: Arc<CoreRuntime>,
     overlay_open_task: Option<Box<dyn std::any::Any>>,
@@ -2333,6 +2334,14 @@ impl RootView {
             self.download_status = format!("下载任务 #{id} 正在运行");
             return;
         }
+        let active = self.download_tasks.iter().filter(|(_, task)| !task.is_finished()).count();
+        if active >= 3 {
+            if !self.download_pending.contains(&id) {
+                self.download_pending.push_back(id);
+            }
+            self.download_status = format!("下载任务 #{id} 已加入等待队列（最多 3 个并发）");
+            return;
+        }
         let Some(manager) = self.download_manager.clone() else {
             self.download_status = "下载数据库不可用".to_owned();
             return;
@@ -2341,6 +2350,27 @@ impl RootView {
         self.download_tasks.retain(|(_, task)| !task.is_finished());
         self.download_tasks.push((id, task));
         self.download_status = format!("已启动下载任务 #{id}");
+    }
+
+    fn queue_all_downloads(&mut self) {
+        self.download_pending.clear();
+        for record in &self.download_records {
+            if matches!(record.status, DownloadStatus::Queued | DownloadStatus::Paused | DownloadStatus::Failed)
+                && !self.download_tasks.iter().any(|(id, task)| *id == record.id && !task.is_finished())
+            {
+                self.download_pending.push_back(record.id);
+            }
+        }
+        self.pump_download_queue();
+        self.download_status = format!("队列已调度，等待中的任务：{}", self.download_pending.len());
+    }
+
+    fn pump_download_queue(&mut self) {
+        self.download_tasks.retain(|(_, task)| !task.is_finished());
+        while self.download_tasks.len() < 3 {
+            let Some(id) = self.download_pending.pop_front() else { break; };
+            self.start_download(id);
+        }
     }
 
     fn cancel_download(&mut self, id: i64) {
@@ -3172,9 +3202,11 @@ impl Render for RootView {
                                         .child("HTTP / HTTPS 下载")
                                         .child("将下载链接复制到剪贴板，然后添加到本地队列。任务记录会持久化；暂停或程序异常退出后可继续下载。")
                                         .child(format!("{} · 共 {} 个任务", self.download_status, self.download_records.len()))
-                                        .child(div().flex().gap_2()
+                                        .child(div().flex().gap_2().flex_wrap()
                                             .child(div().id("download-add-from-clipboard").px_3().py_2().rounded_md().bg(accent).child("从剪贴板添加链接")
                                                 .on_click(cx.listener(|this, _, _, cx| { this.add_download_from_clipboard(); cx.notify(); })))
+                                            .child(div().id("download-start-queue").px_3().py_2().rounded_md().bg(panel_border).child("启动队列（最多 3 个并发）")
+                                                .on_click(cx.listener(|this, _, _, cx| { this.queue_all_downloads(); cx.notify(); })))
                                             .child(div().id("download-refresh").px_3().py_2().rounded_md().bg(panel_border).child("刷新")
                                                 .on_click(cx.listener(|this, _, _, cx| { this.refresh_download_records(); cx.notify(); }))))
                                         .when(self.download_records.is_empty(), |panel| panel.child(div().p_3().text_color(muted).child("暂无下载任务")))
@@ -3610,6 +3642,7 @@ fn main() {
                     download_records,
                     download_status,
                     download_tasks: Vec::new(),
+                    download_pending: VecDeque::new(),
                     config_store,
                     runtime,
                     overlay_open_task: None,
@@ -3914,13 +3947,16 @@ fn main() {
                                     }
                                     CoreEvent::TaskCancelled { id } if view.download_tasks.iter().any(|(_, task)| task.id() == id) => {
                                         view.download_status = "下载已暂停，可继续任务".to_owned();
+                                        view.pump_download_queue();
                                         refresh_downloads = true;
                                     }
                                     CoreEvent::TaskFinished { id } if view.download_tasks.iter().any(|(_, task)| task.id() == id) => {
+                                        view.pump_download_queue();
                                         refresh_downloads = true;
                                     }
                                     CoreEvent::TaskFailed { id, message } if view.download_tasks.iter().any(|(_, task)| task.id() == id) => {
                                         view.download_status = format!("下载后台任务异常：{message}");
+                                        view.pump_download_queue();
                                         refresh_downloads = true;
                                     }
                                     CoreEvent::TaskCancelled { id } if view.ocr_task_id == Some(id) => {
