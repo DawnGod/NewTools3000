@@ -1936,6 +1936,10 @@ impl RootView {
     }
 
     fn run_ocr_region(&mut self, index: usize) {
+        if self.input_field_editing.as_ref().is_some_and(|(_, field)| *field == InputRuleField::OcrText) {
+            self.ocr_status = "请先保存或取消当前文本编辑，再重新识别区域。".to_owned();
+            return;
+        }
         let Some(bounds) = self.ocr_document.as_ref()
             .and_then(|document| document.regions.get(index))
             .map(|region| region.bounds) else {
@@ -1967,6 +1971,12 @@ impl RootView {
     }
 
     fn remove_ocr_region(&mut self, index: usize) {
+        if self.ocr_region_target.is_some()
+            && self.ocr_task.as_ref().is_some_and(|task| !task.is_finished())
+        {
+            self.ocr_status = "区域重新识别期间暂不能删除或调整结果顺序。".to_owned();
+            return;
+        }
         let Some(document) = self.ocr_document.as_mut() else { return; };
         match document.remove_region(index) {
             Ok(_) => {
@@ -2139,6 +2149,12 @@ impl RootView {
 
     fn begin_input_rule_field_edit(&mut self, id: &str, field: InputRuleField) {
         if field == InputRuleField::OcrText {
+            if self.ocr_region_target.is_some()
+                && self.ocr_task.as_ref().is_some_and(|task| !task.is_finished())
+            {
+                self.ocr_status = "区域重新识别期间暂不能编辑结果。".to_owned();
+                return;
+            }
             let Ok(index) = id.parse::<usize>() else {
                 self.ocr_status = "无效的 OCR 文本区域索引。".to_owned();
                 return;
