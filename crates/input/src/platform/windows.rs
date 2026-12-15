@@ -222,7 +222,8 @@ fn run_listener(
 
 fn process_text_edit_event(sender: &UIElement, state: &Arc<SharedState>) {
     // Every uncertain UIA property is treated as unsafe.
-    if !sender.has_keyboard_focus().unwrap_or(false)
+    if is_remote_session()
+        || !sender.has_keyboard_focus().unwrap_or(false)
         || sender.is_password().unwrap_or(true)
         || sender.get_control_type().ok() != Some(ControlType::Edit)
     {
@@ -485,7 +486,21 @@ fn is_blocked_application(application_id: &str) -> bool {
             | "mstsc.exe"
             | "quickassist.exe"
             | "vmconnect.exe"
+            | "openconsole.exe"
+            | "bash.exe"
+            | "wsl.exe"
+            | "mintty.exe"
+            | "putty.exe"
+            | "ubuntu.exe"
+            | "debian.exe"
+            | "powershell_ise.exe"
     )
+}
+
+fn is_remote_session() -> bool {
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
+        windows_sys::Win32::UI::WindowsAndMessaging::SM_REMOTESESSION,
+    ) != 0 }
 }
 
 fn process_application_id(pid: u32) -> Option<String> {
