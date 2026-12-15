@@ -69,6 +69,13 @@ pub struct ClipboardGroup {
     pub created_at: i64,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ClipboardCaptureOptions {
+    pub rich_text: bool,
+    pub images: bool,
+    pub files: bool,
+}
+
 enum ClipboardPayload {
     Text(String),
     RichText { text: String, html: String },
@@ -348,13 +355,13 @@ impl ClipboardStore {
 
     pub fn set_pinned(&self, id: i64, pinned: bool) -> Result<()> {
         self.connection.execute("UPDATE clipboard_entries SET pinned = ?1 WHERE id = ?2",
-            params![i64::from(pinned), id])?;
+            params![if pinned { 1_i64 } else { 0_i64 }, id])?;
         Ok(())
     }
 
     pub fn set_favorite(&self, id: i64, favorite: bool) -> Result<()> {
         self.connection.execute("UPDATE clipboard_entries SET favorite = ?1 WHERE id = ?2",
-            params![i64::from(favorite), id])?;
+            params![if favorite { 1_i64 } else { 0_i64 }, id])?;
         Ok(())
     }
 
@@ -464,16 +471,21 @@ fn escape_like(value: &str) -> String {
     value.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
 }
 
-fn read_clipboard_payload(clipboard: &mut Clipboard) -> Option<ClipboardPayload> {
-    if let Ok(paths) = clipboard.get().file_list() {
-        if !paths.is_empty() { return Some(ClipboardPayload::Files(paths)); }
-    }
-    if let (Ok(html), Ok(text)) = (clipboard.get().html(), clipboard.get_text()) {
-        if !html.trim().is_empty() {
-            return Some(ClipboardPayload::RichText { text, html });
+fn read_clipboard_payload(clipboard: &mut Clipboard, options: ClipboardCaptureOptions) -> Option<ClipboardPayload> {
+    if options.files {
+        if let Ok(paths) = clipboard.get().file_list() {
+            if !paths.is_empty() { return Some(ClipboardPayload::Files(paths)); }
         }
     }
-    if let Ok(image) = clipboard.get_image() {
+    if options.rich_text {
+        if let (Ok(html), Ok(text)) = (clipboard.get().html(), clipboard.get_text()) {
+            if !html.trim().is_empty() {
+                return Some(ClipboardPayload::RichText { text, html });
+            }
+        }
+    }
+    if options.images {
+        if let Ok(image) = clipboard.get_image() {
         return Some(ClipboardPayload::Image {
             width: image.width,
             height: image.height,
@@ -509,11 +521,20 @@ pub fn watch_clipboard(
     database_path: PathBuf,
     is_cancelled: impl FnMut() -> bool,
 ) -> Result<()> {
-    watch_clipboard_with_callback(database_path, is_cancelled, || {})
+    watch_clipboard_with_options_and_callback(database_path, ClipboardCaptureOptions::default(), is_cancelled, || {})
 }
 
 pub fn watch_clipboard_with_callback(
     database_path: PathBuf,
+    is_cancelled: impl FnMut() -> bool,
+    on_capture: impl FnMut(),
+) -> Result<()> {
+    watch_clipboard_with_options_and_callback(database_path, ClipboardCaptureOptions::default(), is_cancelled, on_capture)
+}
+
+pub fn watch_clipboard_with_options_and_callback(
+    database_path: PathBuf,
+    options: ClipboardCaptureOptions,
     mut is_cancelled: impl FnMut() -> bool,
     mut on_capture: impl FnMut(),
 ) -> Result<()> {
@@ -522,7 +543,7 @@ pub fn watch_clipboard_with_callback(
     let mut last_hash: Option<String> = None;
 
     while !is_cancelled() {
-        if let Some(payload) = read_clipboard_payload(&mut clipboard) {
+        if let Some(payload) = read_clipboard_payload(&mut clipboard, options) {
             let hash = payload.fingerprint();
             if last_hash.as_deref() != Some(hash.as_str()) {
                 if store.insert_payload(payload)? {
