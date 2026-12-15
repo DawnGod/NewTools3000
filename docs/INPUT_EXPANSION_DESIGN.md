@@ -51,8 +51,6 @@ Implemented in `newtools-input`:
 - Replacement actions with byte-range metadata.
 
 Not yet implemented:
-- Native platform adapters and permission UX.
-- Secure-field detection and per-application identity providers.
 - Native platform adapters, permission UX, secure-field detection, and per-application identity providers.
 - File-picker-based JSON import; the GPUI page currently provides basic rule actions plus an advanced validated JSON editor.
 - Hotkey selector and manual snippet picker.
