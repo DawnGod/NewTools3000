@@ -51,12 +51,13 @@
 
 RapidOCR 的模型许可声明明确覆盖其 `default_models.yaml` 注册的模型制品，包括 PP-OCRv6 的 MNN 权重，声明许可证为 Apache-2.0。该声明**不覆盖识别字典**等非模型资源；字典必须独立核实授权与来源，不能套用模型权重的许可结论。
 
-**字典尚未达到可发布清单标准：**
+**字典资产已找到固定候选，但发布许可仍需单独确认：**
 
-- RapidOCR v3.10.0 注册表给出的 small 字典地址是 `paddle/PP-OCRv6/rec/PP-OCRv6_rec_small/ppocrv6_dict.txt`，但该注册表没有为该字典提供 SHA-256。
-- 另一份 Rust 消费者实现记录了字典 SHA-256 `b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d`，但其 URL 指向 ModelScope 的 `master`，不是本项目准备固定的 v3.10.0 修订，不能直接把该哈希挪用到版本化 URL。
-- 本项目锁定的 `ocr-rs 2.4.1` 运行时文件名为 `ppocr_keys_v6_small.txt`。对应上游转换脚本从 Paddle 模型目录的 `inference.yml` 提取 `PostProcess.character_dict`，按每个字符一行生成该文件。不能仅凭文件名相似就认定 RapidOCR 的 `ppocrv6_dict.txt` 与该转换产物字节相同或字符顺序相同。
-- 当前仍缺少三个资产的已复核字节数；字典还缺少与 `ocr-rs` 转换产物的一致性验证及独立许可证确认。因此暂不提交默认安装 manifest，也不猜测 size/hash。下一步应固定 Paddle `inference.yml` 来源并生成规范 charset，或对 RapidOCR 字典进行逐字节/字符顺序比对，再记录派生文件哈希和大小。
+- RapidOCR v3.10.0 注册表给出的 small 字典地址是 `paddle/PP-OCRv6/rec/PP-OCRv6_rec_small/ppocrv6_dict.txt`，但该注册表没有为该字典提供 SHA-256；RapidOCR 的模型许可声明也明确不把字典纳入模型权重的 Apache-2.0 声明范围。
+- 已定位到 `ocr-rs` 锁定版本对应的运行时字典文件 `models/ppocr_keys_v6_small.txt`，固定在 commit `664a945953e46186b37203fa4902a20d60a32809`。Git tree 记录其大小为 74,947 字节；对该固定版本文件内容重新计算得到 SHA-256 `b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d`。该哈希与此前 Rust 消费者实现记录一致。
+- `ocr-rs` 的转换脚本说明此运行时文件由 Paddle 模型目录的 `inference.yml` 中 `PostProcess.character_dict` 按字符逐行导出；因此它是 `ocr-rs` 明确使用的运行时文件，而不是仅凭相似文件名猜测与 RapidOCR 字典等价。
+- `ocr-rs` 仓库根目录提供 Apache-2.0 LICENSE，但字典是从上游模型配置派生的资源，不能仅凭仓库级 LICENSE 就视为上游权利链已完整核验。**当前将其标记为已固定来源/哈希的候选资产，不标记为已批准发布资产。**
+- 检测和识别模型的 SHA-256 已从 RapidOCR v3.10.0 固定注册表核实；尚缺模型文件实际字节数，以及字典的独立授权确认。因此暂不提交可供正式下载的默认 manifest，不猜测 size/hash。
 
 核对依据：
 - [RapidOCR v3.10.0 模型注册表](https://github.com/RapidAI/RapidOCR/blob/main/python/rapidocr/default_models.yaml)
@@ -89,3 +90,18 @@ RapidOCR 的模型许可声明明确覆盖其 `default_models.yaml` 注册的模
 ## HTTPS model installation transport
 
 The OCR model layer now provides `download_and_install_model_bundle`, which downloads the three artifacts from a caller-supplied manifest over HTTPS, rejects redirects that leave HTTPS, enforces bounded request timeouts, checks Content-Length when supplied, and then uses the existing streaming size/SHA-256 verification and transactional installation. This does not embed any unverified model URLs or hashes: the application must still supply a reviewed manifest with the correct dictionary metadata.
+
+
+## PP-OCRv6 small charset candidate pin (2026-12-15)
+
+The runtime charset consumed by the pinned `ocr-rs 2.4.1` API has now been located in the exact upstream repository revision used for the integration:
+
+- Source: [`ocr-rs/models/ppocr_keys_v6_small.txt`](https://github.com/zibo-chen/ocr-rs/blob/664a945953e46186b37203fa4902a20d60a32809/models/ppocr_keys_v6_small.txt)
+- Immutable source revision: `664a945953e46186b37203fa4902a20d60a32809`
+- Git tree byte size: `74947`
+- Recomputed SHA-256: `b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d`
+- Git blob identity: `270082aa29aec1ff3ac74d0d575c90399216f74d`
+
+The SHA-256 was calculated from the decoded UTF-8 file content returned for that immutable revision. The file is the exact runtime filename expected by `OcrModelFiles::pp_ocr_v6_small`, and its digest matches the previously recorded consumer-side digest. This closes the source pin and byte-integrity gap for the candidate dictionary, but **does not by itself settle redistribution rights**: the `ocr-rs` repository has an Apache-2.0 LICENSE, while the dictionary is derived from PaddleOCR model configuration. Keep the asset out of the default downloadable manifest until the upstream dictionary/resource licensing is independently confirmed.
+
+The model weights remain separately covered by the RapidOCR v3.10.0 model notice; that notice explicitly excludes dictionary resources. Do not transfer the model-weight license conclusion to the charset.
