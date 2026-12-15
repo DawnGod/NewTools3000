@@ -49,5 +49,5 @@ mod unsupported {
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 pub use unsupported::SystemInputAdapter;
