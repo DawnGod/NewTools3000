@@ -40,6 +40,30 @@
 - **结果模型**：保留原图尺寸下的边界框坐标、识别文本、置信度和稳定顺序；结果点击可定位回原图；复制文本不丢失换行。
 - **不伪装完成**：缺少模型、模型校验失败、后端不可用和识别失败必须分别显示；无模型时不返回空成功结果。
 
+## PP-OCRv6 small 资产来源核验（2026-12-15）
+
+已从 RapidOCR v3.10.0 官方模型注册表核对到以下 MNN 权重来源：
+
+| 运行时文件名 | 固定来源 URL | SHA-256 |
+|---|---|---|
+| `PP-OCRv6_small_det.mnn` | `https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/mnn/PP-OCRv6/det/PP-OCRv6_det_small.mnn` | `a41bcf051c24b67c46172005915f8b8f6a0272cb30b11bf9f16cca4231d21ee1` |
+| `PP-OCRv6_small_rec.mnn` | `https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/mnn/PP-OCRv6/rec/PP-OCRv6_rec_small.mnn` | `3ed704bdc5495002225237444384437617777bd962fa048d5d09d1444b98564b` |
+
+RapidOCR 的模型许可声明明确覆盖其 `default_models.yaml` 注册的模型制品，包括 PP-OCRv6 的 MNN 权重，声明许可证为 Apache-2.0。该声明**不覆盖识别字典**等非模型资源；字典必须独立核实授权与来源，不能套用模型权重的许可结论。
+
+**字典尚未达到可发布清单标准：**
+
+- RapidOCR v3.10.0 注册表给出的 small 字典地址是 `paddle/PP-OCRv6/rec/PP-OCRv6_rec_small/ppocrv6_dict.txt`，但该注册表没有为该字典提供 SHA-256。
+- 另一份 Rust 消费者实现记录了字典 SHA-256 `b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d`，但其 URL 指向 ModelScope 的 `master`，不是本项目准备固定的 v3.10.0 修订，不能直接把该哈希挪用到版本化 URL。
+- 本项目锁定的 `ocr-rs 2.4.1` 运行时文件名为 `ppocr_keys_v6_small.txt`。对应上游转换脚本从 Paddle 模型目录的 `inference.yml` 提取 `PostProcess.character_dict`，按每个字符一行生成该文件。不能仅凭文件名相似就认定 RapidOCR 的 `ppocrv6_dict.txt` 与该转换产物字节相同或字符顺序相同。
+- 当前仍缺少三个资产的已复核字节数；字典还缺少与 `ocr-rs` 转换产物的一致性验证及独立许可证确认。因此暂不提交默认安装 manifest，也不猜测 size/hash。下一步应固定 Paddle `inference.yml` 来源并生成规范 charset，或对 RapidOCR 字典进行逐字节/字符顺序比对，再记录派生文件哈希和大小。
+
+核对依据：
+- [RapidOCR v3.10.0 模型注册表](https://github.com/RapidAI/RapidOCR/blob/main/python/rapidocr/default_models.yaml)
+- [RapidOCR 模型许可声明](https://github.com/RapidAI/RapidOCR/blob/main/python/MODEL_LICENSES.md)
+- [ocr-rs PP-OCRv6 small 文件名与使用方式](https://github.com/zibo-chen/ocr-rs/blob/664a945953e46186b37203fa4902a20d60a32809/docs/README.zh.md)
+- [ocr-rs 字符集转换脚本](https://github.com/zibo-chen/ocr-rs/blob/664a945953e46186b37203fa4902a20d60a32809/script/convert_paddle_to_mnn.py)
+
 ## 实施顺序
 
 1. **进行中**：已在 workspace 加入固定版本 `ocr-rs = 2.4.1`；Windows MSVC CI 已通过 MNN 动态库链接、workspace 测试、Clippy、Release 构建、DLL 暂存和 Artifact 上传。上游静态 MNN 包与项目 CRT 不匹配，因此不使用忽略链接器检查的方式规避。
