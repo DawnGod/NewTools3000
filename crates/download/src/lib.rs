@@ -95,12 +95,15 @@ impl DownloadManager {
         let directory = directory.as_ref();
         ensure!(directory.is_dir(), "Download destination must be an existing directory");
         let file_name = safe_file_name(parsed.path_segments().and_then(Iterator::last).unwrap_or("download"));
-        let connection = self.connection()?;
-        let destination = unique_destination(&connection, directory, &file_name)?;
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let destination = unique_destination(&transaction, directory, &file_name)?;
         let created_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
-        connection.execute("INSERT INTO downloads(url,file_name,destination,status,created_at) VALUES (?1,?2,?3,'queued',?4)",
+        transaction.execute("INSERT INTO downloads(url,file_name,destination,status,created_at) VALUES (?1,?2,?3,'queued',?4)",
             params![parsed.as_str(), file_name, destination.to_string_lossy(), created_at])?;
-        self.get(connection.last_insert_rowid())?.ok_or_else(|| anyhow!("Queued download disappeared"))
+        let id = transaction.last_insert_rowid();
+        transaction.commit()?;
+        self.get(id)?.ok_or_else(|| anyhow!("Queued download disappeared"))
     }
 
     pub fn list(&self, limit: usize) -> Result<Vec<DownloadRecord>> {
