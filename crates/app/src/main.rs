@@ -7,6 +7,7 @@ use newtools_capture::annotation::{Annotation, AnnotationCanvasTransform, Annota
 use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, DesktopPoint, DesktopSelectionSession, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
 use newtools_clipboard::{ClipboardEntry, ClipboardStore, set_clipboard_text, watch_clipboard_with_callback};
 use newtools_ocr::{OcrDocument, OcrModelFiles, OcrTask, PP_OCR_V6_SMALL_MODEL_ID, PP_OCR_V6_SMALL_MODEL_VERSION, spawn_ocr_file, spawn_ocr_region_file};
+use newtools_input::{RuleSet, TextRule, TriggerEnd, TriggerMode};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,7 +26,7 @@ impl AppPage {
         match self {
             Self::Overview => "工作台",
             Self::Clipboard => "剪贴板历史",
-            Self::Capture => "截图与录屏",
+            Self::Capture => "截图与标注",
             Self::Ocr => "OCR 与翻译",
             Self::Input => "输入增强",
             Self::Downloads => "下载管理",
@@ -39,19 +40,21 @@ impl AppPage {
             Self::Clipboard => "管理本机文本历史：复制、固定或删除记录。监听默认关闭，可在设置中主动启用。",
             Self::Capture => "支持主显示器全屏、坐标区域、多显示器拖拽选区和应用窗口截图；多平台指针路由仍需实机验收。标注编辑器已接入五种绘图工具、文字输入法输入、鼠标光标定位与拖拽选区、已放置文字的列表选择/内容和属性修改/点击移动、8 种颜色预设、字号与换行宽度调节、撤销/重做和后台导出；完整字体属性面板及多平台验收仍在开发。",
             Self::Ocr => "使用本地 PP-OCRv6 small 模型识别最近截图；支持后台进度/取消、逐条或全部复制、TXT/JSON 导出，以及对单个文本区域裁剪后重新识别。图片和文本不会上传。",
-            Self::Input => "文本扩展、鼠标手势和键盘映射尚未实现。",
+            Self::Input => "管理文本扩展规则。支持普通缩写、自定义前缀、应用范围与结束条件；当前提供规则管理和匹配核心，系统级自动输入适配仍在开发。",
             Self::Downloads => "下载引擎仍在评估阶段，尚未接入 FluxDown。",
             Self::Settings => "修改应用偏好并立即保存到 Core 配置存储。",
         }
     }
 
     fn is_implemented(self) -> bool {
-        matches!(self, Self::Overview | Self::Clipboard | Self::Capture | Self::Ocr | Self::Settings)
+        matches!(self, Self::Overview | Self::Clipboard | Self::Capture | Self::Ocr | Self::Input | Self::Settings)
     }
 }
 
 struct RootView {
     page: AppPage,
+    input_rules: RuleSet,
+    input_status: String,
     config: AppConfig,
     config_path: String,
     config_status: String,
@@ -1838,6 +1841,29 @@ impl RootView {
         self.clipboard_status = "正在处理剪贴板操作…".to_owned();
     }
 
+    fn add_input_example(&mut self) {
+        let rule = TextRule {
+            id: "example-email".to_owned(), name: "邮箱地址示例".to_owned(), trigger: "myemail".to_owned(),
+            replacement: "name@example.com".to_owned(), mode: TriggerMode::Abbreviation,
+            end: TriggerEnd::SpaceOrEnter, enabled: true, applications: Vec::new(), excluded_applications: Vec::new(),
+        };
+        match self.input_rules.upsert(rule) {
+            Ok(()) => self.input_status = "已添加示例规则。规则目前仅在本次运行期间保留。".to_owned(),
+            Err(error) => self.input_status = format!("添加失败：{error}"),
+        }
+    }
+
+    fn toggle_input_rule(&mut self, id: &str) {
+        if let Some(rule) = self.input_rules.rules.iter_mut().find(|rule| rule.id == id) {
+            rule.enabled = !rule.enabled;
+            self.input_status = format!("规则“{}”已{}。", rule.name, if rule.enabled { "启用" } else { "停用" });
+        }
+    }
+
+    fn delete_input_rule(&mut self, id: &str) {
+        if self.input_rules.remove(id) { self.input_status = "规则已删除。".to_owned(); }
+    }
+
     fn persist_config(&mut self) {
         match &self.config_store {
             Some(store) => match store.save(&self.config) {
@@ -2634,6 +2660,55 @@ impl Render for RootView {
                                         })
                                 )
                             })
+                            .when(self.page == AppPage::Input, |content| {
+                                content.child(
+                                    div().mt_4().p_5().rounded_lg().bg(panel).border_1().border_color(panel_border).gap_3()
+                                        .child("文本扩展规则")
+                                        .child("普通缩写不需要特殊符号；输入完整缩写后按空格或回车才会触发。需要特殊前缀时，可以在规则中自行设置，不会强制使用 /。")
+                                        .child(format!("规则数量：{} · {}", self.input_rules.rules.len(), self.input_status))
+                                        .child(
+                                            div().id("input-add-example").px_3().py_2().rounded_md().bg(accent).child("添加邮箱示例规则")
+                                                .on_click(cx.listener(|this, _, _, cx| { this.add_input_example(); cx.notify(); }))
+                                        )
+                                        .when(self.input_rules.rules.is_empty(), |panel_content| {
+                                            panel_content.child(div().p_4().rounded_md().bg(background).text_color(muted)
+                                                .child("暂无规则。添加示例后，可以查看和管理触发方式、应用范围与状态。"))
+                                        })
+                                        .children(self.input_rules.rules.iter().map(|rule| {
+                                            let id = rule.id.clone();
+                                            let toggle_id = id.clone();
+                                            let delete_id = id.clone();
+                                            let mode = match rule.mode {
+                                                TriggerMode::Abbreviation => "缩写自动展开",
+                                                TriggerMode::Prefix => "自定义前缀",
+                                                TriggerMode::Hotkey => "快捷键",
+                                                TriggerMode::Manual => "手动选择",
+                                            };
+                                            let end = match rule.end {
+                                                TriggerEnd::SpaceOrEnter => "空格或回车",
+                                                TriggerEnd::SpaceEnterOrPunctuation => "空格、回车或标点",
+                                                TriggerEnd::Tab => "Tab",
+                                                TriggerEnd::Immediate => "立即触发",
+                                            };
+                                            div().p_4().rounded_md().bg(background).border_1().border_color(panel_border).gap_2()
+                                                .child(div().flex().items_center().justify_between()
+                                                    .child(rule.name.clone())
+                                                    .child(if rule.enabled { "已启用" } else { "已停用" }))
+                                                .child(format!("触发内容：{}", if rule.trigger.is_empty() { "无".to_owned() } else { rule.trigger.clone() }))
+                                                .child(format!("触发方式：{mode} · 结束条件：{end}"))
+                                                .child(format!("展开内容：{}", rule.replacement))
+                                                .child(format!("适用应用：{} · 排除应用：{}", if rule.applications.is_empty() { "全部应用".to_owned() } else { rule.applications.join(", ") }, if rule.excluded_applications.is_empty() { "无".to_owned() } else { rule.excluded_applications.join(", ") }))
+                                                .child(div().flex().gap_2()
+                                                    .child(div().id(format!("input-toggle-{id}")).px_3().py_2().rounded_md().bg(panel).child(if rule.enabled { "停用" } else { "启用" })
+                                                        .on_click(cx.listener(move |this, _, _, cx| { this.toggle_input_rule(&toggle_id); cx.notify(); })))
+                                                    .child(div().id(format!("input-delete-{id}")).px_3().py_2().rounded_md().bg(panel).child("删除")
+                                                        .on_click(cx.listener(move |this, _, _, cx| { this.delete_input_rule(&delete_id); cx.notify(); })))
+                                                )
+                                        }))
+                                        .child(div().mt_2().text_xs().text_color(muted)
+                                            .child("冲突规则会在保存时拒绝；同一触发词可用于互不重叠的应用范围。匹配优先选择更长的完整触发词。当前版本尚未接入系统级键盘监听与自动替换，也尚未持久化规则。"))
+                                )
+                            })
                             .when(self.page == AppPage::Settings, |content| {
                                 content.child(
                                     div()
@@ -2784,6 +2859,8 @@ fn main() {
                 let events = runtime.events();
                 let mut view = RootView {
                     page: AppPage::Overview,
+                    input_rules: RuleSet::default(),
+                    input_status: "尚未添加文本扩展规则。".to_owned(),
                     config,
                     config_path: config_path.clone(),
                     config_status,
