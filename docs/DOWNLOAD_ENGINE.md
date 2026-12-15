@@ -18,6 +18,8 @@ The first engine increment supports ordinary HTTP and HTTPS file downloads. It i
 
 - Only absolute HTTP and HTTPS URLs are accepted.
 - Redirect count, connection timeout, request timeout, and read buffer size are bounded.
+- A per-task byte-rate cap can be configured. The limiter accounts for bytes transferred during the current run, waits in short cancellation-aware intervals, and keeps the partial file resumable when paused.
+- Progress callbacks include measured throughput and estimated remaining seconds when the server supplies a total size.
 - URL path filenames are treated as untrusted input and stripped of path separators, control characters, and platform-reserved characters.
 - The caller chooses an existing destination directory; the engine does not write arbitrary paths supplied by the server.
 - The engine has no GUI dependency. `spawn_download` bridges execution to `CoreRuntime`, forwarding progress and cancellation through the shared task event stream. Callers own queue scheduling and concurrency.
@@ -28,6 +30,8 @@ Implemented in the first increment: persistent task records, queue insertion/lis
 
 The GPUI page supports adding a URL copied to the clipboard, choosing a destination folder, listing tasks, starting/resuming, pausing, and deleting task records. The CLI also exposes add/list/run commands.
 
-Not yet implemented: multi-task scheduler, parallel segmented transfers, global/per-task speed limits, content-disposition filename parsing, and platform-specific download notifications.
+Implemented in the current increment: persisted global speed-limit preference (unlimited / 512 / 1024 / 2048 / 4096 KiB/s), per-task rate-limited execution, measured throughput and ETA progress fields. The setting applies to newly started and resumed tasks; already-running tasks retain the limit captured at start.
+
+Not yet implemented: parallel segmented transfers, robust Content-Disposition filename parsing, and platform-specific download notifications. Multi-task scheduling remains in the GPUI layer with a maximum of three concurrent tasks.
 
 The current implementation must be treated as an engine foundation, not as a completed user-facing download manager.
