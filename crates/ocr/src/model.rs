@@ -68,7 +68,7 @@ fn validate_source_url(value: &str) -> Result<()> {
         .context("URL must include an explicit scheme and authority")?;
     ensure!(scheme.eq_ignore_ascii_case("https"), "OCR model URL must use HTTPS");
     ensure!(
-        !value.chars().any(|character| character.is_whitespace() || character == '\\\\'),
+        !value.chars().any(|character| character.is_whitespace() || character == '\\'),
         "OCR model URL must not contain whitespace or backslashes"
     );
     let authority = remainder.split(['/', '?', '#']).next().unwrap_or_default();
