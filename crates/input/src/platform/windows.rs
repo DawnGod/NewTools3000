@@ -57,7 +57,7 @@ impl SharedState {
 
     fn reset(&self) {
         if let Ok(mut session) = self.session.lock() {
-            session.handle_event(InputEvent::FocusChanged, &RuleSet::default());
+            session.reset();
         }
         if let Ok(mut snapshots) = self.snapshots.lock() {
             snapshots.clear();

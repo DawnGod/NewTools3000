@@ -4138,6 +4138,7 @@ fn main() {
         let config_store = ConfigStore::platform_default().ok();
         cx.open_window(WindowOptions::default(), move |_, cx| {
             cx.new(|cx| {
+                let mut config = config;
                 let runtime = Arc::new(CoreRuntime::new());
                 let events = runtime.events();
                 let mut input_adapter = SystemInputAdapter::new(input_rules.clone());
