@@ -8,6 +8,8 @@ use xcap::{Monitor, Window};
 
 pub mod annotation;
 pub mod long_capture;
+
+pub use long_capture::{stitch_vertical_capture_files, stitch_vertical_images};
 pub use long_capture::stitch_vertical_capture_files;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
