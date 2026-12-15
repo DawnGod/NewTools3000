@@ -706,6 +706,26 @@ mod tests {
     }
 
     #[test]
+    fn checked_in_pp_ocrv6_small_manifest_is_valid_and_hash_pinned() {
+        let manifest: OcrModelBundleManifest = serde_json::from_str(include_str!(
+            "../../../docs/PP_OCRV6_SMALL_MANIFEST.json"
+        )).unwrap();
+
+        manifest.validate().unwrap();
+        assert_eq!(manifest.detection.size_bytes, None);
+        assert_eq!(manifest.recognition.size_bytes, None);
+        assert_eq!(manifest.charset.size_bytes, Some(74_947));
+        assert_eq!(
+            manifest.detection.sha256,
+            "a41bcf051c24b67c46172005915f8b8f6a0272cb30b11bf9f16cca4231d21ee1"
+        );
+        assert_eq!(
+            manifest.recognition.sha256,
+            "3ed704bdc5495002225237444384437617777bd962fa048d5d09d1444b98564b"
+        );
+    }
+
+    #[test]
     fn installs_and_verifies_a_complete_bundle() {
         let directory = tempfile::tempdir().unwrap();
         let value = manifest();
