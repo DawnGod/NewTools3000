@@ -1852,6 +1852,26 @@ impl RootView {
         };
     }
 
+    fn copy_input_rules_json(&mut self) {
+        let Some(store) = self.input_rule_store.clone() else {
+            self.input_status = "规则配置目录不可用，无法导出。".to_owned();
+            return;
+        };
+        let rules = self.input_rules.clone();
+        let task = self.runtime.spawn("input-rules-export", move |context| {
+            let message = match store.export_json(&rules).and_then(|json| {
+                set_clipboard_text(&json)?;
+                Ok(())
+            }) {
+                Ok(()) => "input-rules-export:规则 JSON 已复制到剪贴板".to_owned(),
+                Err(error) => format!("input-rules-export-error:{error}"),
+            };
+            context.report_progress(1.0, message);
+        });
+        self.action_tasks.push(task);
+        self.input_status = "正在导出规则 JSON…".to_owned();
+    }
+
     fn add_input_example(&mut self) {
         let rule = TextRule {
             id: "example-email".to_owned(), name: "邮箱地址示例".to_owned(), trigger: "myemail".to_owned(),
@@ -2730,6 +2750,8 @@ impl Render for RootView {
                                                     .on_click(cx.listener(|this, _, _, cx| { this.add_input_example(); cx.notify(); })))
                                                 .child(div().id("input-add-prefix-example").px_3().py_2().rounded_md().bg(panel).child("添加自定义前缀示例")
                                                     .on_click(cx.listener(|this, _, _, cx| { this.add_input_prefix_example(); cx.notify(); })))
+                                                .child(div().id("input-export-json").px_3().py_2().rounded_md().bg(panel).child("复制规则 JSON")
+                                                    .on_click(cx.listener(|this, _, _, cx| { this.copy_input_rules_json(); cx.notify(); })))
                                         )
                                         .when(self.input_rules.rules.is_empty(), |panel_content| {
                                             panel_content.child(div().p_4().rounded_md().bg(background).text_color(muted)
