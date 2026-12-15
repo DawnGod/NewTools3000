@@ -25,23 +25,36 @@ use uiautomation::{
     UIAutomation, UIElement,
 };
 use windows_sys::Win32::{
-    Foundation::CloseHandle,
+    Foundation::{CloseHandle, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
     System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
     },
+    System::LibraryLoader::GetModuleHandleW,
     UI::Accessibility::{
         SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK,
     },
-    UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_NOREMOVE, PM_REMOVE, WM_HOTKEY},
+    UI::WindowsAndMessaging::{CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetWindowLongPtrW, PeekMessageW, RegisterClassW, SetWindowLongPtrW, TranslateMessage, UnregisterClassW, CREATESTRUCTW, MSG, PM_NOREMOVE, PM_REMOVE, WNDCLASSW, WM_HOTKEY},
     UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, MOD_NOREPEAT},
 };
-use windows_sys::Win32::Foundation::HWND;
 
 const DEVICE_NOTIFY_CALLBACK: u32 = 0x0000_0002;
 const PBT_APMSUSPEND: u32 = 0x0004;
 const PBT_APMRESUMESUSPEND: u32 = 0x0007;
 const PBT_APMRESUMEAUTOMATIC: u32 = 0x0012;
 const PBT_APMRESUMECRITICAL: u32 = 0x0006;
+const WM_NCCREATE: u32 = 0x0081;
+const WM_NCDESTROY: u32 = 0x0082;
+const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
+const WTS_SESSION_LOGON: usize = 0x0005;
+const WTS_SESSION_LOGOFF: usize = 0x0006;
+const WTS_SESSION_LOCK: usize = 0x0007;
+const WTS_SESSION_UNLOCK: usize = 0x0008;
+const WTS_CONSOLE_CONNECT: usize = 0x0001;
+const WTS_CONSOLE_DISCONNECT: usize = 0x0002;
+const WTS_REMOTE_CONNECT: usize = 0x0003;
+const WTS_REMOTE_DISCONNECT: usize = 0x0004;
+const NOTIFY_FOR_THIS_SESSION: u32 = 0;
+const GWLP_USERDATA: i32 = -21;
 
 type DeviceNotifyCallback = unsafe extern "system" fn(*mut c_void, u32, *mut c_void) -> u32;
 
@@ -55,6 +68,120 @@ struct DeviceNotifySubscribeParameters {
 unsafe extern "system" {
     fn RegisterSuspendResumeNotification(recipient: *mut c_void, flags: u32) -> *mut c_void;
     fn UnregisterSuspendResumeNotification(handle: *mut c_void) -> i32;
+}
+
+#[link(name = "wtsapi32")]
+unsafe extern "system" {
+    fn WTSRegisterSessionNotification(window: HWND, flags: u32) -> i32;
+    fn WTSUnRegisterSessionNotification(window: HWND) -> i32;
+}
+
+struct SessionWindow {
+    hwnd: HWND,
+    instance: HINSTANCE,
+    class_name: Vec<u16>,
+}
+
+unsafe extern "system" fn on_session_window_message(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if message == WM_NCCREATE {
+        let create = unsafe { &*(lparam as *const CREATESTRUCTW) };
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, create.lpCreateParams as isize);
+        }
+    } else if message == WM_WTSSESSION_CHANGE {
+        let context = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+        if context != 0 {
+            let state = unsafe { &*(context as *const SharedState) };
+            match wparam {
+                WTS_SESSION_LOGON
+                | WTS_SESSION_LOGOFF
+                | WTS_SESSION_LOCK
+                | WTS_SESSION_UNLOCK
+                | WTS_CONSOLE_CONNECT
+                | WTS_CONSOLE_DISCONNECT
+                | WTS_REMOTE_CONNECT
+                | WTS_REMOTE_DISCONNECT => state.reset(),
+                _ => {}
+            }
+        }
+    } else if message == WM_NCDESTROY {
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        }
+    }
+
+    unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}
+
+fn create_session_notification_window(state: &Arc<SharedState>) -> Result<SessionWindow, String> {
+    let class_name: Vec<u16> = "NewTools3000InputSessionWindow\0".encode_utf16().collect();
+    let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
+    if instance.is_null() {
+        return Err(format!("获取 Windows 模块句柄失败：{}", unsafe { GetLastError() }));
+    }
+
+    let class = WNDCLASSW {
+        style: 0,
+        lpfnWndProc: Some(on_session_window_message),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: instance,
+        hIcon: std::ptr::null_mut(),
+        hCursor: std::ptr::null_mut(),
+        hbrBackground: std::ptr::null_mut(),
+        lpszMenuName: std::ptr::null(),
+        lpszClassName: class_name.as_ptr(),
+    };
+    if unsafe { RegisterClassW(&class) } == 0 {
+        return Err(format!("注册 Windows 会话通知窗口失败：{}", unsafe { GetLastError() }));
+    }
+
+    // HWND_MESSAGE is the documented -3 pseudo-parent for message-only windows.
+    let message_parent = (-3isize) as HWND;
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            std::ptr::null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            message_parent,
+            std::ptr::null_mut(),
+            instance,
+            Arc::as_ptr(state) as *mut c_void,
+        )
+    };
+    if hwnd.is_null() {
+        unsafe { UnregisterClassW(class_name.as_ptr(), instance); }
+        return Err(format!("创建 Windows 会话通知窗口失败：{}", unsafe { GetLastError() }));
+    }
+
+    if unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) } == 0 {
+        let error = unsafe { GetLastError() };
+        unsafe {
+            DestroyWindow(hwnd);
+            UnregisterClassW(class_name.as_ptr(), instance);
+        }
+        return Err(format!("注册 WTS 会话锁定/解锁通知失败：{error}"));
+    }
+
+    Ok(SessionWindow { hwnd, instance, class_name })
+}
+
+fn destroy_session_notification_window(window: SessionWindow) {
+    unsafe {
+        WTSUnRegisterSessionNotification(window.hwnd);
+        DestroyWindow(window.hwnd);
+        UnregisterClassW(window.class_name.as_ptr(), window.instance);
+    }
 }
 
 unsafe extern "system" fn on_suspend_resume(context: *mut c_void, event_type: u32, _setting: *mut c_void) -> u32 {
@@ -360,8 +487,30 @@ fn run_listener(
         unsafe { drop(Arc::from_raw(power_context.cast::<SharedState>())); }
     }
 
-    let _ = ready_tx.send(Ok(()));
     let mut message: MSG = unsafe { std::mem::zeroed() };
+    // Ensure this thread owns a message queue before creating a message-only
+    // window and registering for WTS lock/unlock notifications.
+    unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE); }
+    let session_window = match create_session_notification_window(&state) {
+        Ok(window) => window,
+        Err(error) => {
+            let _ = automation.remove_automation_event_handler(
+                UIEventType::TextEdit_TextChanged,
+                &root,
+                &handler,
+            );
+            unsafe {
+                UnhookWinEvent(foreground_hook);
+                UnhookWinEvent(desktop_hook);
+            }
+            if let Ok(mut slot) = global_state.lock() {
+                *slot = None;
+            }
+            let _ = ready_tx.send(Err(error));
+            return;
+        }
+    };
+    let _ = ready_tx.send(Ok(()));
     // Force creation of this worker thread's message queue before registering thread-scoped hotkeys.
     unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE); }
     let mut registered_hotkeys: HashMap<i32, String> = HashMap::new();
@@ -392,6 +541,7 @@ fn run_listener(
     for id in registered_hotkeys.keys() {
         unsafe { UnregisterHotKey(std::ptr::null_mut(), *id); }
     }
+    destroy_session_notification_window(session_window);
     if !power_handle.is_null() {
         unsafe {
             UnregisterSuspendResumeNotification(power_handle);
