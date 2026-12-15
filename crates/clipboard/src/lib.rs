@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
@@ -256,7 +257,7 @@ impl ClipboardStore {
              ON CONFLICT(content_hash) DO UPDATE SET captured_at = excluded.captured_at",
             params![hash, text, captured_at, kind.as_str(), html, rgba, width, height, files],
         )?;
-        self.connection.execute(
+        let removed = self.connection.execute(
             "DELETE FROM clipboard_entries
              WHERE pinned = 0 AND favorite = 0 AND id NOT IN (
                  SELECT id FROM clipboard_entries WHERE pinned = 0 AND favorite = 0
@@ -264,6 +265,7 @@ impl ClipboardStore {
              )",
             [],
         )?;
+        if removed > 0 { let _ = self.prune_image_thumbnails(); }
         Ok(changed > 0)
     }
 
@@ -357,6 +359,24 @@ impl ClipboardStore {
             if self.ensure_image_thumbnail(id).is_ok() { generated += 1; }
         }
         Ok(generated)
+    }
+
+    fn prune_image_thumbnails(&self) -> Result<()> {
+        if !self.preview_directory.is_dir() { return Ok(()); }
+        let mut statement = self.connection.prepare(
+            "SELECT id FROM clipboard_entries WHERE kind = 'image'",
+        )?;
+        let ids = statement.query_map([], |row| row.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<HashSet<_>>>()?;
+        drop(statement);
+        for item in std::fs::read_dir(&self.preview_directory)? {
+            let item = item?;
+            let path = item.path();
+            if path.extension().and_then(|extension| extension.to_str()) != Some("png") { continue; }
+            let Some(id) = path.file_stem().and_then(|stem| stem.to_str()).and_then(|stem| stem.parse::<i64>().ok()) else { continue; };
+            if !ids.contains(&id) { let _ = std::fs::remove_file(path); }
+        }
+        Ok(())
     }
 
     fn ensure_image_thumbnail(&self, id: i64) -> Result<PathBuf> {
