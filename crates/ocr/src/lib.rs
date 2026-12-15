@@ -20,6 +20,11 @@ use serde::{Deserialize, Serialize};
 pub mod model;
 pub use model::{install_model_bundle, verify_model_bundle, OcrModelArtifact, OcrModelBundleManifest};
 
+/// Stable directory identity for the bundled PP-OCRv6 small model.
+pub const PP_OCR_V6_SMALL_MODEL_ID: &str = "pp-ocr-v6-small";
+/// Version directory for the currently supported PP-OCRv6 small model bundle.
+pub const PP_OCR_V6_SMALL_MODEL_VERSION: &str = "1.0.0";
+
 /// The three files required by the PP-OCRv6 small model.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OcrModelFiles {
