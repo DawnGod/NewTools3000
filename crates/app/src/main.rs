@@ -2454,12 +2454,12 @@ impl Render for RootView {
                                         .child(format!("当前图片：{}", self.latest_capture_path.as_ref().map(|path| path.display().to_string()).unwrap_or_else(|| "尚无最近截图".to_owned())))
                                         .child(format!("任务状态：{} · {:.0}%", self.ocr_status, self.ocr_progress * 100.0))
                                         .child(
-                                            div().px_3().py_2().rounded_md().bg(accent).child("识别最近截图")
+                                            div().id("ocr-run").px_3().py_2().rounded_md().bg(accent).child("识别最近截图")
                                                 .on_click(cx.listener(|this, _, _, cx| { this.run_ocr(); cx.notify(); }))
                                         )
                                         .when(self.ocr_task.is_some(), |panel_content| {
                                             panel_content.child(
-                                                div().px_3().py_2().rounded_md().bg(panel_border).child("取消识别")
+                                                div().id("ocr-cancel").px_3().py_2().rounded_md().bg(panel_border).child("取消识别")
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         if let Some(task) = this.ocr_task.as_ref() { task.cancel(); }
                                                         this.ocr_status = "正在取消识别…".to_owned();
@@ -2475,7 +2475,7 @@ impl Render for RootView {
                                             let document = self.ocr_document.as_ref().expect("checked above");
                                             panel_content
                                                 .child(format!("识别完成：{}×{}，{} 条文本", document.image_width, document.image_height, document.regions.len()))
-                                                .child(div().px_3().py_2().rounded_md().bg(panel_border).child("复制全部文本")
+                                                .child(div().id("ocr-copy-all").px_3().py_2().rounded_md().bg(panel_border).child("复制全部文本")
                                                     .on_click(cx.listener(|this, _, _, cx| { this.copy_ocr_text(); cx.notify(); })))
                                                 .children(document.regions.iter().map(|region| {
                                                     div().p_3().rounded_md().bg(panel_border).gap_1()
