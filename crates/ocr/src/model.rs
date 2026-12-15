@@ -97,8 +97,9 @@ fn validate_source_url(value: &str) -> Result<()> {
 
 /// A versioned detector/recognizer/charset bundle.
 ///
-/// The application supplies real, reviewed URLs, sizes, and SHA-256 values;
-/// this crate deliberately does not embed unverified model metadata.
+/// URLs and SHA-256 digests are mandatory. Exact byte lengths are optional
+/// when the upstream registry does not publish trustworthy metadata; every
+/// transfer is still capped by MAX_MODEL_ARTIFACT_BYTES.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OcrModelBundleManifest {
     pub id: String,
