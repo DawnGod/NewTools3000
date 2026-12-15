@@ -22,6 +22,7 @@ pub struct AppConfig {
     pub minimize_to_tray: bool,
     pub show_system_notifications: bool,
     pub clipboard_history_enabled: bool,
+    pub clipboard_template_variable_enabled: bool,
     pub language: String,
 }
 
@@ -34,6 +35,7 @@ impl Default for AppConfig {
             minimize_to_tray: true,
             show_system_notifications: true,
             clipboard_history_enabled: false,
+            clipboard_template_variable_enabled: false,
             language: "system".to_owned(),
         }
     }
@@ -116,10 +118,11 @@ mod tests {
     fn config_round_trips() {
         let dir = tempfile::tempdir().unwrap();
         let store = ConfigStore::in_directory(dir.path());
-        let config = AppConfig { launch_at_login: true, language: "zh-CN".into(), ..Default::default() };
+        let config = AppConfig { launch_at_login: true, clipboard_template_variable_enabled: true, language: "zh-CN".into(), ..Default::default() };
         store.save(&config).unwrap();
         assert!(store.load().unwrap().launch_at_login);
         assert_eq!(store.load().unwrap().language, "zh-CN");
+        assert!(store.load().unwrap().clipboard_template_variable_enabled);
     }
 }
 

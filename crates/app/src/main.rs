@@ -2284,19 +2284,24 @@ impl RootView {
         let replacement = rule.replacement.clone();
         let date = chrono::Local::now().format("%Y-%m-%d").to_string();
         let time = chrono::Local::now().format("%H:%M:%S").to_string();
-        let rendered = match render_template(&replacement, TemplateContext {
-            date: Some(&date),
-            time: Some(&time),
-            clipboard: None,
-        }) {
-            Ok(value) => value,
-            Err(error) => {
-                self.input_status = format!("模板渲染失败：{error:?}");
-                return;
-            }
-        };
+        let allow_clipboard = self.config.clipboard_template_variable_enabled;
         let task = self.runtime.spawn("input-manual-snippet-copy", move |context| {
-            let message = match set_clipboard_text(&rendered) {
+            let result = (|| -> anyhow::Result<String> {
+                let clipboard_text = if allow_clipboard {
+                    Some(get_clipboard_text().context("已启用剪贴板模板变量，但无法读取剪贴板")?)
+                } else {
+                    None
+                };
+                render_template(&replacement, TemplateContext {
+                    date: Some(&date),
+                    time: Some(&time),
+                    clipboard: clipboard_text.as_deref(),
+                }).map_err(|error| anyhow::anyhow!("模板渲染失败：{error:?}"))
+            })();
+            let message = match result.and_then(|rendered| {
+                set_clipboard_text(&rendered)?;
+                Ok(())
+            }) {
                 Ok(()) => "input-manual-snippet-copy:模板内容已渲染并复制".to_owned(),
                 Err(error) => format!("input-manual-snippet-copy-error:{error}"),
             };
@@ -3662,6 +3667,12 @@ impl Render for RootView {
                                                 })),
                                         )
                                         .child(format!("监听状态：{}", self.watch_status))
+                                        .child(format!("手动模板允许读取剪贴板变量：{}", if self.config.clipboard_template_variable_enabled { "已允许" } else { "未允许" }))
+                                        .child(self.setting_button("切换手动模板剪贴板变量权限".to_owned(), "setting-template-clipboard-variable", cx, |config| {
+                                            config.clipboard_template_variable_enabled = !config.clipboard_template_variable_enabled;
+                                        }))
+                                        .child(div().text_xs().text_color(muted)
+                                            .child("关闭时不会读取剪贴板；开启后仅在你主动复制手动模板时读取一次当前文本，不会写入历史或后台持续监听。"))
                                         .child(
                                             div()
                                                 .text_xs()
