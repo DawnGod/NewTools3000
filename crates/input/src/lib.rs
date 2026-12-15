@@ -272,6 +272,15 @@ pub enum InputEvent {
     SetEnabled(bool),
 }
 
+/// Verified properties of the currently focused native text control.
+/// Adapters must fail closed when they cannot determine these properties.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InputContext {
+    pub application_id: Option<String>,
+    pub is_secure: bool,
+    pub is_supported: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct InputSession {
     buffer: String,
@@ -323,6 +332,22 @@ impl InputSession {
             InputEvent::CompositionStarted => { self.composition_started(); Vec::new() }
             InputEvent::SetEnabled(enabled) => { self.set_enabled(enabled); Vec::new() }
         }
+    }
+
+    /// Process committed text only when the platform adapter has positively
+    /// identified a supported, non-secure text control. Unknown or secure focus
+    /// always clears the buffer and produces no replacement.
+    pub fn committed_text_with_context(
+        &mut self,
+        text: &str,
+        rules: &RuleSet,
+        context: &InputContext,
+    ) -> Vec<TextReplacement> {
+        if !context.is_supported || context.is_secure {
+            self.reset();
+            return Vec::new();
+        }
+        self.committed_text(text, rules, context.application_id.as_deref())
     }
 
     /// Process text that has already been committed by the platform text-input
@@ -684,6 +709,42 @@ mod tests {
         ]};
         assert!(store.save(&invalid).is_err());
         assert_eq!(std::fs::read(store.path()).unwrap(), before);
+    }
+
+    #[test]
+    fn secure_or_unknown_controls_never_expand_and_clear_pending_text() {
+        let rules = RuleSet { rules: vec![rule("mail", "myemail", TriggerMode::Abbreviation)] };
+        let mut session = InputSession::new();
+        let supported = InputContext { application_id: Some("editor.exe".into()), is_secure: false, is_supported: true };
+        assert!(session.committed_text_with_context("myemail", &rules, &supported).is_empty());
+
+        let secure = InputContext { application_id: Some("editor.exe".into()), is_secure: true, is_supported: true };
+        assert!(session.committed_text_with_context(" ", &rules, &secure).is_empty());
+        assert!(session.buffered_text().is_empty());
+
+        session.committed_text_with_context("myemail", &rules, &supported);
+        let unknown = InputContext::default();
+        assert!(session.committed_text_with_context(" ", &rules, &unknown).is_empty());
+        assert!(session.buffered_text().is_empty());
+    }
+
+    #[test]
+    fn rule_files_import_and_export_with_validation() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = RuleStore::new(directory.path().join("config/input-rules.json"));
+        let source = directory.path().join("source.json");
+        let destination = directory.path().join("exports/rules.json");
+        let rules = RuleSet { rules: vec![rule("mail", "myemail", TriggerMode::Abbreviation)] };
+        std::fs::write(&source, store.export_json(&rules).unwrap()).unwrap();
+
+        let imported = store.import_file(&source).unwrap();
+        assert_eq!(imported.rules, rules.rules);
+        store.export_file(&imported, &destination).unwrap();
+        assert_eq!(store.import_file(&destination).unwrap().rules, rules.rules);
+
+        let invalid = directory.path().join("invalid.json");
+        std::fs::write(&invalid, r#"{"rules":[{"id":"x","name":"","trigger":"a","replacement":"b","mode":"abbreviation","end":"space_or_enter","enabled":true}]}"#).unwrap();
+        assert!(store.import_file(&invalid).is_err());
     }
 
     #[test]
