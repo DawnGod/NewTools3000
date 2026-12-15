@@ -90,7 +90,7 @@ fn find_overlap(previous: &RgbaImage, next: &RgbaImage) -> Result<u32> {
     let mut overlap = min_overlap;
     while overlap <= max_overlap {
         candidates.push((score_overlap(previous, next, overlap), overlap));
-        overlap = overlap.saturating_add(3);
+        overlap = overlap.saturating_add(1);
         if overlap == u32::MAX { break; }
     }
     candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
