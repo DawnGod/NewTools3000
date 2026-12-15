@@ -7,7 +7,7 @@ use newtools_capture::annotation::{Annotation, AnnotationCanvasTransform, Annota
 use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, DesktopPoint, DesktopSelectionSession, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
 use newtools_clipboard::{ClipboardEntry, ClipboardStore, set_clipboard_text, watch_clipboard_with_callback};
 use newtools_ocr::{OcrDocument, OcrModelFiles, OcrTask, PP_OCR_V6_SMALL_MODEL_ID, PP_OCR_V6_SMALL_MODEL_VERSION, spawn_ocr_file, spawn_ocr_region_file};
-use newtools_input::{RuleSet, TextRule, TriggerEnd, TriggerMode};
+use newtools_input::{RuleSet, RuleStore, TextRule, TriggerEnd, TriggerMode};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +54,7 @@ impl AppPage {
 struct RootView {
     page: AppPage,
     input_rules: RuleSet,
+    input_rule_store: Option<RuleStore>,
     input_status: String,
     config: AppConfig,
     config_path: String,
@@ -1841,6 +1842,16 @@ impl RootView {
         self.clipboard_status = "正在处理剪贴板操作…".to_owned();
     }
 
+    fn persist_input_rules(&mut self) {
+        self.input_status = match &self.input_rule_store {
+            Some(store) => match store.save(&self.input_rules) {
+                Ok(()) => format!("规则已保存到 {}", store.path().display()),
+                Err(error) => format!("规则保存失败：{error}"),
+            },
+            None => "规则目录不可用，修改仅在本次运行期间有效。".to_owned(),
+        };
+    }
+
     fn add_input_example(&mut self) {
         let rule = TextRule {
             id: "example-email".to_owned(), name: "邮箱地址示例".to_owned(), trigger: "myemail".to_owned(),
@@ -1848,7 +1859,7 @@ impl RootView {
             end: TriggerEnd::SpaceOrEnter, enabled: true, applications: Vec::new(), excluded_applications: Vec::new(),
         };
         match self.input_rules.upsert(rule) {
-            Ok(()) => self.input_status = "已添加示例规则。规则目前仅在本次运行期间保留。".to_owned(),
+            Ok(()) => self.persist_input_rules(),
             Err(error) => self.input_status = format!("添加失败：{error}"),
         }
     }
@@ -1856,12 +1867,12 @@ impl RootView {
     fn toggle_input_rule(&mut self, id: &str) {
         if let Some(rule) = self.input_rules.rules.iter_mut().find(|rule| rule.id == id) {
             rule.enabled = !rule.enabled;
-            self.input_status = format!("规则“{}”已{}。", rule.name, if rule.enabled { "启用" } else { "停用" });
+            self.persist_input_rules();
         }
     }
 
     fn delete_input_rule(&mut self, id: &str) {
-        if self.input_rules.remove(id) { self.input_status = "规则已删除。".to_owned(); }
+        if self.input_rules.remove(id) { self.persist_input_rules(); }
     }
 
     fn persist_config(&mut self) {
@@ -2845,6 +2856,15 @@ fn main() {
 
     let clipboard_database_path = ClipboardStore::platform_database_path().ok();
 
+    let input_rule_store = RuleStore::platform_default().ok();
+    let (input_rules, input_status) = match &input_rule_store {
+        Some(store) => match store.load() {
+            Ok(rules) => (rules, format!("已加载 {} 条规则 · {}", rules.rules.len(), store.path().display())),
+            Err(error) => (RuleSet::default(), format!("规则读取失败：{error}")),
+        },
+        None => (RuleSet::default(), "规则配置目录不可用".to_owned()),
+    };
+
     application().run(move |cx: &mut App| {
         let config = config.clone();
         let config_path = config_path.clone();
@@ -2852,6 +2872,9 @@ fn main() {
         let clipboard_entries = clipboard_entries.clone();
         let clipboard_status = clipboard_status.clone();
         let clipboard_database_path = clipboard_database_path.clone();
+        let input_rules = input_rules.clone();
+        let input_status = input_status.clone();
+        let input_rule_store = input_rule_store.clone();
         let config_store = ConfigStore::platform_default().ok();
         cx.open_window(WindowOptions::default(), move |_, cx| {
             cx.new(|cx| {
@@ -2859,8 +2882,9 @@ fn main() {
                 let events = runtime.events();
                 let mut view = RootView {
                     page: AppPage::Overview,
-                    input_rules: RuleSet::default(),
-                    input_status: "尚未添加文本扩展规则。".to_owned(),
+                    input_rules,
+                    input_rule_store,
+                    input_status,
                     config,
                     config_path: config_path.clone(),
                     config_status,
