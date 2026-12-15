@@ -109,6 +109,7 @@ struct RootView {
     watch_status: String,
     capture_status: String,
     long_capture_active: bool,
+    long_capture_capturing: bool,
     long_capture_stitching: bool,
     long_capture_generation: u64,
     long_capture_frames: Vec<PathBuf>,
@@ -1709,16 +1710,18 @@ impl RootView {
         self.long_capture_generation = self.long_capture_generation.wrapping_add(1);
         self.long_capture_frames.clear();
         self.long_capture_active = true;
+        self.long_capture_capturing = true;
         self.long_capture_status = "正在采集首帧；应用最小化后会自动截图".to_owned();
         self.capture_long_frame(self.long_capture_generation);
     }
 
     fn capture_next_long_frame(&mut self, main_window: AnyWindowHandle) {
-        if !self.long_capture_active || self.long_capture_stitching {
-            self.long_capture_status = "请先开始长截图".to_owned();
+        if !self.long_capture_active || self.long_capture_stitching || self.long_capture_capturing {
+            self.long_capture_status = "请等待当前帧采集完成后再继续".to_owned();
             return;
         }
         self.main_window_handle = Some(main_window);
+        self.long_capture_capturing = true;
         self.long_capture_status = "正在采集下一帧；请保持与上一帧相同的页面宽度".to_owned();
         self.capture_long_frame(self.long_capture_generation);
     }
@@ -1732,7 +1735,6 @@ impl RootView {
             match capture_primary_screen() {
                 Ok(output) => {
                     let payload = serde_json::json!({
-                        "generation": generation,
                         "generation": generation,
                         "path": output.path.display().to_string(),
                         "width": output.width,
@@ -1754,7 +1756,7 @@ impl RootView {
             self.long_capture_status = "长截图正在拼接，请稍候".to_owned();
             return;
         }
-        if !self.long_capture_active || self.long_capture_frames.len() < 2 {
+        if !self.long_capture_active || self.long_capture_capturing || self.long_capture_frames.len() < 2 {
             self.long_capture_status = "至少采集两帧后才能完成长截图".to_owned();
             return;
         }
@@ -1767,6 +1769,7 @@ impl RootView {
                 Ok(output) => {
                     for path in &paths { let _ = std::fs::remove_file(path); }
                     let payload = serde_json::json!({
+                        "generation": generation,
                         "path": output.path.display().to_string(),
                         "width": output.width,
                         "height": output.height
@@ -1790,6 +1793,7 @@ impl RootView {
         self.long_capture_generation = self.long_capture_generation.wrapping_add(1);
         let paths = std::mem::take(&mut self.long_capture_frames);
         self.long_capture_active = false;
+        self.long_capture_capturing = false;
         self.long_capture_status = "长截图已取消".to_owned();
         let _ = self.runtime.spawn("long-capture-cleanup", move |_| {
             for path in paths { let _ = std::fs::remove_file(path); }
@@ -4004,6 +4008,7 @@ fn main() {
                     watch_status: "监听已关闭".to_owned(),
                     capture_status: "尚未截图".to_owned(),
                     long_capture_active: false,
+                    long_capture_capturing: false,
                     long_capture_stitching: false,
                     long_capture_generation: 0,
                     long_capture_frames: Vec::new(),
@@ -4135,7 +4140,8 @@ fn main() {
                                                     if let Some(handle) = view.main_window_handle.take() {
                                                         let _ = handle.update(cx, |_, window, _| window.activate_window());
                                                     }
-                                                    if let Some(path) = value.get("path").and_then(|v| v.as_str()) {
+                                                    view.long_capture_capturing = false;
+                                                 if let Some(path) = value.get("path").and_then(|v| v.as_str()) {
                                                         view.long_capture_frames.push(PathBuf::from(path));
                                                         let width = value.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
                                                         let height = value.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
