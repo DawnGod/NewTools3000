@@ -1718,6 +1718,46 @@ impl RootView {
         self.action_tasks.push(task);
     }
 
+    fn export_ocr_json(&mut self) {
+        let Some(document) = self.ocr_document.as_ref() else { return; };
+        let Some(source) = self.latest_capture_path.as_ref() else { return; };
+        let payload = match serde_json::to_vec_pretty(document) {
+            Ok(payload) => payload,
+            Err(error) => {
+                self.ocr_status = format!("准备 JSON 导出失败：{error}");
+                return;
+            }
+        };
+        let source = source.to_path_buf();
+        let task = self.runtime.spawn("ocr-export-json", move |context| {
+            let result = (|| -> anyhow::Result<PathBuf> {
+                use std::io::Write;
+                let stem = source.file_stem().and_then(|value| value.to_str()).unwrap_or("ocr-result");
+                let parent = source.parent().unwrap_or_else(|| std::path::Path::new("."));
+                for suffix in 1_u32..=10_000 {
+                    let name = if suffix == 1 { format!("{stem}.ocr.json") } else { format!("{stem}.ocr-{suffix}.json") };
+                    let path = parent.join(name);
+                    match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                        Ok(mut file) => {
+                            file.write_all(&payload)?;
+                            file.sync_all()?;
+                            return Ok(path);
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                anyhow::bail!("无法为 OCR JSON 分配不冲突的文件名");
+            })();
+            let message = match result {
+                Ok(path) => format!("ocr-export-success:{}", path.display()),
+                Err(error) => format!("ocr-export-error:{error}"),
+            };
+            context.report_progress(1.0, message);
+        });
+        self.action_tasks.push(task);
+    }
+
     fn run_clipboard_action(&mut self, action: ClipboardAction) {
         let Some(path) = self.clipboard_database_path.clone() else {
             self.clipboard_status = "剪贴板数据库路径不可用".to_owned();
@@ -2535,6 +2575,8 @@ impl Render for RootView {
                                                             .on_click(cx.listener(|this, _, _, cx| { this.copy_ocr_text(); cx.notify(); })))
                                                         .child(div().id("ocr-export-text").px_3().py_2().rounded_md().bg(panel_border).child("导出 TXT")
                                                             .on_click(cx.listener(|this, _, _, cx| { this.export_ocr_text(); cx.notify(); })))
+                                                        .child(div().id("ocr-export-json").px_3().py_2().rounded_md().bg(panel_border).child("导出 JSON")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.export_ocr_json(); cx.notify(); })))
                                                 )
                                                 .children(document.regions.iter().enumerate().map(|(index, region)| {
                                                     div().p_3().rounded_md().bg(panel_border).gap_1()
