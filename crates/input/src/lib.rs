@@ -100,6 +100,7 @@ pub enum RuleError {
     TooManyRules(usize),
     FieldTooLong { field: &'static str, max: usize },
     InvalidControlCharacter { field: &'static str },
+    InvalidHotkeyFormat(String),
 }
 
 impl std::fmt::Display for RuleError {
@@ -120,6 +121,7 @@ impl std::fmt::Display for RuleError {
             Self::TooManyRules(count) => write!(f, "规则数量 {count} 超出上限 1000"),
             Self::FieldTooLong { field, max } => write!(f, "{field} 超出长度上限 {max}"),
             Self::InvalidControlCharacter { field } => write!(f, "{field} 包含不允许的控制字符"),
+            Self::InvalidHotkeyFormat(value) => write!(f, "快捷键格式无效：{value}（示例：Ctrl+Shift+M）"),
         }
     }
 }
@@ -195,7 +197,7 @@ impl RuleSet {
             if rule.replacement.is_empty() { return Err(RuleError::EmptyReplacement); }
             if let Some(hotkey) = rule.hotkey.as_deref() {
                 if parse_hotkey(hotkey).is_none() {
-                    return Err(RuleError::InvalidControlCharacter { field: "快捷键格式" });
+                    return Err(RuleError::InvalidHotkeyFormat(hotkey.to_owned()));
                 }
             }
         }
