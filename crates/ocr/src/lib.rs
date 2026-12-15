@@ -18,7 +18,7 @@ use ocr_rs::{OcrEngine as PaddleOcrEngine, OcrEngineConfig};
 use serde::{Deserialize, Serialize};
 
 pub mod model;
-pub use model::{download_and_install_model_bundle, install_model_bundle, verify_model_bundle, OcrModelArtifact, OcrModelBundleManifest};
+pub use model::{download_and_install_model_bundle, download_and_install_model_bundle_with_manager, install_model_bundle, verify_model_bundle, OcrModelArtifact, OcrModelBundleManifest};
 
 /// Stable directory identity for the bundled PP-OCRv6 small model.
 pub const PP_OCR_V6_SMALL_MODEL_ID: &str = "pp-ocr-v6-small";
