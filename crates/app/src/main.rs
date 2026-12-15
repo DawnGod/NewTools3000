@@ -4154,7 +4154,10 @@ fn main() {
                                                     let _ = view.runtime.spawn("long-capture-stale-frame-cleanup", move |_| { let _ = std::fs::remove_file(stale); });
                                                 }
                                             }
-                                            Err(error) => view.long_capture_status = format!("解析长截图帧失败：{error}"),
+                                            Err(error) => {
+                                                view.long_capture_capturing = false;
+                                                view.long_capture_status = format!("解析长截图帧失败：{error}");
+                                            },
                                         }
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("long-capture-frame-error:") => {
@@ -4166,6 +4169,7 @@ fn main() {
                                                     let _ = handle.update(cx, |_, window, _| window.activate_window());
                                                 }
                                                 let error = value.get("error").and_then(|v| v.as_str()).unwrap_or("未知错误");
+                                                view.long_capture_capturing = false;
                                                 view.long_capture_status = format!("采集长截图帧失败：{error}");
                                                 if view.long_capture_frames.is_empty() { view.long_capture_active = false; }
                                             }
@@ -4185,6 +4189,7 @@ fn main() {
                                                         view.latest_capture_path = Some(PathBuf::from(path).into());
                                                         view.long_capture_frames.clear();
                                                         view.long_capture_active = false;
+                                                        view.long_capture_capturing = false;
                                                         view.long_capture_stitching = false;
                                                         view.long_capture_status = format!("长截图完成：{width}×{height}");
                                                         view.capture_status = format!("长截图已保存：{path}");
