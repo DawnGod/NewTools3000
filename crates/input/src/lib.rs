@@ -193,6 +193,19 @@ impl RuleSet {
         self.rules.iter().find(|rule| rule.id == id)
     }
 
+    /// Search enabled manual templates by name or replacement content.
+    /// Matching is case-insensitive for Unicode lowercase expansions.
+    pub fn manual_templates_matching<'a>(&'a self, query: &str) -> Vec<&'a TextRule> {
+        let query = query.trim().to_lowercase();
+        self.rules.iter().filter(|rule| {
+            rule.enabled
+                && rule.mode == TriggerMode::Manual
+                && (query.is_empty()
+                    || rule.name.to_lowercase().contains(&query)
+                    || rule.replacement.to_lowercase().contains(&query))
+        }).collect()
+    }
+
     pub fn upsert(&mut self, rule: TextRule) -> Result<(), RuleError> {
         let mut candidate = self.clone();
         if let Some(index) = candidate.rules.iter().position(|existing| existing.id == rule.id) {
@@ -847,6 +860,26 @@ mod tests {
         let invalid = directory.path().join("invalid.json");
         std::fs::write(&invalid, r#"{"rules":[{"id":"x","name":"","trigger":"a","replacement":"b","mode":"abbreviation","end":"space_or_enter","enabled":true}]}"#).unwrap();
         assert!(store.import_file(&invalid).is_err());
+    }
+
+    #[test]
+    fn manual_template_search_filters_disabled_and_non_manual_rules() {
+        let mut active = rule("signature", "", TriggerMode::Manual);
+        active.name = "Work Signature".into();
+        active.replacement = "Regards, Alice".into();
+        let mut disabled = rule("old", "", TriggerMode::Manual);
+        disabled.enabled = false;
+        disabled.name = "Old signature".into();
+        let abbreviation = rule("mail", "mail", TriggerMode::Abbreviation);
+        let set = RuleSet { rules: vec![active, disabled, abbreviation] };
+
+        let by_name = set.manual_templates_matching("WORK");
+        assert_eq!(by_name.len(), 1);
+        assert_eq!(by_name[0].id, "signature");
+        let by_content = set.manual_templates_matching("ALICE");
+        assert_eq!(by_content.len(), 1);
+        assert_eq!(by_content[0].id, "signature");
+        assert!(set.manual_templates_matching("missing").is_empty());
     }
 
     #[test]
