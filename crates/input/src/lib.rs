@@ -316,6 +316,47 @@ pub fn replacement_range_utf16_units(
     Some(start..end)
 }
 
+
+/// Validate and resolve all actions from one committed-text event.
+/// Returns None if focus identity is missing/mismatched, the control is unsafe,
+/// any byte range is invalid, or two replacement ranges overlap. Results are
+/// ordered right-to-left for safe in-place application by native adapters.
+pub fn resolve_replacements_for_context(
+    committed_text: &str,
+    replacements: &[TextReplacement],
+    context: &InputContext,
+) -> Option<Vec<ResolvedTextReplacement>> {
+    if !context.is_supported || context.is_secure {
+        return None;
+    }
+    let application_id = context.application_id.as_deref().filter(|value| !value.trim().is_empty())?;
+    let control_id = context.control_id.as_deref().filter(|value| !value.trim().is_empty())?;
+    let mut resolved = Vec::with_capacity(replacements.len());
+    for replacement in replacements {
+        if replacement.application_id.as_deref() != Some(application_id)
+            || replacement.control_id.as_deref() != Some(control_id)
+        {
+            return None;
+        }
+        let range_utf16 = replacement_range_utf16_units(
+            committed_text,
+            replacement.cursor_offset_from_end_bytes,
+            replacement.delete_before_cursor_bytes,
+        )?;
+        resolved.push(ResolvedTextReplacement {
+            rule_id: replacement.rule_id.clone(),
+            range_utf16,
+            insert_text: replacement.insert_text.clone(),
+        });
+    }
+    resolved.sort_by(|a, b| b.range_utf16.start.cmp(&a.range_utf16.start));
+    if resolved.windows(2).any(|pair| pair[0].range_utf16.start < pair[1].range_utf16.end) {
+        return None;
+    }
+    Some(resolved)
+}
+
+
 /// Explicit values supplied by the caller when rendering a manual template.
 /// The input core never reads the system clock or clipboard on its own.
 #[derive(Clone, Copy, Debug, Default)]
@@ -589,6 +630,16 @@ impl InputSession {
         }
         replacements
     }
+}
+
+/// A native replacement with its range resolved against one committed-text event.
+/// Apply batches in descending range.start order so edits cannot shift ranges
+/// that have not yet been applied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedTextReplacement {
+    pub rule_id: String,
+    pub range_utf16: std::ops::Range<usize>,
+    pub insert_text: String,
 }
 
 #[derive(Clone, Debug)]
@@ -998,6 +1049,31 @@ mod tests {
         assert_eq!(replacement_range_utf16_units("😀abc ", 1, 3), Some(2..5));
         assert_eq!(replacement_range_utf16_units("😀abc ", 2, 3), None);
         assert_eq!(replacement_range_utf16_units("abc", usize::MAX, 1), None);
+    }
+
+    #[test]
+    fn replacement_batch_is_focus_bound_non_overlapping_and_right_to_left() {
+        let rules = RuleSet { rules: vec![rule("mail", "myemail", TriggerMode::Abbreviation)] };
+        let context = InputContext {
+            application_id: Some("editor.exe".into()),
+            control_id: Some("field-a".into()),
+            is_secure: false,
+            is_supported: true,
+        };
+        let mut session = InputSession::new();
+        let actions = session.committed_text_with_context("myemail myemail ", &rules, &context);
+        let resolved = resolve_replacements_for_context("myemail myemail ", &actions, &context).unwrap();
+        assert_eq!(resolved.len(), 2);
+        assert_eq!(resolved[0].range_utf16, 8..15);
+        assert_eq!(resolved[1].range_utf16, 0..7);
+
+        let mut wrong_focus = context.clone();
+        wrong_focus.control_id = Some("field-b".into());
+        assert!(resolve_replacements_for_context("myemail myemail ", &actions, &wrong_focus).is_none());
+
+        let mut secure = context.clone();
+        secure.is_secure = true;
+        assert!(resolve_replacements_for_context("myemail myemail ", &actions, &secure).is_none());
     }
 
     #[test]
