@@ -150,6 +150,7 @@ struct RootView {
     ocr_status: String,
     ocr_progress: f32,
     ocr_document: Option<OcrDocument>,
+    ocr_selected_region: Option<usize>,
     ocr_task: Option<OcrTask>,
     ocr_task_id: Option<u64>,
     ocr_region_target: Option<usize>,
@@ -1836,6 +1837,7 @@ impl RootView {
         self.ocr_task_id = None;
         self.ocr_region_target = None;
         self.ocr_document = None;
+        self.ocr_selected_region = None;
         self.ocr_progress = 0.0;
         self.ocr_status = "图片已更新，请重新识别。".to_owned();
     }
@@ -1925,6 +1927,7 @@ impl RootView {
         self.ocr_model_available = true;
         self.ocr_region_target = None;
         self.ocr_document = None;
+        self.ocr_selected_region = None;
         self.ocr_progress = 0.0;
         self.ocr_status = "正在准备离线识别…".to_owned();
         let task = spawn_ocr_file(&self.runtime, models, image_path);
@@ -1955,6 +1958,7 @@ impl RootView {
         }
         self.ocr_model_available = true;
         self.ocr_region_target = Some(index);
+        self.ocr_selected_region = Some(index);
         self.ocr_progress = 0.0;
         self.ocr_status = format!("正在重新识别第 {} 个文本区域…", index + 1);
         let task = spawn_ocr_region_file(&self.runtime, models, image_path, bounds);
@@ -3522,6 +3526,33 @@ impl Render for RootView {
                                             let document = self.ocr_document.as_ref().expect("checked above");
                                             panel_content
                                                 .child(format!("识别完成：{}×{}，{} 条文本", document.image_width, document.image_height, document.regions.len()))
+                                                .when(self.latest_capture_path.is_some(), |panel| {
+                                                    let path = self.latest_capture_path.as_ref().expect("checked above").clone();
+                                                    let scale = (560.0_f32 / document.image_width.max(1) as f32)
+                                                        .min(420.0_f32 / document.image_height.max(1) as f32);
+                                                    let preview_width = document.image_width as f32 * scale;
+                                                    let preview_height = document.image_height as f32 * scale;
+                                                    let mut preview = div().relative()
+                                                        .w(px(preview_width)).h(px(preview_height))
+                                                        .bg(rgb(0x080b10))
+                                                        .child(img(path).w(px(preview_width)).h(px(preview_height)));
+                                                    if let Some(bounds) = self.ocr_selected_region
+                                                        .and_then(|index| document.regions.get(index))
+                                                        .map(|region| region.bounds)
+                                                    {
+                                                        preview = preview.child(
+                                                            div().absolute()
+                                                                .left(px(bounds.x as f32 * scale))
+                                                                .top(px(bounds.y as f32 * scale))
+                                                                .w(px(bounds.width as f32 * scale))
+                                                                .h(px(bounds.height as f32 * scale))
+                                                                .border_2().border_color(accent)
+                                                        );
+                                                    }
+                                                    panel.child(div().gap_2()
+                                                        .child("原图区域定位（选择下方文本的“定位原图”可高亮对应区域）")
+                                                        .child(preview))
+                                                })
                                                 .when(self.input_field_editing.as_ref().is_some_and(|(_, field)| *field == InputRuleField::OcrText), |ocr_content| {
                                                     let text = self.annotation_text_input.lock().map(|state| state.text.clone()).unwrap_or_default();
                                                     ocr_content.child(div().p_3().rounded_md().bg(background).border_1().border_color(panel_border).gap_2()
@@ -3563,6 +3594,8 @@ impl Render for RootView {
                                                         .child(region.text.clone())
                                                         .child(div().flex().items_center().justify_between()
                                                             .child(div().text_xs().text_color(muted).child(format!("置信度 {:.1}% · x:{} y:{} · {}×{}", region.confidence * 100.0, region.bounds.x, region.bounds.y, region.bounds.width, region.bounds.height)))
+                                                            .child(div().id(format!("ocr-locate-region-{index}")).px_2().py_1().rounded_md().bg(panel).child("定位原图")
+                                                                .on_click(cx.listener(move |this, _, _, cx| { this.ocr_selected_region = Some(index); this.ocr_status = format!("已定位第 {} 条文本区域。", index + 1); cx.notify(); })))
                                                             .child(div().id(format!("ocr-copy-region-{index}")).px_2().py_1().rounded_md().bg(panel).child("复制此条")
                                                                 .on_click(cx.listener(move |this, _, _, cx| { this.copy_ocr_region(index); cx.notify(); })))
                                                             .child(div().id(format!("ocr-edit-region-{index}")).px_2().py_1().rounded_md().bg(panel).child("编辑文本")
@@ -4082,6 +4115,7 @@ fn main() {
                     ocr_status: "尚未开始识别；需要先安装模型文件。".to_owned(),
                     ocr_progress: 0.0,
                     ocr_document: None,
+                    ocr_selected_region: None,
                     ocr_task: None,
                     ocr_task_id: None,
                     ocr_region_target: None,
