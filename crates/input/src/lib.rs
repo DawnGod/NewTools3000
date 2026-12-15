@@ -206,12 +206,42 @@ pub struct RuleStore {
 }
 
 impl RuleStore {
+    pub fn platform_default() -> anyhow::Result<Self> {
+        let root = if cfg!(target_os = "windows") {
+            std::env::var_os("APPDATA").map(std::path::PathBuf::from)
+                .ok_or_else(|| anyhow::anyhow!("APPDATA is not available"))?
+                .join("NewTools3000")
+        } else if cfg!(target_os = "macos") {
+            std::env::var_os("HOME").map(std::path::PathBuf::from)
+                .ok_or_else(|| anyhow::anyhow!("HOME is not available"))?
+                .join("Library").join("Application Support").join("NewTools3000")
+        } else {
+            std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from)
+                .or_else(|| std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config")))
+                .ok_or_else(|| anyhow::anyhow!("No user configuration directory is available"))?
+                .join("newtools3000")
+        };
+        Ok(Self::new(root.join("input-rules.json")))
+    }
+
     pub fn new(path: impl Into<std::path::PathBuf>) -> Self {
         Self { path: path.into() }
     }
 
     pub fn path(&self) -> &std::path::Path {
         &self.path
+    }
+
+    pub fn export_json(&self, rules: &RuleSet) -> anyhow::Result<String> {
+        rules.validate().map_err(|error| anyhow::anyhow!("拒绝导出无效规则：{error}"))?;
+        Ok(serde_json::to_string_pretty(rules)?)
+    }
+
+    pub fn import_json(&self, contents: &str) -> anyhow::Result<RuleSet> {
+        let rules: RuleSet = serde_json::from_str(contents)
+            .map_err(|error| anyhow::anyhow!("导入文件格式无效：{error}"))?;
+        rules.validate().map_err(|error| anyhow::anyhow!("导入规则校验失败：{error}"))?;
+        Ok(rules)
     }
 
     pub fn load(&self) -> anyhow::Result<RuleSet> {
@@ -320,6 +350,17 @@ mod tests {
         rules.upsert(rule("mail", "myemail", TriggerMode::Abbreviation)).unwrap();
         store.save(&rules).unwrap();
         assert_eq!(store.load().unwrap().rules, rules.rules);
+    }
+
+    #[test]
+    fn rule_store_import_export_round_trip_and_reject_invalid_input() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = RuleStore::new(directory.path().join("rules.json"));
+        let mut rules = RuleSet::default();
+        rules.upsert(rule("mail", "myemail", TriggerMode::Abbreviation)).unwrap();
+        let exported = store.export_json(&rules).unwrap();
+        assert_eq!(store.import_json(&exported).unwrap().rules, rules.rules);
+        assert!(store.import_json(r#"{"rules":[{"id":"a","name":"A","trigger":"x","replacement":"1","mode":"abbreviation","end":"space_or_enter","enabled":true,"applications":[],"excluded_applications":[]},{"id":"b","name":"B","trigger":"x","replacement":"2","mode":"abbreviation","end":"space_or_enter","enabled":true,"applications":[],"excluded_applications":[]}]}"#).is_err());
     }
 
     #[test]
