@@ -192,12 +192,11 @@ impl OcrTask {
     }
 }
 
-/// Decode an image, load the model, and recognize text on a CoreRuntime worker.
+/// Crop a previously detected image region and recognize it on a CoreRuntime worker.
 ///
-/// No image decoding, model initialization, or inference runs on the GPUI
-/// thread. The result is delivered separately from lifecycle/progress events.
-/// Recognize only a previously detected image region, preserving coordinates in the
-/// original screenshot. The crop and native inference both run on a worker.
+/// Returned bounding boxes are translated back into the original screenshot's
+/// pixel coordinate space. Image decoding, cropping, model initialization, and
+/// inference never run on the GPUI thread.
 pub fn spawn_ocr_region_file(
     runtime: &CoreRuntime,
     models: OcrModelFiles,
@@ -244,6 +243,10 @@ pub fn spawn_ocr_region_file(
     OcrTask { task, result: receiver }
 }
 
+/// Decode an image, load the model, and recognize text on a CoreRuntime worker.
+///
+/// No image decoding, model initialization, or inference runs on the GPUI
+/// thread. The result is delivered separately from lifecycle/progress events.
 pub fn spawn_ocr_file(
     runtime: &CoreRuntime,
     models: OcrModelFiles,
