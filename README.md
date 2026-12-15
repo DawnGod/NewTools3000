@@ -2,7 +2,7 @@
 
 Tools3000 的独立 Rust + GPUI 重构版本。本仓库与原版 `DawnGod/Tools3000` 分离，所有新实现都在本仓库进行。
 
-> 当前状态：GPUI 桌面应用迁移已启动；共享 Rust Core、配置存储、后台任务运行时、截图标注、OCR 基础流程、输入规则管理、文本剪贴板历史、HTTP/HTTPS 下载引擎，以及本地 CLI/MCP 已在代码库中。部分模块仍缺少完整 GPUI 工作流或实机验收；QuickLook 已从产品范围中移除。
+> 当前状态：GPUI 桌面应用迁移已启动；共享 Rust Core、配置存储、后台任务运行时、截图标注、OCR 基础流程、输入规则管理、多类型剪贴板历史（文本/富文本/图片/文件）、HTTP/HTTPS 下载引擎，以及本地 CLI/MCP 已在代码库中。部分模块仍缺少完整 GPUI 工作流或实机验收；QuickLook 已从产品范围中移除。
 
 ## 技术方向
 
@@ -19,7 +19,7 @@ Tools3000 的独立 Rust + GPUI 重构版本。本仓库与原版 `DawnGod/Tools
 | `newtools3000` | GPUI desktop application and presentation |
 | `newtools-core` | configuration persistence, task runtime, cancellation and events |
 | `newtools-search` | current cancellable fuzzy filesystem search; no planned expansion |
-| `newtools-clipboard` | opt-in local text clipboard history |
+| `newtools-clipboard` | opt-in local multi-format clipboard history, groups and merge |
 | `newtools-download` | persistent HTTP/HTTPS downloads with resumable partial files |
 | `newtools-cli` | local CLI and read-only stdio MCP server |
 
@@ -29,7 +29,7 @@ Tools3000 的独立 Rust + GPUI 重构版本。本仓库与原版 `DawnGod/Tools
 - 配置文件加载、默认配置恢复与 schema version。
 - 后台任务线程、进度事件、取消令牌和 panic 隔离。
 - 用户主目录内的模糊文件/文件夹搜索；后台执行，可取消。
-- 本地文本剪贴板历史（默认关闭，用户主动启用后才记录），支持固定、删除和复制。
+- 本地多类型剪贴板历史（默认关闭）：文本、富文本、图片与文件路径列表；支持独立采集权限、搜索、固定、收藏、分组、原格式复制和文本合并。
 - 独立 CLI：文件搜索与 stdio MCP 服务；MCP 目前只开放只读的 `search_files` 工具。
 
 ## 已明确不纳入范围
@@ -46,7 +46,7 @@ Tools3000 的独立 Rust + GPUI 重构版本。本仓库与原版 `DawnGod/Tools
 
 - 截图、标注、滚动长截图。
 - OCR、文本提取与翻译。
-- 剪贴板图片/富文本/文件能力及分组。
+- 剪贴板历史的图片缩略图、文件图标及分组编辑 UI。
 - 文本扩展器（系统级平台适配仍待完成）。
 - 下载管理：补齐 GPUI 任务界面、并发调度、限速和多连接分段下载。
 
