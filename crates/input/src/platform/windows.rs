@@ -242,7 +242,7 @@ fn run_listener(
         SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND,
             EVENT_SYSTEM_FOREGROUND,
-            0,
+            std::ptr::null_mut(),
             Some(on_system_win_event),
             0,
             0,
@@ -303,7 +303,7 @@ fn run_listener(
     let _ = ready_tx.send(Ok(()));
     let mut message = MSG::default();
     loop {
-        while unsafe { PeekMessageW(&mut message, 0, 0, 0, PM_REMOVE) } != 0 {
+        while unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
             unsafe {
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
