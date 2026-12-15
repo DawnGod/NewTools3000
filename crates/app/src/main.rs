@@ -2155,7 +2155,6 @@ impl RootView {
             return;
         };
         self.action_tasks.retain(|task| !task.is_finished());
-        let clear_selection = matches!(&action, ClipboardAction::MergeSelected(_));
         let task = self.runtime.spawn("clipboard-action", move |context| {
             let result = (|| -> anyhow::Result<String> {
                 let store = ClipboardStore::open(path)?;
@@ -2211,7 +2210,6 @@ impl RootView {
             context.report_progress(1.0, message);
         });
         self.action_tasks.push(task);
-        if clear_selection { self.clipboard_selected_ids.clear(); }
         self.clipboard_status = "正在处理剪贴板操作…".to_owned();
     }
 
@@ -4818,6 +4816,7 @@ fn main() {
                                         let status = message.trim_start_matches("clipboard-action:");
                                         if let Some(message) = status.strip_prefix("success:") {
                                             view.clipboard_status = message.to_owned();
+                                            if message.starts_with("已合并 ") { view.clipboard_selected_ids.clear(); }
                                             refresh_history = true;
                                         } else if let Some(error) = status.strip_prefix("error:") {
                                             view.clipboard_status = format!("操作失败：{error}");
