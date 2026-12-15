@@ -63,7 +63,18 @@ impl DownloadManager {
         let database_path = path.as_ref().to_path_buf();
         if let Some(parent) = database_path.parent() { fs::create_dir_all(parent)?; }
         let client = Client::builder().connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(60)).redirect(reqwest::redirect::Policy::limited(10))
+            .timeout(Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                let started_with_https = attempt.previous().first()
+                    .is_some_and(|previous| previous.scheme() == "https");
+                if attempt.previous().len() >= 10
+                    || (started_with_https && attempt.url().scheme() != "https")
+                {
+                    attempt.stop()
+                } else {
+                    attempt.follow()
+                }
+            }))
             .user_agent(concat!("NewTools3000/", env!("CARGO_PKG_VERSION"))).build()?;
         let manager = Self { database_path, client };
         manager.connection()?.execute_batch(
