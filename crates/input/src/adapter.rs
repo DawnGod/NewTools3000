@@ -112,7 +112,7 @@ impl AdapterConformance {
 
     pub fn update_descriptor(&mut self, descriptor: AdapterDescriptor) {
         if !descriptor.can_expand() {
-            self.session.reset();
+            self.set_opted_in(false);
         }
         self.descriptor = descriptor;
     }
@@ -278,6 +278,7 @@ mod tests {
         let mut descriptor = safe_descriptor();
         descriptor.permission = PermissionState::Denied;
         gate.update_descriptor(descriptor);
+        assert!(!gate.is_opted_in(), "permission loss must revoke the adapter opt-in");
         let mut restored = safe_descriptor();
         restored.lifecycle = AdapterLifecycle::Running;
         gate.update_descriptor(restored);
