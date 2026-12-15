@@ -9,6 +9,7 @@ use newtools_clipboard::{ClipboardEntry, ClipboardStore, get_clipboard_text, set
 use newtools_download::{DownloadManager, DownloadRecord, DownloadStatus, spawn_download};
 use newtools_ocr::{OcrDocument, OcrModelBundleManifest, OcrModelFiles, OcrTask, PP_OCR_V6_SMALL_MODEL_ID, PP_OCR_V6_SMALL_MODEL_VERSION, download_and_install_model_bundle_with_manager, spawn_ocr_file, spawn_ocr_region_file};
 use newtools_input::{RuleSet, RuleStore, TemplateContext, TextRule, TriggerEnd, TriggerMode, render_template};
+use newtools_input::platform::SystemInputAdapter;
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +81,8 @@ struct RootView {
     input_rules: RuleSet,
     input_rule_store: Option<RuleStore>,
     input_status: String,
+    input_adapter: Option<SystemInputAdapter>,
+    input_adapter_status: String,
     input_json_editing: bool,
     input_json_previous_text_state: Option<AnnotationTextInputState>,
     input_search_active: bool,
@@ -2381,7 +2384,38 @@ impl RootView {
         }
     }
 
+    fn toggle_input_expansion(&mut self) {
+        if self.config.input_expansion_enabled {
+            if let Some(mut adapter) = self.input_adapter.take() {
+                adapter.stop();
+            }
+            self.config.input_expansion_enabled = false;
+            self.input_adapter_status = "系统级输入监听已关闭".to_owned();
+            self.persist_config();
+            return;
+        }
+
+        let mut adapter = SystemInputAdapter::new(self.input_rules.clone());
+        match adapter.start() {
+            Ok(()) => {
+                adapter.set_enabled(true);
+                self.input_adapter_status = format!("自动展开已启用：{}", adapter.status());
+                self.input_adapter = Some(adapter);
+                self.config.input_expansion_enabled = true;
+                self.persist_config();
+            }
+            Err(error) => {
+                self.config.input_expansion_enabled = false;
+                self.input_adapter_status = format!("无法启用自动展开：{error}");
+                self.persist_config();
+            }
+        }
+    }
+
     fn persist_input_rules(&mut self) {
+        if let Some(adapter) = self.input_adapter.as_ref() {
+            adapter.update_rules(self.input_rules.clone());
+        }
         self.input_status = match &self.input_rule_store {
             Some(store) => match store.save(&self.input_rules) {
                 Ok(()) => format!("规则已保存到 {}", store.path().display()),
@@ -2407,6 +2441,7 @@ impl RootView {
             Ok(rules) => match store.save(&rules) {
                 Ok(()) => {
                     self.input_rules = rules;
+                    if let Some(adapter) = self.input_adapter.as_ref() { adapter.update_rules(self.input_rules.clone()); }
                     self.input_status = format!("已从 {} 导入并保存规则", path.display());
                 }
                 Err(error) => self.input_status = format!("导入校验通过，但保存失败；当前规则未更改：{error}"),
@@ -3706,6 +3741,8 @@ impl Render for RootView {
                                         .child("文本扩展规则")
                                         .child("普通缩写不需要特殊符号；输入完整缩写后按空格或回车才会触发。需要特殊前缀时，可以在规则中自行设置，不会强制使用 /。")
                                         .child(format!("规则数量：{} · {}", self.input_rules.rules.len(), self.input_status))
+                                        .child(format!("系统输入状态：{}", self.input_adapter_status))
+                                        .child("自动展开仅适用于 Windows 上同时提供 TextEdit、Text、Value UI Automation 模式的文本控件。密码控件、组合输入中的 IME 文本、无法验证焦点或无法恢复光标的控件都会被跳过。")
                                         .when(!self.input_json_editing && !self.input_search_active && self.input_field_editing.is_none(), |panel_content| panel_content.child(
                                             div().flex().gap_2()
                                                 .child(div().id("input-add-example").px_3().py_2().rounded_md().bg(accent).child("添加邮箱缩写示例")
@@ -3961,6 +3998,11 @@ impl Render for RootView {
                                         .child(self.setting_button("切换系统通知".to_owned(), "setting-notifications", cx, |config| {
                                             config.show_system_notifications = !config.show_system_notifications;
                                         }))
+                                        .child(format!("系统级输入自动展开：{}", if self.config.input_expansion_enabled { "开启" } else { "关闭" }))
+                                        .child(div().id("toggle-input-expansion").px_3().py_2().rounded_md().bg(accent)
+                                            .child(if self.config.input_expansion_enabled { "关闭输入自动展开" } else { "启用输入自动展开" })
+                                            .on_click(cx.listener(|this, _, _, cx| { this.toggle_input_expansion(); cx.notify(); })))
+                                        .child(div().text_xs().text_color(muted).child("此功能会观察系统级文本编辑事件。默认关闭，只有你主动启用后才运行；不支持安全校验的输入控件不会触发替换。"))
                                         .child(format!("剪贴板历史开关：{}", if self.config.clipboard_history_enabled { "开启" } else { "关闭" }))
                                         .child(
                                             div()
@@ -4098,11 +4140,29 @@ fn main() {
             cx.new(|cx| {
                 let runtime = Arc::new(CoreRuntime::new());
                 let events = runtime.events();
+                let mut input_adapter = SystemInputAdapter::new(input_rules.clone());
+                let input_adapter_status = if config.input_expansion_enabled {
+                    match input_adapter.start() {
+                        Ok(()) => {
+                            input_adapter.set_enabled(true);
+                            format!("自动展开已启用：{}", input_adapter.status())
+                        }
+                        Err(error) => {
+                            config.input_expansion_enabled = false;
+                            format!("自动展开未能启动：{error}")
+                        }
+                    }
+                } else {
+                    "系统级输入监听已关闭".to_owned()
+                };
+                let input_adapter = if config.input_expansion_enabled { Some(input_adapter) } else { None };
                 let mut view = RootView {
                     page: AppPage::Overview,
                     input_rules,
                     input_rule_store,
                     input_status,
+                    input_adapter,
+                    input_adapter_status,
                     input_json_editing: false,
                     input_json_previous_text_state: None,
                     input_search_active: false,
