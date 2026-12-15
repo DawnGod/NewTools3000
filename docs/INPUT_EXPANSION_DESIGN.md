@@ -69,6 +69,6 @@ Implemented:
 
 Not yet implemented:
 - macOS/Linux automatic abbreviation expansion: the current cross-platform accessibility APIs do not provide a reliable, portable IME composition/commit boundary. This capability is reported as unavailable, so the adapters only provide explicit hotkey template insertion.
-- Linux/Wayland portal recovery after the desktop portal service itself exits; registration failures are reported and retried, but a portal service disconnect currently ends the listener and requires restarting the adapter.
+- Linux/Wayland: if the desktop portal service disconnects, the listener reports the failure, waits briefly, reconnects to the portal, and recreates its session; an initial portal startup failure is returned to the settings UI.
 - Windows UIA compatibility is intentionally limited to controls exposing TextEditPattern, TextPattern2 caret ranges, and writable ValuePattern. Unsupported controls fail closed.
-- Manual template copy supplies local date/time snapshots. The app also offers a separate, default-off clipboard-variable permission; when enabled, it reads one clipboard snapshot only after the user explicitly copies a template, without background monitoring or history writes.
+
