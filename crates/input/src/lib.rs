@@ -107,7 +107,9 @@ impl RuleSet {
         for (index, first) in self.rules.iter().enumerate() {
             if !first.enabled || !matches!(first.mode, TriggerMode::Abbreviation | TriggerMode::Prefix) { continue; }
             for second in self.rules.iter().skip(index + 1) {
-                if !second.enabled || first.mode != second.mode { continue; }
+                if !second.enabled || !matches!(second.mode, TriggerMode::Abbreviation | TriggerMode::Prefix) { continue; }
+                // Text triggers share one input stream: identical strings conflict even
+                // when one was configured as an abbreviation and the other as a prefix.
                 if scopes_overlap(first, second) && first.trigger == second.trigger {
                     return Err(RuleError::ConflictingTrigger {
                         first: first.name.clone(), second: second.name.clone(), trigger: first.trigger.clone()
@@ -305,6 +307,15 @@ mod tests {
         duplicate.name = "second".into();
         assert!(matches!(set.upsert(duplicate), Err(RuleError::ConflictingTrigger { .. })));
         assert_eq!(set.rules.len(), 1);
+    }
+
+    #[test]
+    fn abbreviation_and_prefix_with_same_trigger_are_conflicting() {
+        let set = RuleSet { rules: vec![
+            rule("a", ";;mail", TriggerMode::Abbreviation),
+            rule("b", ";;mail", TriggerMode::Prefix),
+        ]};
+        assert!(matches!(set.validate(), Err(RuleError::ConflictingTrigger { .. })));
     }
 
     #[test]
