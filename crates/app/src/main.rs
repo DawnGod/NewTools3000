@@ -62,7 +62,7 @@ impl AppPage {
         match self {
             Self::Overview => "统一管理日常效率工具。选择左侧功能进入对应工作区。",
             Self::Clipboard => "管理本机文本历史：复制、固定或删除记录。监听默认关闭，可在设置中主动启用。",
-            Self::Capture => "支持主显示器全屏、坐标区域、多显示器拖拽选区和应用窗口截图；多平台指针路由仍需实机验收。标注编辑器已接入五种绘图工具、文字输入法输入、鼠标光标定位与拖拽选区、已放置文字的列表选择/内容和属性修改/点击移动、8 种颜色预设、字号与换行宽度调节、撤销/重做和后台导出；完整字体属性面板及多平台验收仍在开发。",
+            Self::Capture => "支持主显示器全屏、坐标区域、多显示器拖拽选区、窗口截图和手动滚动长截图；标注编辑器支持五种绘图工具、文字输入法输入、文字对象编辑/移动/复制/删除/图层管理、字体预设、字间距、对齐、颜色、字号、换行宽度、撤销/重做和后台导出；跨平台指针路由仍需实机验收。",
             Self::Ocr => "使用本地 PP-OCRv6 small 模型识别最近截图；支持后台进度/取消、逐条或全部复制、TXT/JSON 导出，以及对单个文本区域裁剪后重新识别。图片和文本不会上传。",
             Self::Input => "管理文本扩展规则与手动模板。支持搜索模板、逐字段编辑名称/触发词/展开内容/应用范围，保存时完整校验；系统级自动输入适配仍在开发。",
             Self::Downloads => "管理 HTTP/HTTPS 下载任务：持久化队列、断点续传、后台进度、暂停恢复与文件安全保护；并发调度和限速仍在完善。",
@@ -2964,21 +2964,25 @@ impl Render for RootView {
                                         .child(
                                             div().mt_3().p_4().rounded_lg().bg(background).border_1().border_color(panel_border).gap_3()
                                                 .child("滚动长截图")
-                                                .child("手动滚动采集：开始或采集下一帧时应用会自动最小化并截取当前屏幕，采集完成后自动恢复。请在同一页面、相同窗口宽度下向下滚动，每帧保留明显重叠区域（建议约三分之一），至少采集两帧。")
+                                                .child("手动滚动采集：仅截取主显示器。开始或采集下一帧时应用会自动最小化并截取当前屏幕，采集完成后自动恢复。请在同一页面、相同窗口宽度下向下滚动，每帧保留明显重叠区域（建议约三分之一），至少采集两帧。")
                                                 .child(div().flex().gap_2().flex_wrap()
                                                     .child(div().id("long-capture-start").px_3().py_2().rounded_md().bg(accent)
                                                         .child("开始长截图")
                                                         .on_click(cx.listener(move |this, _, window, cx| {
-                                                            this.begin_long_capture(long_capture_start_handle);
-                                                            window.minimize_window();
-                                                            cx.notify();
+                                                            if !this.long_capture_active && !this.long_capture_stitching {
+                                                                this.begin_long_capture(long_capture_start_handle);
+                                                                window.minimize_window();
+                                                                cx.notify();
+                                                            }
                                                         })))
                                                     .child(div().id("long-capture-next").px_3().py_2().rounded_md().bg(if self.long_capture_active { accent } else { panel_border })
                                                         .child("采集下一帧")
                                                         .on_click(cx.listener(move |this, _, window, cx| {
-                                                            this.capture_next_long_frame(long_capture_next_handle);
-                                                            window.minimize_window();
-                                                            cx.notify();
+                                                            if this.long_capture_active && !this.long_capture_stitching {
+                                                                this.capture_next_long_frame(long_capture_next_handle);
+                                                                window.minimize_window();
+                                                                cx.notify();
+                                                            }
                                                         })))
                                                     .child(div().id("long-capture-finish").px_3().py_2().rounded_md().bg(panel_border)
                                                         .child("完成并拼接")
@@ -3348,7 +3352,7 @@ impl Render for RootView {
                                             div()
                                                 .text_xs()
                                                 .text_color(muted)
-                                                .child("当前版本支持主显示器全屏、坐标区域、多显示器统一遮罩拖拽选区，也支持枚举并单独捕获任意显示器和应用窗口；跨屏拖拽事件路由仍需在 Windows、macOS、X11 与 Wayland 实机验收，完整字体属性面板和滚动长截图仍在开发。"),
+                                                .child("当前版本支持主显示器全屏、坐标区域、多显示器统一遮罩拖拽选区、显示器/窗口捕获和手动滚动长截图；文字标注提供字体族与命名字体预设、字间距、对齐、字号、颜色和宽度属性。跨屏拖拽事件路由仍需在 Windows、macOS、X11 与 Wayland 实机验收。"),
                                         ),
                                 )
                             })
