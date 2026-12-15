@@ -59,6 +59,21 @@ impl OcrModelArtifact {
 /// or a fragment. The injected transport is also responsible for rejecting any
 /// redirect that changes the scheme away from HTTPS.
 fn validate_source_url(value: &str) -> Result<()> {
+    // The WHATWG URL parser intentionally repairs some malformed URLs (for
+    // example, "https:///host" can be interpreted as "https://host").
+    // Validate the raw authority first so a missing authority cannot be
+    // silently repaired into a different destination.
+    let (scheme, remainder) = value
+        .split_once("://")
+        .context("URL must include an explicit scheme and authority")?;
+    ensure!(scheme.eq_ignore_ascii_case("https"), "OCR model URL must use HTTPS");
+    ensure!(
+        !value.chars().any(|character| character.is_whitespace() || character == '\\\\'),
+        "OCR model URL must not contain whitespace or backslashes"
+    );
+    let authority = remainder.split(['/', '?', '#']).next().unwrap_or_default();
+    ensure!(!authority.is_empty(), "OCR model URL must contain a host");
+
     let parsed = url::Url::parse(value).context("URL is not a valid absolute URL")?;
     ensure!(parsed.scheme() == "https", "OCR model URL must use HTTPS");
     ensure!(parsed.host_str().is_some(), "OCR model URL must contain a host");
