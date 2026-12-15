@@ -1442,6 +1442,13 @@ impl RootView {
         self.watch_status = "监听已关闭".to_owned();
     }
 
+    fn restart_clipboard_watch(&mut self) {
+        self.stop_clipboard_watch();
+        if self.config.clipboard_history_enabled {
+            self.start_clipboard_watch();
+        }
+    }
+
     fn adjust_region(&mut self, axis: RegionAxis, increase: bool) {
         const STEP: u32 = 50;
         match axis {
@@ -3634,6 +3641,7 @@ impl Render for RootView {
                                             )
                                         })
                                         .children(filtered_entries.iter().map(|entry| {
+                                            let entry_id = entry.id;
                                             div()
                                                 .p_4()
                                                 .rounded_lg()
@@ -3656,10 +3664,10 @@ impl Render for RootView {
                                                         .child(div().id(format!("clipboard-select-{}", entry.id)).px_2().py_1().rounded_md().bg(rgb(0x29364a))
                                                             .child(if self.clipboard_selected_ids.contains(&entry.id) { "取消选择" } else { "选择合并" })
                                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                                if this.clipboard_selected_ids.contains(&entry.id) {
-                                                                    this.clipboard_selected_ids.retain(|id| *id != entry.id);
+                                                                if this.clipboard_selected_ids.contains(&entry_id) {
+                                                                    this.clipboard_selected_ids.retain(|id| *id != entry_id);
                                                                 } else if this.clipboard_selected_ids.len() < 100 {
-                                                                    this.clipboard_selected_ids.push(entry.id);
+                                                                    this.clipboard_selected_ids.push(entry_id);
                                                                 }
                                                                 cx.notify();
                                                             })))
@@ -4152,6 +4160,35 @@ impl Render for RootView {
                                                 })),
                                         )
                                         .child(format!("监听状态：{}", self.watch_status))
+                                        .child(format!("富文本历史：{}", if self.config.clipboard_capture_rich_text_enabled { "已允许" } else { "关闭" }))
+                                        .child(div().id("toggle-clipboard-rich-text").px_3().py_2().rounded_md().bg(panel_border)
+                                            .child(if self.config.clipboard_capture_rich_text_enabled { "关闭富文本采集" } else { "允许富文本采集" })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.config.clipboard_capture_rich_text_enabled = !this.config.clipboard_capture_rich_text_enabled;
+                                                this.persist_config();
+                                                this.restart_clipboard_watch();
+                                                cx.notify();
+                                            })))
+                                        .child(format!("图片历史：{}", if self.config.clipboard_capture_images_enabled { "已允许" } else { "关闭" }))
+                                        .child(div().id("toggle-clipboard-images").px_3().py_2().rounded_md().bg(panel_border)
+                                            .child(if self.config.clipboard_capture_images_enabled { "关闭图片采集" } else { "允许图片采集" })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.config.clipboard_capture_images_enabled = !this.config.clipboard_capture_images_enabled;
+                                                this.persist_config();
+                                                this.restart_clipboard_watch();
+                                                cx.notify();
+                                            })))
+                                        .child(format!("文件列表历史：{}", if self.config.clipboard_capture_files_enabled { "已允许" } else { "关闭" }))
+                                        .child(div().id("toggle-clipboard-files").px_3().py_2().rounded_md().bg(panel_border)
+                                            .child(if self.config.clipboard_capture_files_enabled { "关闭文件采集" } else { "允许文件采集" })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.config.clipboard_capture_files_enabled = !this.config.clipboard_capture_files_enabled;
+                                                this.persist_config();
+                                                this.restart_clipboard_watch();
+                                                cx.notify();
+                                            })))
+                                        .child(div().text_xs().text_color(muted)
+                                            .child("图片、富文本和文件列表默认不记录；开启后只保存对应剪贴板内容的本地副本或路径，不上传网络。关闭某类权限后会立即重启监听以应用新策略。"))
                                         .child(format!("手动模板允许读取剪贴板变量：{}", if self.config.clipboard_template_variable_enabled { "已允许" } else { "未允许" }))
                                         .child(self.setting_button("切换手动模板剪贴板变量权限".to_owned(), "setting-template-clipboard-variable", cx, |config| {
                                             config.clipboard_template_variable_enabled = !config.clipboard_template_variable_enabled;
