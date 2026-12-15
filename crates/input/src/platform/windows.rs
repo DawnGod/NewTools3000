@@ -397,7 +397,7 @@ fn virtual_key_code(key: &str) -> Option<u32> {
         _ => key.strip_prefix('F')
             .and_then(|number| number.parse::<u32>().ok())
             .filter(|number| (1..=24).contains(number))
-            .map(|number| if number <= 12 { 0x70 + number - 1 } else { 0x87 + number - 13 }),
+            .map(|number| 0x70 + number - 1),
     }
 }
 
