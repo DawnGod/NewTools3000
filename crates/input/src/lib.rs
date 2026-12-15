@@ -830,6 +830,7 @@ mod tests {
         let destination = directory.path().join("exports/rules.json");
         let rules = RuleSet { rules: vec![rule("mail", "myemail", TriggerMode::Abbreviation)] };
         std::fs::write(&source, store.export_json(&rules).unwrap()).unwrap();
+        std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
 
         let imported = store.import_file(&source).unwrap();
         assert_eq!(imported.rules, rules.rules);
