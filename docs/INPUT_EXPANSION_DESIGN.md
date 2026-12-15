@@ -29,7 +29,7 @@ Before forwarding committed text, an adapter must provide an `InputContext` conf
 
 ## Safety and privacy requirements for platform adapters
 
-- Global observation is off by default and must require explicit user opt-in.
+- Global observation is off by default and must require explicit user opt-in. The shared adapter conformance gate enforces this default-off state and clears the pending suffix whenever consent changes or the adapter stops.
 - Never record or persist raw keystroke streams. Keep only the short in-memory suffix buffer needed for matching.
 - Clear buffers on focus/control change, application change, lock/suspend, disabled state, and IME composition start. The core independently checks application/control identity on each committed-text event as a fallback when native focus notifications are missed.
 - Do not expand in password/secure-entry controls, elevated/system prompts, terminals, remote desktop sessions, games, or applications explicitly excluded by the user.
@@ -53,7 +53,7 @@ Implemented:
 - IME composition, focus reset, grapheme-aware backspace, Unicode/CJK punctuation and boundary-aware matching.
 - Replacement actions with byte-range metadata and checked UTF-8-to-UTF-16 range conversion.
 - Verified focus-context gate in the core; secure/unknown/unsupported contexts and missing application/control identities fail closed. Application and control identities are compared on every committed-text event, and lock/suspend events clear the pending suffix buffer.
-- Adapter conformance layer: explicit capability, permission, and lifecycle reporting; expansion is gated unless committed-text delivery, focus identity, secure-field detection, native replacement, and IME commit awareness are all available. Stopping or losing permission clears the pending session. This is a testable contract, not an installed OS adapter.
+- Adapter conformance layer: explicit capability, permission, lifecycle, and user opt-in reporting; each new adapter instance starts opted out, and dispatch is blocked until explicit opt-in. Expansion is gated unless committed-text delivery, application/control focus identity, secure-field detection, native replacement, and IME commit awareness are all available. Consent changes, stopping, focus changes, system lock/suspend, or losing permission clear the pending session. This is a testable contract, not an installed OS adapter.
 - GPUI basic rule actions, advanced validated JSON editor, and file-picker-based JSON import/export. Import files are size-limited and validated before replacing active rules; exports use a temporary file before final placement.
 - Basic manual snippet workflow: create a manual rule example and copy its replacement text through the background task runtime.
 - Core search API for enabled manual templates by case-insensitive name or replacement-content query.

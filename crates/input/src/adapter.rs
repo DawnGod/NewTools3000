@@ -84,6 +84,7 @@ pub trait InputPlatformAdapter {
 pub struct AdapterConformance {
     descriptor: AdapterDescriptor,
     session: InputSession,
+    opted_in: bool,
 }
 
 impl AdapterConformance {
@@ -91,11 +92,22 @@ impl AdapterConformance {
         Self {
             descriptor,
             session: InputSession::new(),
+            opted_in: false,
         }
     }
 
     pub fn descriptor(&self) -> &AdapterDescriptor {
         &self.descriptor
+    }
+
+    /// Global input observation is opt-in and disabled for every new adapter instance.
+    pub fn set_opted_in(&mut self, opted_in: bool) {
+        self.opted_in = opted_in;
+        self.session.reset();
+    }
+
+    pub fn is_opted_in(&self) -> bool {
+        self.opted_in
     }
 
     pub fn update_descriptor(&mut self, descriptor: AdapterDescriptor) {
@@ -111,7 +123,7 @@ impl AdapterConformance {
         rules: &RuleSet,
         context: &InputContext,
     ) -> Vec<TextReplacement> {
-        if !self.descriptor.can_expand() {
+        if !self.opted_in || !self.descriptor.can_expand() {
             self.session.reset();
             return Vec::new();
         }
@@ -120,7 +132,7 @@ impl AdapterConformance {
 
     pub fn stop(&mut self) {
         self.descriptor.lifecycle = AdapterLifecycle::Stopped;
-        self.session.reset();
+        self.set_opted_in(false);
     }
 }
 
@@ -180,8 +192,37 @@ mod tests {
     }
 
     #[test]
+    fn adapter_observation_is_disabled_until_explicit_opt_in() {
+        let mut gate = AdapterConformance::new(safe_descriptor());
+        let context = InputContext {
+            application_id: Some("editor".into()),
+            control_id: Some("editor-main".into()),
+            is_secure: false,
+            is_supported: true,
+        };
+        assert!(!gate.is_opted_in());
+        assert!(gate.dispatch(
+            InputEvent::CommittedText("myemail ".into()),
+            &rules(),
+            &context,
+        ).is_empty());
+
+        gate.set_opted_in(true);
+        assert!(gate.is_opted_in());
+        assert_eq!(gate.dispatch(
+            InputEvent::CommittedText("myemail ".into()),
+            &rules(),
+            &context,
+        ).len(), 1);
+
+        gate.stop();
+        assert!(!gate.is_opted_in());
+    }
+
+    #[test]
     fn missing_control_identity_is_rejected_even_when_app_is_known() {
         let mut gate = AdapterConformance::new(safe_descriptor());
+        gate.set_opted_in(true);
         let context = InputContext {
             application_id: Some("editor".into()),
             control_id: None,
