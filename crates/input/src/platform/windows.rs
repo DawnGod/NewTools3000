@@ -9,7 +9,7 @@ use std::{
         Arc, Mutex, OnceLock, RwLock, Weak,
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -32,7 +32,8 @@ use windows_sys::Win32::{
     UI::Accessibility::{
         SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK,
     },
-    UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE},
+    UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, WM_HOTKEY},
+    UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, MOD_NOREPEAT},
 };
 use windows_sys::Win32::Foundation::HWND;
 
@@ -305,17 +306,33 @@ fn run_listener(
 
     let _ = ready_tx.send(Ok(()));
     let mut message: MSG = unsafe { std::mem::zeroed() };
+    let mut registered_hotkeys: HashMap<i32, String> = HashMap::new();
+    let mut last_hotkey_sync = Instant::now() - Duration::from_secs(1);
     loop {
+        if last_hotkey_sync.elapsed() >= Duration::from_millis(500) {
+            sync_registered_hotkeys(&state, &mut registered_hotkeys);
+            last_hotkey_sync = Instant::now();
+        }
         while unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
-            unsafe {
-                TranslateMessage(&message);
-                DispatchMessageW(&message);
+            if message.message == WM_HOTKEY {
+                let hotkey_id = message.wParam as i32;
+                if let Some(rule_id) = registered_hotkeys.get(&hotkey_id) {
+                    process_hotkey_rule(&automation, &state, rule_id);
+                }
+            } else {
+                unsafe {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
             }
         }
         match stop_rx.try_recv() {
             Ok(()) | Err(mpsc::TryRecvError::Disconnected) => break,
-            Err(mpsc::TryRecvError::Empty) => thread::sleep(Duration::from_millis(25)),
+            Err(mpsc::TryRecvError::Empty) => thread::sleep(Duration::from_millis(15)),
         }
+    }
+    for id in registered_hotkeys.keys() {
+        unsafe { UnregisterHotKey(std::ptr::null_mut(), *id); }
     }
     state.enabled.store(false, Ordering::SeqCst);
     let _ = automation.remove_automation_event_handler(
@@ -330,6 +347,101 @@ fn run_listener(
     if let Ok(mut slot) = global_state.lock() {
         *slot = None;
     }
+}
+
+fn sync_registered_hotkeys(state: &Arc<SharedState>, registered: &mut HashMap<i32, String>) {
+    for id in registered.keys() {
+        unsafe { UnregisterHotKey(std::ptr::null_mut(), *id); }
+    }
+    registered.clear();
+    if !state.enabled.load(Ordering::SeqCst) { return; }
+    let Ok(rules) = state.rules.read() else { return; };
+    let mut next_id = 0x4000i32;
+    for rule in rules.rules.iter().filter(|rule| rule.enabled && rule.mode == crate::TriggerMode::Hotkey) {
+        let Some(chord) = rule.hotkey.as_deref().and_then(crate::parse_hotkey) else { continue; };
+        let Some(vk) = virtual_key_code(&chord.key) else { continue; };
+        let mut modifiers = MOD_NOREPEAT;
+        if chord.modifiers & 1 != 0 { modifiers |= MOD_CONTROL; }
+        if chord.modifiers & 2 != 0 { modifiers |= MOD_ALT; }
+        if chord.modifiers & 4 != 0 { modifiers |= MOD_SHIFT; }
+        if chord.modifiers & 8 != 0 { modifiers |= MOD_WIN; }
+        if unsafe { RegisterHotKey(std::ptr::null_mut(), next_id, modifiers, vk) } != 0 {
+            registered.insert(next_id, rule.id.clone());
+            next_id += 1;
+        }
+    }
+}
+
+fn virtual_key_code(key: &str) -> Option<u32> {
+    match key {
+        "SPACE" => Some(0x20),
+        "TAB" => Some(0x09),
+        "ENTER" => Some(0x0D),
+        "ESCAPE" => Some(0x1B),
+        _ if key.len() == 1 => {
+            let byte = key.as_bytes()[0];
+            byte.is_ascii_alphanumeric().then_some(byte as u32)
+        }
+        _ => key.strip_prefix('F')
+            .and_then(|number| number.parse::<u32>().ok())
+            .filter(|number| (1..=24).contains(number))
+            .map(|number| if number <= 12 { 0x70 + number - 1 } else { 0x87 + number - 13 }),
+    }
+}
+
+fn process_hotkey_rule(automation: &UIAutomation, state: &Arc<SharedState>, rule_id: &str) {
+    if !state.enabled.load(Ordering::SeqCst) || state.replacing.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let result = (|| -> Option<()> {
+        if is_remote_session() { return None; }
+        let element = automation.get_focused_element().ok()?;
+        if !element.has_keyboard_focus().ok()? || element.is_password().unwrap_or(true)
+            || element.get_control_type().ok()? != ControlType::Edit
+        { return None; }
+        let pid = element.get_process_id().ok()?;
+        let application_id = process_application_id(pid)?;
+        if is_blocked_application(&application_id) { return None; }
+        let rules = state.rules.read().ok()?;
+        let rule = rules.get(rule_id)?;
+        if !rule.enabled || rule.mode != crate::TriggerMode::Hotkey
+            || !rule.hotkey.as_deref().and_then(crate::parse_hotkey).is_some()
+            || (!rule.applications.is_empty() && !rule.applications.iter().any(|app| app.eq_ignore_ascii_case(&application_id)))
+            || rule.excluded_applications.iter().any(|app| app.eq_ignore_ascii_case(&application_id))
+        { return None; }
+        let replacement = rule.replacement.clone();
+        drop(rules);
+        let text = element.get_pattern::<UITextPattern>().ok()?;
+        let value = element.get_pattern::<UIValuePattern>().ok()?;
+        if value.is_readonly().unwrap_or(true) { return None; }
+        let (active, caret) = text.get_caret_range().ok()?;
+        if !active { return None; }
+        let selections = text.get_selection().ok()?;
+        if selections.iter().any(|range| range.get_text(-1).map(|text| !text.is_empty()).unwrap_or(true)) {
+            return None;
+        }
+        let document_range = text.get_document_range().ok()?;
+        let document = document_range.get_text(65_537).ok()?;
+        if document.len() > 65_536 || value.get_value().ok()? != document { return None; }
+        let mut prefix = document_range.clone();
+        prefix.move_endpoint_by_range(TextPatternRangeEndpoint::End, &caret, TextPatternRangeEndpoint::Start).ok()?;
+        let cursor_utf16 = prefix.get_text(-1).ok()?.encode_utf16().count();
+        let cursor_byte = utf16_offset_to_byte(&document, cursor_utf16)?;
+        let mut updated = document.clone();
+        updated.insert_str(cursor_byte, &replacement);
+        if !automation.compare_elements(&element, &automation.get_focused_element().ok()?).ok()? {
+            return None;
+        }
+        value.set_value(&updated).ok()?;
+        if !restore_caret(&text, &updated, cursor_utf16 + replacement.encode_utf16().count()) {
+            return None;
+        }
+        if let Ok(mut snapshots) = state.snapshots.lock() { snapshots.clear(); }
+        if let Ok(mut session) = state.session.lock() { session.reset(); }
+        Some(())
+    })();
+    if result.is_none() { state.reset(); }
+    state.replacing.store(false, Ordering::SeqCst);
 }
 
 fn process_text_edit_event(sender: &UIElement, state: &Arc<SharedState>) {
