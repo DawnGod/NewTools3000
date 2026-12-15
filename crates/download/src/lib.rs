@@ -1,0 +1,243 @@
+//! Persistent HTTP/HTTPS download engine.
+//! Tasks are stored in SQLite and streamed to private partial files. A partial
+//! file is retained on cancellation and atomically moved into place on success.
+
+use std::{fs::{self, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}, time::{Duration, SystemTime, UNIX_EPOCH}};
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use reqwest::blocking::Client;
+use reqwest::header::{CONTENT_LENGTH, RANGE};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+const BUFFER_SIZE: usize = 64 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadStatus { Queued, Downloading, Paused, Completed, Failed }
+
+impl DownloadStatus {
+    fn as_str(&self) -> &'static str {
+        match self { Self::Queued => "queued", Self::Downloading => "downloading", Self::Paused => "paused", Self::Completed => "completed", Self::Failed => "failed" }
+    }
+    fn parse(value: &str) -> Result<Self> {
+        match value { "queued" => Ok(Self::Queued), "downloading" => Ok(Self::Downloading), "paused" => Ok(Self::Paused), "completed" => Ok(Self::Completed), "failed" => Ok(Self::Failed), _ => bail!("Unknown download status: {value}") }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadRecord {
+    pub id: i64, pub url: String, pub file_name: String, pub destination: PathBuf,
+    pub status: DownloadStatus, pub downloaded_bytes: u64, pub total_bytes: Option<u64>,
+    pub error: Option<String>, pub created_at: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DownloadProgress { pub downloaded_bytes: u64, pub total_bytes: Option<u64> }
+
+impl DownloadProgress {
+    pub fn fraction(self) -> Option<f32> {
+        let total = self.total_bytes?;
+        if total == 0 { Some(1.0) } else { Some((self.downloaded_bytes as f64 / total as f64).clamp(0.0, 1.0) as f32) }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DownloadManager { database_path: PathBuf, client: Client }
+
+impl DownloadManager {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let database_path = path.as_ref().to_path_buf();
+        if let Some(parent) = database_path.parent() { fs::create_dir_all(parent)?; }
+        let client = Client::builder().connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(60)).redirect(reqwest::redirect::Policy::limited(10))
+            .user_agent(concat!("NewTools3000/", env!("CARGO_PKG_VERSION"))).build()?;
+        let manager = Self { database_path, client };
+        manager.connection()?.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             CREATE TABLE IF NOT EXISTS downloads (
+               id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, file_name TEXT NOT NULL,
+               destination TEXT NOT NULL, status TEXT NOT NULL, downloaded_bytes INTEGER NOT NULL DEFAULT 0,
+               total_bytes INTEGER, error TEXT, created_at INTEGER NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS idx_downloads_recent ON downloads(created_at DESC,id DESC);"
+        )?;
+        Ok(manager)
+    }
+
+    fn connection(&self) -> Result<Connection> {
+        let connection = Connection::open(&self.database_path)?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        Ok(connection)
+    }
+
+    pub fn enqueue(&self, url: &str, directory: impl AsRef<Path>) -> Result<DownloadRecord> {
+        let parsed = Url::parse(url).context("Invalid download URL")?;
+        ensure!(matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some(), "Only absolute HTTP/HTTPS URLs are supported");
+        let directory = directory.as_ref();
+        ensure!(directory.is_dir(), "Download destination must be an existing directory");
+        let file_name = safe_file_name(parsed.path_segments().and_then(Iterator::last).unwrap_or("download"));
+        let destination = unique_destination(directory, &file_name);
+        let created_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
+        let connection = self.connection()?;
+        connection.execute("INSERT INTO downloads(url,file_name,destination,status,created_at) VALUES (?1,?2,?3,'queued',?4)",
+            params![parsed.as_str(), file_name, destination.to_string_lossy(), created_at])?;
+        self.get(connection.last_insert_rowid())?.ok_or_else(|| anyhow!("Queued download disappeared"))
+    }
+
+    pub fn list(&self, limit: usize) -> Result<Vec<DownloadRecord>> {
+        let connection = self.connection()?;
+        let mut statement = connection.prepare("SELECT id,url,file_name,destination,status,downloaded_bytes,total_bytes,error,created_at FROM downloads ORDER BY created_at DESC,id DESC LIMIT ?1")?;
+        let rows = statement.query_map([limit.min(1000) as i64], map_record)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().context("Unable to list downloads")
+    }
+
+    pub fn get(&self, id: i64) -> Result<Option<DownloadRecord>> {
+        let connection = self.connection()?;
+        connection.query_row("SELECT id,url,file_name,destination,status,downloaded_bytes,total_bytes,error,created_at FROM downloads WHERE id=?1", [id], map_record)
+            .optional().context("Unable to load download")
+    }
+
+    pub fn delete(&self, id: i64, remove_partial: bool) -> Result<bool> {
+        let Some(record) = self.get(id)? else { return Ok(false); };
+        ensure!(record.status != DownloadStatus::Downloading, "Pause the download before deleting it");
+        if remove_partial { let partial = partial_path(&record); if partial.exists() { fs::remove_file(partial)?; } }
+        Ok(self.connection()?.execute("DELETE FROM downloads WHERE id=?1", [id])? > 0)
+    }
+
+    pub fn run(&self, id: i64, mut cancelled: impl FnMut() -> bool, mut progress: impl FnMut(DownloadProgress)) -> Result<DownloadRecord> {
+        let record = self.get(id)?.ok_or_else(|| anyhow!("Download task not found"))?;
+        ensure!(matches!(record.status, DownloadStatus::Queued | DownloadStatus::Paused | DownloadStatus::Failed), "Download task is not runnable");
+        let partial = partial_path(&record);
+        let existing = if partial.is_file() { fs::metadata(&partial)?.len() } else { 0 };
+        self.set_state(id, DownloadStatus::Downloading, existing, record.total_bytes, None)?;
+        let result = self.transfer(&record, &partial, existing, &mut cancelled, &mut progress);
+        match result {
+            Ok(Transfer::Paused(bytes, total)) => self.set_state(id, DownloadStatus::Paused, bytes, total, None)?,
+            Ok(Transfer::Complete(bytes, total)) => {
+                if record.destination.exists() {
+                    self.set_state(id, DownloadStatus::Failed, bytes, total, Some("Destination already exists; refusing to overwrite".into()))?;
+                    bail!("Destination already exists; refusing to overwrite");
+                }
+                fs::rename(&partial, &record.destination).with_context(|| format!("Unable to finalize {}", record.destination.display()))?;
+                self.set_state(id, DownloadStatus::Completed, bytes, total, None)?;
+            }
+            Err(error) => {
+                let bytes = fs::metadata(&partial).map(|m| m.len()).unwrap_or(existing);
+                let _ = self.set_state(id, DownloadStatus::Failed, bytes, record.total_bytes, Some(error.to_string()));
+                return Err(error);
+            }
+        }
+        self.get(id)?.ok_or_else(|| anyhow!("Download disappeared after transfer"))
+    }
+
+    fn transfer(&self, record: &DownloadRecord, partial: &Path, existing: u64, cancelled: &mut impl FnMut() -> bool, progress: &mut impl FnMut(DownloadProgress)) -> Result<Transfer> {
+        let mut request = self.client.get(&record.url);
+        if existing > 0 { request = request.header(RANGE, format!("bytes={existing}-")); }
+        let mut response = request.send().context("HTTP request failed")?;
+        ensure!(response.status().is_success(), "HTTP server returned {}", response.status());
+        let append = existing > 0 && response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+        let offset = if append { existing } else { 0 };
+        let length = response.headers().get(CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+        let total = length.map(|v| v.saturating_add(offset));
+        let mut file = if append {
+            OpenOptions::new().create(true).append(true).open(partial)?
+        } else {
+            OpenOptions::new().create(true).write(true).truncate(true).open(partial)?
+        };
+        let mut bytes = offset;
+        let mut buffer = vec![0_u8; BUFFER_SIZE];
+        loop {
+            if cancelled() { file.flush()?; file.sync_all()?; return Ok(Transfer::Paused(bytes, total)); }
+            let count = response.read(&mut buffer).context("HTTP response stream failed")?;
+            if count == 0 { break; }
+            file.write_all(&buffer[..count])?;
+            bytes = bytes.saturating_add(count as u64);
+            progress(DownloadProgress { downloaded_bytes: bytes, total_bytes: total });
+        }
+        file.flush()?; file.sync_all()?;
+        if let Some(total) = total { ensure!(bytes == total, "Incomplete response: expected {total} bytes, received {bytes}"); }
+        Ok(Transfer::Complete(bytes, total))
+    }
+
+    fn set_state(&self, id: i64, status: DownloadStatus, bytes: u64, total: Option<u64>, error: Option<String>) -> Result<()> {
+        self.connection()?.execute("UPDATE downloads SET status=?1,downloaded_bytes=?2,total_bytes=?3,error=?4 WHERE id=?5",
+            params![status.as_str(), bytes.min(i64::MAX as u64) as i64, total.map(|v| v.min(i64::MAX as u64) as i64), error, id])?;
+        Ok(())
+    }
+}
+
+enum Transfer { Complete(u64, Option<u64>), Paused(u64, Option<u64>) }
+
+fn map_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadRecord> {
+    let status: String = row.get(4)?;
+    let destination: String = row.get(3)?;
+    let total: Option<i64> = row.get(6)?;
+    Ok(DownloadRecord {
+        id: row.get(0)?, url: row.get(1)?, file_name: row.get(2)?, destination: PathBuf::from(destination),
+        status: DownloadStatus::parse(&status).map_err(|e| rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, Box::new(e)))?,
+        downloaded_bytes: row.get::<_, i64>(5)?.max(0) as u64, total_bytes: total.map(|v| v.max(0) as u64),
+        error: row.get(7)?, created_at: row.get(8)?,
+    })
+}
+
+fn safe_file_name(value: &str) -> String {
+    let cleaned: String = value.chars().filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')).collect();
+    let cleaned = cleaned.trim().trim_matches('.');
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." { "download".into() } else { cleaned.chars().take(180).collect() }
+}
+
+fn unique_destination(directory: &Path, file_name: &str) -> PathBuf {
+    let path = Path::new(file_name);
+    let stem = path.file_stem().and_then(|v| v.to_str()).unwrap_or("download");
+    let ext = path.extension().and_then(|v| v.to_str());
+    for index in 0..10_000_u32 {
+        let name = if index == 0 { file_name.to_owned() } else if let Some(ext) = ext { format!("{stem} ({index}).{ext}") } else { format!("{stem} ({index})") };
+        let candidate = directory.join(name);
+        if !candidate.exists() { return candidate; }
+    }
+    directory.join(format!("download-{}.bin", SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()))
+}
+
+fn partial_path(record: &DownloadRecord) -> PathBuf {
+    record.destination.with_file_name(format!(".newtools-download-{}.part", record.id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_http_schemes_are_supported() {
+        assert!(Url::parse("https://example.com/file").is_ok());
+        assert!(Url::parse("file:///tmp/file").unwrap().scheme() != "http");
+    }
+
+    #[test]
+    fn sanitizes_untrusted_file_names() {
+        assert_eq!(safe_file_name("../../evil.exe"), "evil.exe");
+        assert_eq!(safe_file_name(""), "download");
+        assert_eq!(safe_file_name("a:b?.zip"), "ab.zip");
+    }
+
+    #[test]
+    fn persists_queue_and_avoids_overwrite_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("out");
+        fs::create_dir(&output).unwrap();
+        fs::write(output.join("file.zip"), b"existing").unwrap();
+        let manager = DownloadManager::open(temp.path().join("downloads.db")).unwrap();
+        let first = manager.enqueue("https://example.com/file.zip", &output).unwrap();
+        let second = manager.enqueue("https://example.com/file.zip", &output).unwrap();
+        assert_eq!(first.status, DownloadStatus::Queued);
+        assert_ne!(first.destination, second.destination);
+        assert_eq!(manager.list(20).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn unknown_length_has_indeterminate_progress() {
+        assert_eq!(DownloadProgress { downloaded_bytes: 1, total_bytes: None }.fraction(), None);
+        assert_eq!(DownloadProgress { downloaded_bytes: 5, total_bytes: Some(5) }.fraction(), Some(1.0));
+    }
+}

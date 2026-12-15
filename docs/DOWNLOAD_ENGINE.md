@@ -1,0 +1,31 @@
+# Download engine
+
+## Scope
+
+The first engine increment supports ordinary HTTP and HTTPS file downloads. It intentionally does not include BitTorrent, magnet/eD2K, HLS/DASH, browser integration, or a remote service.
+
+## Data and lifecycle
+
+- Queue metadata is stored in a local SQLite database.
+- A task records its source URL, sanitized display filename, final destination, byte counters, status, and last error.
+- Download bytes are streamed to a task-specific hidden partial file in the destination directory.
+- Cancellation is checked between reads. The partial file is flushed and synced, and the task becomes paused without losing received bytes.
+- When resuming, the engine sends an HTTP Range request. If the server does not honor the range and returns a normal successful response, the partial file is truncated and the response restarts from byte zero.
+- A successful transfer is finalized only when the byte count matches Content-Length when the server supplies it.
+- Existing destination files are never intentionally overwritten. Names are made unique when a task is queued, and finalization checks the destination again.
+
+## Security and reliability
+
+- Only absolute HTTP and HTTPS URLs are accepted.
+- Redirect count, connection timeout, request timeout, and read buffer size are bounded.
+- URL path filenames are treated as untrusted input and stripped of path separators, control characters, and platform-reserved characters.
+- The caller chooses an existing destination directory; the engine does not write arbitrary paths supplied by the server.
+- The engine has no GUI dependency. Callers own scheduling and cancellation.
+
+## Current boundary
+
+Implemented in the first increment: persistent task records, queue insertion/listing/deletion, single-task streaming, resumable partial files, progress callbacks, cancellation, failure recording, and safe destination naming.
+
+Not yet implemented: GPUI download page, multi-task scheduler, parallel segmented transfers, global/per-task speed limits, automatic startup recovery orchestration, content-disposition filename parsing, and platform-specific download notifications.
+
+The current implementation must be treated as an engine foundation, not as a completed user-facing download manager.
