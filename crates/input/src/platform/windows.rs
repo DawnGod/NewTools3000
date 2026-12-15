@@ -30,12 +30,15 @@ use windows_sys::Win32::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
     },
     UI::Accessibility::{
-        SetWinEventHook, UnhookWinEvent, EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_FOREGROUND,
-        WINEVENT_OUTOFCONTEXT, HWINEVENTHOOK,
+        SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK,
     },
     UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE},
 };
 use windows_sys::Win32::Foundation::HWND;
+
+const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
+const EVENT_SYSTEM_DESKTOPSWITCH: u32 = 0x0020;
+const WINEVENT_OUTOFCONTEXT: u32 = 0x0000;
 
 #[derive(Clone)]
 struct Snapshot {
@@ -253,7 +256,7 @@ fn run_listener(
         SetWinEventHook(
             EVENT_SYSTEM_DESKTOPSWITCH,
             EVENT_SYSTEM_DESKTOPSWITCH,
-            0,
+            std::ptr::null_mut(),
             Some(on_system_win_event),
             0,
             0,
@@ -301,7 +304,7 @@ fn run_listener(
     }
 
     let _ = ready_tx.send(Ok(()));
-    let mut message = MSG::default();
+    let mut message: MSG = unsafe { std::mem::zeroed() };
     loop {
         while unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
             unsafe {
