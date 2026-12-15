@@ -128,7 +128,7 @@ fn validate_version_component(value: &str) -> Result<()> {
             && value != ".."
             && value
                 .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')),
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b'+')),
         "invalid OCR model version: {value}"
     );
     Ok(())
