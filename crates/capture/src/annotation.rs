@@ -277,6 +277,8 @@ pub fn apply_annotations(image: &mut RgbaImage, annotations: &[Annotation]) -> R
                         bold: *bold,
                         italic: *italic,
                         font_family: *font_family,
+            letter_spacing: *letter_spacing,
+            alignment: *alignment,
                         letter_spacing: *letter_spacing,
                         alignment: *alignment,
                     },
@@ -769,6 +771,8 @@ impl AnnotationEditor {
             bold: emphasis.bold,
             italic: emphasis.italic,
             font_family: emphasis.font_family,
+            letter_spacing: emphasis.letter_spacing,
+            alignment: emphasis.alignment,
         })
     }
     /// Update text content and basic properties while preserving font emphasis.
@@ -779,11 +783,11 @@ impl AnnotationEditor {
             Some(Annotation::Text { bold, italic, .. }) => (*bold, *italic),
             _ => bail!("选中的标注不是文字，或已不存在"),
         };
-        let font_family = match self.document.operations().get(index) {
-            Some(Annotation::Text { font_family, .. }) => *font_family,
-            _ => TextFontFamily::SansSerif,
+        let (font_family, letter_spacing, alignment) = match self.document.operations().get(index) {
+            Some(Annotation::Text { font_family, letter_spacing, alignment, .. }) => (*font_family, *letter_spacing, *alignment),
+            _ => (TextFontFamily::SansSerif, 0, TextAlignment::Left),
         };
-        self.update_text_annotation_with_style(index, text, font_size, max_width, color, TextEmphasis { bold, italic, font_family, letter_spacing: 0, alignment: TextAlignment::Left })
+        self.update_text_annotation_with_style(index, text, font_size, max_width, color, TextEmphasis { bold, italic, font_family, letter_spacing, alignment })
     }
 
     /// Update content and font emphasis together as one undoable edit.
@@ -797,6 +801,8 @@ impl AnnotationEditor {
         self.document.replace(index, Annotation::Text {
             x: *x, y: *y, text, font_size, max_width, color,
             bold: emphasis.bold, italic: emphasis.italic, font_family: emphasis.font_family,
+            letter_spacing: emphasis.letter_spacing,
+            alignment: emphasis.alignment,
             letter_spacing: emphasis.letter_spacing, alignment: emphasis.alignment,
         })
     }
@@ -825,6 +831,8 @@ impl AnnotationEditor {
         self.document.replace(index, Annotation::Text {
             x: position.0, y: position.1, text: text.clone(), font_size: *font_size,
             max_width, color: *color, bold: *bold, italic: *italic, font_family: *font_family,
+            letter_spacing: *letter_spacing,
+            alignment: *alignment,
             letter_spacing: *letter_spacing, alignment: *alignment,
         })
     }
@@ -854,6 +862,8 @@ impl AnnotationEditor {
         self.document.push(Annotation::Text {
             x: next_x, y: next_y, text: text.clone(), font_size: *font_size,
             max_width: next_width, color: *color, bold: *bold, italic: *italic, font_family: *font_family,
+            letter_spacing: *letter_spacing,
+            alignment: *alignment,
             letter_spacing: *letter_spacing, alignment: *alignment,
         })?;
         Ok(self.document.operations().len() - 1)
@@ -1055,6 +1065,8 @@ mod tests {
             font_family: TextFontFamily::SansSerif,
             letter_spacing: 0,
             alignment: TextAlignment::Left,
+            letter_spacing: 0,
+            alignment: TextAlignment::Left,
         }]).unwrap();
         let changed = image.pixels().filter(|pixel| **pixel != Rgba([0, 0, 0, 255])).count();
         assert!(changed > 10, "text rasterization should change visible pixels");
@@ -1075,6 +1087,8 @@ mod tests {
             bold: false,
             italic: false,
             font_family: TextFontFamily::SansSerif,
+            letter_spacing: 0,
+            alignment: TextAlignment::Left,
         }]).unwrap();
         assert!(image.pixels().any(|pixel| {
             pixel[1] > 120 && pixel[1] > pixel[0] * 2 && pixel[1] > pixel[2]
@@ -1091,6 +1105,8 @@ mod tests {
             bold: false,
             italic: false,
             font_family: TextFontFamily::SansSerif,
+            letter_spacing: 0,
+            alignment: TextAlignment::Left,
         }]).is_err());
         assert!(apply_annotations(&mut image, &[Annotation::Text {
             x: 70, y: 10, text: "outside".to_owned(), font_size: 20, max_width: 20, color: [255, 255, 255, 255],
@@ -1098,6 +1114,8 @@ mod tests {
             bold: false,
             italic: false,
             font_family: TextFontFamily::SansSerif,
+            letter_spacing: 0,
+            alignment: TextAlignment::Left,
         }]).is_err());
         assert!(apply_annotations(&mut image, &[Annotation::Text {
             x: 10, y: 10, text: "bad size".to_owned(), font_size: 7, max_width: 40, color: [255, 255, 255, 255],
@@ -1105,6 +1123,8 @@ mod tests {
             bold: false,
             italic: false,
             font_family: TextFontFamily::SansSerif,
+            letter_spacing: 0,
+            alignment: TextAlignment::Left,
         }]).is_err());
         assert_eq!(image, before);
     }
@@ -1263,6 +1283,8 @@ mod tests {
             bold: false,
             italic: false,
             font_family: TextFontFamily::SansSerif,
+            letter_spacing: 0,
+            alignment: TextAlignment::Left,
         }).unwrap();
         document.replace(0, Annotation::Text {
             x: 8, y: 9, text: "after".to_owned(), font_size: 22, max_width: 48,
@@ -1271,6 +1293,8 @@ mod tests {
             bold: false,
             italic: false,
             font_family: TextFontFamily::SansSerif,
+            letter_spacing: 0,
+            alignment: TextAlignment::Left,
         }).unwrap();
         assert!(matches!(
             document.operations().first(),
@@ -1305,6 +1329,8 @@ mod tests {
             bold: false,
             italic: false,
             font_family: TextFontFamily::SansSerif,
+            letter_spacing: 0,
+            alignment: TextAlignment::Left,
         }).unwrap();
         document.push(Annotation::Number {
             center: (30, 30), value: 1, color: [255, 0, 0, 255],
@@ -1318,6 +1344,8 @@ mod tests {
             bold: false,
             italic: false,
             font_family: TextFontFamily::SansSerif,
+            letter_spacing: 0,
+            alignment: TextAlignment::Left,
         }).is_err());
         assert_eq!(document.operations(), before);
         assert!(document.can_redo());
