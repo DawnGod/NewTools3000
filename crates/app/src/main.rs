@@ -61,7 +61,7 @@ impl AppPage {
             Self::Clipboard => "管理本机文本历史：复制、固定或删除记录。监听默认关闭，可在设置中主动启用。",
             Self::Capture => "支持主显示器全屏、坐标区域、多显示器拖拽选区和应用窗口截图；多平台指针路由仍需实机验收。标注编辑器已接入五种绘图工具、文字输入法输入、鼠标光标定位与拖拽选区、已放置文字的列表选择/内容和属性修改/点击移动、8 种颜色预设、字号与换行宽度调节、撤销/重做和后台导出；完整字体属性面板及多平台验收仍在开发。",
             Self::Ocr => "使用本地 PP-OCRv6 small 模型识别最近截图；支持后台进度/取消、逐条或全部复制、TXT/JSON 导出，以及对单个文本区域裁剪后重新识别。图片和文本不会上传。",
-            Self::Input => "管理文本扩展规则。支持普通缩写、自定义前缀、应用范围与结束条件；当前提供规则管理和匹配核心，系统级自动输入适配仍在开发。",
+            Self::Input => "管理文本扩展规则与手动模板。支持搜索模板、逐字段编辑名称/触发词/展开内容/应用范围，保存时完整校验；系统级自动输入适配仍在开发。",
             Self::Downloads => "下载引擎仍在评估阶段，尚未接入 FluxDown。",
             Self::Settings => "修改应用偏好并立即保存到 Core 配置存储。",
         }
@@ -1942,7 +1942,11 @@ impl RootView {
         self.input_rules = candidate;
         self.input_field_editing = None;
         self.restore_input_rule_field_text_state();
-        self.input_status = "规则字段已保存。".to_owned();
+        self.input_status = if self.input_rule_store.is_some() {
+            "规则字段已保存到本机配置。".to_owned()
+        } else {
+            "规则字段已更新，但配置目录不可用；本次运行结束后不会保留。".to_owned()
+        };
     }
 
     fn cancel_input_rule_field_edit(&mut self) {
