@@ -364,6 +364,10 @@ pub fn render_template(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextReplacement {
     pub rule_id: String,
+    /// Focus identity captured when the trigger was matched. The native adapter
+    /// must compare this with the live focus again immediately before editing.
+    pub application_id: Option<String>,
+    pub control_id: Option<String>,
     /// UTF-8 bytes immediately before the cursor to replace. The platform adapter
     /// must translate this to its native text-range unit (often UTF-16 code units).
     pub delete_before_cursor_bytes: usize,
@@ -500,7 +504,12 @@ impl InputSession {
             self.buffer.clear();
             self.last_focus = Some(focus);
         }
-        self.committed_text(text, rules, Some(application_id))
+        let mut replacements = self.committed_text(text, rules, Some(application_id));
+        for replacement in &mut replacements {
+            replacement.application_id = Some(application_id.to_owned());
+            replacement.control_id = Some(control_id.to_owned());
+        }
+        replacements
     }
 
     /// Process text that has already been committed by the platform text-input
@@ -522,6 +531,8 @@ impl InputSession {
                     self.buffer.truncate(keep);
                     replacements.push(TextReplacement {
                         rule_id: found.rule_id,
+                        application_id: application.map(str::to_owned),
+                        control_id: None,
                         delete_before_cursor_bytes: found.consumed_bytes,
                         insert_text: found.replacement,
                     });
@@ -534,6 +545,8 @@ impl InputSession {
                     self.buffer.truncate(keep);
                     replacements.push(TextReplacement {
                         rule_id: found.rule_id,
+                        application_id: application.map(str::to_owned),
+                        control_id: None,
                         delete_before_cursor_bytes: found.consumed_bytes,
                         insert_text: found.replacement,
                     });
@@ -931,6 +944,22 @@ mod tests {
         session.committed_text_with_context("myem", &rules, &context);
         session.handle_event_with_context(InputEvent::SystemSuspended, &rules, &context);
         assert!(session.buffered_text().is_empty());
+    }
+
+    #[test]
+    fn replacement_is_bound_to_the_verified_focus_snapshot() {
+        let rules = RuleSet { rules: vec![rule("mail", "myemail", TriggerMode::Abbreviation)] };
+        let context = InputContext {
+            application_id: Some("editor.exe".into()),
+            control_id: Some("field-a".into()),
+            is_secure: false,
+            is_supported: true,
+        };
+        let mut session = InputSession::new();
+        let replacements = session.committed_text_with_context("myemail ", &rules, &context);
+        assert_eq!(replacements.len(), 1);
+        assert_eq!(replacements[0].application_id.as_deref(), Some("editor.exe"));
+        assert_eq!(replacements[0].control_id.as_deref(), Some("field-a"));
     }
 
     #[test]
