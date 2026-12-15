@@ -57,9 +57,16 @@ pub fn parse_hotkey(value: &str) -> Option<ParsedHotkey> {
     const ALT: u8 = 2;
     const SHIFT: u8 = 4;
     const WIN: u8 = 8;
+    if value.len() > 64 {
+        return None;
+    }
+    let parts: Vec<&str> = value.split('+').map(str::trim).collect();
+    if parts.len() < 2 || parts.iter().any(|part| part.is_empty()) {
+        return None;
+    }
     let mut modifiers = 0u8;
     let mut key: Option<String> = None;
-    for part in value.split('+').map(str::trim).filter(|part| !part.is_empty()) {
+    for part in parts {
         let upper = part.to_ascii_uppercase();
         let bit = match upper.as_str() {
             "CTRL" | "CONTROL" => Some(CTRL),
@@ -846,6 +853,9 @@ mod tests {
         assert!(parse_hotkey("Ctrl+Ctrl+M").is_none());
         assert!(parse_hotkey("Ctrl+M+N").is_none());
         assert!(parse_hotkey("Ctrl+Unknown").is_none());
+        assert!(parse_hotkey("Ctrl++M").is_none());
+        assert!(parse_hotkey("Ctrl+M+").is_none());
+        assert!(parse_hotkey("Ctrl+Shift+M".repeat(8).as_str()).is_none());
     }
 
     #[test]
