@@ -6,7 +6,7 @@ use gpui_platform::application;
 use newtools_capture::annotation::{Annotation, AnnotationCanvasTransform, AnnotationDocument, AnnotationEditor, AnnotationTool, TextAlignment, TextEmphasis, TextFontFamily};
 use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, stitch_vertical_capture_files, DesktopPoint, DesktopSelectionSession, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
 use newtools_clipboard::{ClipboardCaptureOptions, ClipboardEntry, ClipboardGroup, ClipboardStore, get_clipboard_text, set_clipboard_text, watch_clipboard_with_options_and_callback};
-use newtools_download::{DownloadManager, DownloadRecord, DownloadStatus, spawn_download};
+use newtools_download::{DownloadManager, DownloadRecord, DownloadStatus, spawn_download_with_speed_limit};
 use newtools_ocr::{OcrDocument, OcrModelBundleManifest, OcrModelFiles, OcrTask, PP_OCR_V6_SMALL_MODEL_ID, PP_OCR_V6_SMALL_MODEL_VERSION, download_and_install_model_bundle_with_manager, spawn_ocr_file, spawn_ocr_region_file};
 use newtools_input::{RuleSet, RuleStore, TemplateContext, TextRule, TriggerEnd, TriggerMode, render_template};
 use newtools_input::platform::SystemInputAdapter;
@@ -2781,7 +2781,9 @@ impl RootView {
             self.download_status = "下载数据库不可用".to_owned();
             return;
         };
-        let task = spawn_download(&self.runtime, manager, id);
+        let speed_limit = (self.config.download_speed_limit_kib > 0)
+            .then_some(self.config.download_speed_limit_kib as u64 * 1024);
+        let task = spawn_download_with_speed_limit(&self.runtime, manager, id, speed_limit);
         self.download_tasks.retain(|(_, task)| !task.is_finished());
         self.download_tasks.push((id, task));
         self.download_status = format!("已启动下载任务 #{id}");
@@ -4165,6 +4167,16 @@ impl Render for RootView {
                                         .child(format!("系统通知：{}", if self.config.show_system_notifications { "开启" } else { "关闭" }))
                                         .child(self.setting_button("切换系统通知".to_owned(), "setting-notifications", cx, |config| {
                                             config.show_system_notifications = !config.show_system_notifications;
+                                        }))
+                                        .child(format!("下载限速：{}", if self.config.download_speed_limit_kib == 0 { "不限速".to_owned() } else { format!("{} KiB/s", self.config.download_speed_limit_kib) }))
+                                        .child(self.setting_button("切换下载限速（不限速 / 512 / 1024 / 2048 / 4096 KiB/s）".to_owned(), "setting-download-speed-limit", cx, |config| {
+                                            config.download_speed_limit_kib = match config.download_speed_limit_kib {
+                                                0 => 512,
+                                                512 => 1024,
+                                                1024 => 2048,
+                                                2048 => 4096,
+                                                _ => 0,
+                                            };
                                         }))
                                         .child(format!("系统级输入功能：{}", if self.config.input_expansion_enabled { "开启" } else { "关闭" }))
                                         .child(div().id("toggle-input-expansion").px_3().py_2().rounded_md().bg(accent)
