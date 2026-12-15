@@ -190,6 +190,18 @@ fn validate_windows_device_name(value: &str) -> Result<()> {
     Ok(())
 }
 
+/// Require an existing path component to be a real directory without mutating it.
+fn require_real_directory(path: &Path, label: &str) -> Result<()> {
+    let metadata = fs::symlink_metadata(path)
+        .with_context(|| format!("{label} is missing: {}", path.display()))?;
+    ensure!(
+        metadata.file_type().is_dir(),
+        "{label} must be a real directory, not a symlink or special file: {}",
+        path.display()
+    );
+    Ok(())
+}
+
 /// Ensure a model path component is a real directory rather than a symlink.
 fn ensure_real_directory(path: &Path, label: &str) -> Result<()> {
     match fs::symlink_metadata(path) {
@@ -232,7 +244,7 @@ pub fn verify_model_bundle(
 ) -> Result<OcrModelFiles> {
     manifest.validate()?;
     let model_directory = model_root.as_ref().join(&manifest.id);
-    ensure_real_directory(&model_directory, "OCR model identity directory")?;
+    require_real_directory(&model_directory, "OCR model identity directory")?;
     let directory = manifest.install_directory(model_root);
     let directory_metadata = fs::symlink_metadata(&directory).with_context(|| {
         format!("OCR model bundle is not installed: {}", directory.display())
@@ -493,6 +505,14 @@ mod tests {
         value = manifest();
         value.version = "1.0.0.".into();
         assert!(value.validate().is_err());
+    }
+
+    #[test]
+    fn verification_of_missing_bundle_does_not_create_directories() {
+        let directory = tempfile::tempdir().unwrap();
+        let value = manifest();
+        assert!(verify_model_bundle(&value, directory.path()).is_err());
+        assert!(!directory.path().join(&value.id).exists());
     }
 
     #[test]
