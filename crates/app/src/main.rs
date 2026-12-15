@@ -1664,6 +1664,60 @@ impl RootView {
         self.action_tasks.push(task);
     }
 
+    fn copy_ocr_region(&mut self, index: usize) {
+        let Some(region) = self.ocr_document.as_ref().and_then(|document| document.regions.get(index)) else { return; };
+        let text = region.text.clone();
+        let task = self.runtime.spawn("ocr-copy-region", move |context| {
+            let message = match set_clipboard_text(&text) {
+                Ok(()) => "ocr-copy-success:已复制当前文本区域".to_owned(),
+                Err(error) => format!("ocr-copy-error:{error}"),
+            };
+            context.report_progress(1.0, message);
+        });
+        self.action_tasks.push(task);
+    }
+
+    fn export_ocr_text(&mut self) {
+        let Some(document) = self.ocr_document.as_ref() else { return; };
+        let Some(source) = self.latest_capture_path.as_ref() else {
+            self.ocr_status = "找不到本次识别对应的图片路径。".to_owned();
+            return;
+        };
+        let text = document.regions.iter().map(|region| region.text.as_str()).collect::<Vec<_>>().join("\n");
+        if text.trim().is_empty() {
+            self.ocr_status = "没有可导出的识别文本。".to_owned();
+            return;
+        }
+        let source = source.to_path_buf();
+        let task = self.runtime.spawn("ocr-export", move |context| {
+            let result = (|| -> anyhow::Result<PathBuf> {
+                use std::io::Write;
+                let stem = source.file_stem().and_then(|value| value.to_str()).unwrap_or("ocr-result");
+                let parent = source.parent().unwrap_or_else(|| std::path::Path::new("."));
+                for suffix in 1_u32..=10_000 {
+                    let name = if suffix == 1 { format!("{stem}.ocr.txt") } else { format!("{stem}.ocr-{suffix}.txt") };
+                    let path = parent.join(name);
+                    match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                        Ok(mut file) => {
+                            file.write_all(text.as_bytes())?;
+                            file.sync_all()?;
+                            return Ok(path);
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                anyhow::bail!("无法为 OCR 导出结果分配不冲突的文件名");
+            })();
+            let message = match result {
+                Ok(path) => format!("ocr-export-success:{}", path.display()),
+                Err(error) => format!("ocr-export-error:{error}"),
+            };
+            context.report_progress(1.0, message);
+        });
+        self.action_tasks.push(task);
+    }
+
     fn run_clipboard_action(&mut self, action: ClipboardAction) {
         let Some(path) = self.clipboard_database_path.clone() else {
             self.clipboard_status = "剪贴板数据库路径不可用".to_owned();
@@ -2475,12 +2529,20 @@ impl Render for RootView {
                                             let document = self.ocr_document.as_ref().expect("checked above");
                                             panel_content
                                                 .child(format!("识别完成：{}×{}，{} 条文本", document.image_width, document.image_height, document.regions.len()))
-                                                .child(div().id("ocr-copy-all").px_3().py_2().rounded_md().bg(panel_border).child("复制全部文本")
-                                                    .on_click(cx.listener(|this, _, _, cx| { this.copy_ocr_text(); cx.notify(); })))
-                                                .children(document.regions.iter().map(|region| {
+                                                .child(
+                                                    div().flex().flex_wrap().gap_2()
+                                                        .child(div().id("ocr-copy-all").px_3().py_2().rounded_md().bg(panel_border).child("复制全部文本")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.copy_ocr_text(); cx.notify(); })))
+                                                        .child(div().id("ocr-export-text").px_3().py_2().rounded_md().bg(panel_border).child("导出 TXT")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.export_ocr_text(); cx.notify(); })))
+                                                )
+                                                .children(document.regions.iter().enumerate().map(|(index, region)| {
                                                     div().p_3().rounded_md().bg(panel_border).gap_1()
                                                         .child(region.text.clone())
-                                                        .child(div().text_xs().text_color(muted).child(format!("置信度 {:.1}% · x:{} y:{} · {}×{}", region.confidence * 100.0, region.bounds.x, region.bounds.y, region.bounds.width, region.bounds.height)))
+                                                        .child(div().flex().items_center().justify_between()
+                                                            .child(div().text_xs().text_color(muted).child(format!("置信度 {:.1}% · x:{} y:{} · {}×{}", region.confidence * 100.0, region.bounds.x, region.bounds.y, region.bounds.width, region.bounds.height)))
+                                                            .child(div().id(format!("ocr-copy-region-{index}")).px_2().py_1().rounded_md().bg(panel).child("复制此条")
+                                                                .on_click(cx.listener(move |this, _, _, cx| { this.copy_ocr_region(index); cx.notify(); }))))
                                                 }))
                                         })
                                 )
@@ -2855,6 +2917,9 @@ fn main() {
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("ocr-copy-") => {
                                         view.ocr_status = message.trim_start_matches("ocr-copy-").to_owned();
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("ocr-export-") => {
+                                        view.ocr_status = message.trim_start_matches("ocr-export-").to_owned();
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("clipboard-action:") => {
                                         let status = message.trim_start_matches("clipboard-action:");
