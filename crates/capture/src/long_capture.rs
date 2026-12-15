@@ -19,10 +19,15 @@ pub fn stitch_vertical_images(frames: &[RgbaImage]) -> Result<RgbaImage> {
     if frames.len() > 200 {
         bail!("长截图最多支持 200 帧");
     }
-    if first.width() == 0 || first.height() == 0 {
-        bail!("长截图帧尺寸无效");
+    if first.width() < 32 || first.height() < 32 {
+        bail!("长截图帧尺寸至少需要 32×32 像素");
     }
     let width = first.width();
+    let first_bytes = u64::from(width).checked_mul(u64::from(first.height()))
+        .and_then(|pixels| pixels.checked_mul(4)).context("首帧尺寸溢出")?;
+    if first_bytes > MAX_OUTPUT_BYTES {
+        bail!("首帧超过 512 MiB 安全上限");
+    }
     let mut output = first.clone();
 
     for (index, frame) in frames.iter().enumerate().skip(1) {
