@@ -327,51 +327,25 @@ async fn run_wayland_portal(
                     continue;
                 }
 
-                let session = portal
-                    .create_session(CreateSessionOptions::default())
-                    .await
-                    .map_err(|error| format!("创建 Wayland 全局快捷键会话失败：{error}"))?;
-
-                let mut id_to_chord = HashMap::new();
-                let mut shortcuts = Vec::new();
-                for (chord, (id, description)) in &desired {
-                    let trigger = portal_preferred_trigger(chord);
-                    shortcuts.push(
-                        NewShortcut::new(id.clone(), description.clone())
-                            .preferred_trigger(trigger.as_deref()),
-                    );
-                    id_to_chord.insert(id.clone(), chord.clone());
-                }
-
-                let request = portal
-                    .bind_shortcuts(
-                        &session,
-                        &shortcuts,
-                        None,
-                        BindShortcutsOptions::default(),
-                    )
-                    .await
-                    .map_err(|error| format!("请求 Wayland 注册全局快捷键失败：{error}"))?;
-                let response = request
-                    .response()
-                    .map_err(|error| format!("Wayland 全局快捷键绑定未获批准：{error}"))?;
-
-                let accepted = response
-                    .shortcuts()
-                    .iter()
-                    .map(|shortcut| shortcut.id().to_owned())
-                    .collect::<HashSet<_>>();
-                id_to_chord.retain(|id, _| accepted.contains(id));
-                active_shortcuts = id_to_chord;
-                let count = active_shortcuts.len();
-                current_session = Some(session);
-
-                if let Ok(mut status) = state.hotkey_status.write() {
-                    *status = if count == 0 {
-                        "Portal 未授予任何快捷键；可在桌面快捷键设置中重新配置".to_owned()
-                    } else {
-                        format!("Wayland Portal 已授权 {count} 个全局快捷键")
-                    };
+                match bind_wayland_shortcuts(&portal, desired).await {
+                    Ok((session, shortcuts)) => {
+                        active_shortcuts = shortcuts;
+                        let count = active_shortcuts.len();
+                        current_session = Some(session);
+                        if let Ok(mut status) = state.hotkey_status.write() {
+                            *status = if count == 0 {
+                                "Portal 未授予任何快捷键；可在桌面快捷键设置中重新配置".to_owned()
+                            } else {
+                                format!("Wayland Portal 已授权 {count} 个全局快捷键")
+                            };
+                        }
+                    }
+                    Err(error) => {
+                        current_fingerprint.clear();
+                        if let Ok(mut status) = state.hotkey_status.write() {
+                            *status = error;
+                        }
+                    }
                 }
             }
         }
@@ -383,6 +357,59 @@ async fn run_wayland_portal(
     state.enabled.store(false, Ordering::SeqCst);
     active_shortcuts.clear();
     Ok(())
+}
+
+async fn bind_wayland_shortcuts(
+    portal: &GlobalShortcuts,
+    desired: HashMap<String, (String, String)>,
+) -> Result<(ashpd::desktop::Session<GlobalShortcuts>, HashMap<String, String>), String> {
+    let session = portal
+        .create_session(CreateSessionOptions::default())
+        .await
+        .map_err(|error| format!("创建 Wayland 全局快捷键会话失败：{error}"))?;
+
+    let result = async {
+        let mut id_to_chord = HashMap::new();
+        let mut shortcuts = Vec::new();
+        for (chord, (id, description)) in &desired {
+            let trigger = portal_preferred_trigger(chord);
+            shortcuts.push(
+                NewShortcut::new(id.clone(), description.clone())
+                    .preferred_trigger(trigger.as_deref()),
+            );
+            id_to_chord.insert(id.clone(), chord.clone());
+        }
+
+        let request = portal
+            .bind_shortcuts(
+                &session,
+                &shortcuts,
+                None,
+                BindShortcutsOptions::default(),
+            )
+            .await
+            .map_err(|error| format!("请求 Wayland 注册全局快捷键失败：{error}"))?;
+        let response = request
+            .response()
+            .map_err(|error| format!("Wayland 全局快捷键绑定未获批准：{error}"))?;
+
+        let accepted = response
+            .shortcuts()
+            .iter()
+            .map(|shortcut| shortcut.id().to_owned())
+            .collect::<HashSet<_>>();
+        id_to_chord.retain(|id, _| accepted.contains(id));
+        Ok::<_, String>(id_to_chord)
+    }
+    .await;
+
+    match result {
+        Ok(shortcuts) => Ok((session, shortcuts)),
+        Err(error) => {
+            let _ = session.close().await;
+            Err(error)
+        }
+    }
 }
 
 fn portal_shortcut_id(chord: &str) -> String {
