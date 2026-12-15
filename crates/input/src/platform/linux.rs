@@ -88,6 +88,12 @@ impl SystemInputAdapter {
             return Err(message);
         }
 
+        App::list().map_err(|error| {
+            format!(
+                "无法连接 Linux AT-SPI2 辅助功能总线：{error}。请确认桌面会话已启动 AT-SPI2 服务。"
+            )
+        })?;
+
         let state = self.state.clone();
         let (stop_tx, stop_rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
