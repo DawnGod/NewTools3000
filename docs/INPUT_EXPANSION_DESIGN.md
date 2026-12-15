@@ -10,8 +10,9 @@ The input enhancement module provides local text expansion and template insertio
 2. IME composition updates are ignored; only composition commit is forwarded.
 3. The adapter sends platform-neutral `InputEvent` values to `InputSession`.
 4. `InputSession` maintains a bounded per-focus text buffer and asks `RuleSet` for an exact suffix match.
-5. A `TextReplacement` is returned to the adapter. The adapter translates the UTF-8 byte count to the native text-range unit and applies the replacement.
-6. Focus changes, disabled state, and IME composition start clear the buffer so partial triggers cannot leak between fields.
+5. The adapter-facing event API requires a verified `InputContext`. Unknown focus, unsupported controls, and secure fields clear the session and refuse expansion.
+6. A `TextReplacement` is returned to the adapter. The adapter translates the UTF-8 byte count to the native text-range unit (the core provides a checked UTF-8-suffix-to-UTF-16 conversion helper) and applies the replacement.
+7. Focus changes, disabled state, and IME composition start clear the buffer so partial triggers cannot leak between fields.
 
 The core does not install hooks, inspect windows, or write into other applications. Platform adapters own those operations and must be independently opt-in.
 
@@ -54,5 +55,5 @@ Implemented in `newtools-input`:
 
 Not yet implemented:
 - Native platform adapters, permission UX, secure-field detection, and per-application identity providers.
-- The GPUI page provides basic rule actions, an advanced validated JSON editor, and file-picker-based JSON import/export. A field-by-field form remains a usability improvement.
+- The GPUI page provides basic rule actions, an advanced validated JSON editor, and file-picker-based JSON import/export. A field-by-field form remains a usability improvement. Import files are size-limited and validated before replacing active rules; exports use a temporary file before final placement.
 - Hotkey selector and manual snippet picker.
