@@ -803,7 +803,6 @@ impl AnnotationEditor {
             bold: emphasis.bold, italic: emphasis.italic, font_family: emphasis.font_family,
             letter_spacing: emphasis.letter_spacing,
             alignment: emphasis.alignment,
-            letter_spacing: emphasis.letter_spacing, alignment: emphasis.alignment,
         })
     }
 
@@ -833,7 +832,6 @@ impl AnnotationEditor {
             max_width, color: *color, bold: *bold, italic: *italic, font_family: *font_family,
             letter_spacing: *letter_spacing,
             alignment: *alignment,
-            letter_spacing: *letter_spacing, alignment: *alignment,
         })
     }
 
