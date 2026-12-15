@@ -2998,7 +2998,8 @@ fn main() {
                                                         if let Some(existing) = view.ocr_document.as_mut() {
                                                             if target < existing.regions.len() {
                                                                 let replacement_count = document.regions.len();
-                                                                existing.regions.splice(target..=target, document.regions.drain(..));
+                                                                let replacement_regions = std::mem::take(&mut document.regions);
+                                                                existing.regions.splice(target..=target, replacement_regions);
                                                                 for (order, region) in existing.regions.iter_mut().enumerate() {
                                                                     region.order = order;
                                                                 }
