@@ -3090,7 +3090,7 @@ impl Render for RootView {
                                             panel_content.child(
                                                 div().mt_3().p_3().rounded_md().bg(background).border_1().border_color(panel_border).gap_2()
                                                     .child(format!("编辑：{label}"))
-                                                    .child(if matches!(self.input_field_editing, Some((_, InputRuleField::Applications | InputRuleField::ExcludedApplications))) {
+                                                    .child(if self.input_field_editing.as_ref().is_some_and(|(_, field)| matches!(field, InputRuleField::Applications | InputRuleField::ExcludedApplications)) {
                                                         "每行填写一个应用标识；留空表示不限制/不排除应用。".to_owned()
                                                     } else {
                                                         "修改后保存前会重新校验整条规则；如果保存失败，原规则保持不变。".to_owned()
