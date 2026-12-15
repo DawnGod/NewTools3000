@@ -338,8 +338,25 @@ impl ClipboardStore {
 
     fn attach_image_thumbnails(&self, entries: &mut [ClipboardEntry]) {
         for entry in entries.iter_mut().filter(|entry| entry.kind == ClipboardKind::Image) {
-            entry.thumbnail_path = self.ensure_image_thumbnail(entry.id).ok();
+            let path = self.preview_directory.join(format!("{}.png", entry.id));
+            entry.thumbnail_path = path.is_file().then_some(path);
         }
+    }
+
+    /// Generate missing thumbnails outside the GPUI render path. Existing
+    /// thumbnails are reused and malformed image records are skipped.
+    pub fn generate_image_thumbnails(&self, limit: usize) -> Result<usize> {
+        let mut statement = self.connection.prepare(
+            "SELECT id FROM clipboard_entries WHERE kind = 'image' ORDER BY captured_at DESC, id DESC LIMIT ?1",
+        )?;
+        let ids = statement.query_map([limit.min(MAX_HISTORY_ITEMS) as i64], |row| row.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(statement);
+        let mut generated = 0;
+        for id in ids {
+            if self.ensure_image_thumbnail(id).is_ok() { generated += 1; }
+        }
+        Ok(generated)
     }
 
     fn ensure_image_thumbnail(&self, id: i64) -> Result<PathBuf> {
@@ -741,6 +758,7 @@ mod tests {
         let (_directory, store) = test_store();
         let rgba = vec![255, 0, 0, 255, 0, 255, 0, 255];
         store.add_image(2, 1, &rgba).unwrap();
+        store.generate_image_thumbnails(10).unwrap();
         let entry = store.list(1).unwrap().remove(0);
         let thumbnail = entry.thumbnail_path.expect("image entries should expose a thumbnail");
         assert!(thumbnail.is_file());
