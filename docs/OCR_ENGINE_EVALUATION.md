@@ -49,7 +49,7 @@
 | `PP-OCRv6_small_det.mnn` | `https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/mnn/PP-OCRv6/det/PP-OCRv6_det_small.mnn` | `a41bcf051c24b67c46172005915f8b8f6a0272cb30b11bf9f16cca4231d21ee1` |
 | `PP-OCRv6_small_rec.mnn` | `https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/mnn/PP-OCRv6/rec/PP-OCRv6_rec_small.mnn` | `3ed704bdc5495002225237444384437617777bd962fa048d5d09d1444b98564b` |
 
-RapidOCR 的 `MODEL_LICENSES.md` 将其授权声明限定在该文件第 6 节明确列出的模型制品；当前列出的 PP-OCRv6 small 项是 v3.9.2 ONNX 文件，并未列出本项目使用的 v3.10.0 MNN 转换文件。因此不能把该声明直接解释为已覆盖本项目的 MNN 文件。上游 PaddleOCR 项目和官方 PP-OCRv6 模型卡标注 Apache-2.0，可作为底层模型权利依据，但 MNN 转换产物的转换来源、对应模型卡及再分发依据仍须单独留档。该声明也不覆盖识别字典等非模型资源；字典必须独立核实授权与来源，不能套用模型权重的许可结论。
+已进一步核对 RapidOCR 的授权声明历史：v3.10.0 标签内的旧版 `MODEL_LICENSES.md` 只覆盖当时第 6 节列出的制品，不能单独作为 MNN 文件的授权依据；但 RapidOCR 后续在提交 `1b9573d0ed566141a4158226094b3be934bd4a9c`（2026-11-11，`docs: update model license`）更新了官方 `MODEL_LICENSES.md`，明确声明 `default_models.yaml` 中登记的全部模型、全部版本和推理格式（包括 MNN）均为 Apache-2.0。v3.10.0 的 `default_models.yaml` 确实登记了本项目使用的 PP-OCRv6 small MNN 检测/识别文件及对应 SHA-256，因此按该后续官方授权声明，这两个模型权重属于其覆盖范围。该声明明确排除 `dict_url` 字典资源；字典仍需独立核实授权与来源，不能套用模型权重的许可结论。
 
 **字典资产已找到固定候选，但发布许可仍需单独确认：**
 
@@ -120,4 +120,9 @@ The installer continues to verify each downloaded stream against the manifest's 
 
 ### License scope correction (2026-12-15)
 
-A closer reading of RapidOCR's `python/MODEL_LICENSES.md` shows that its redistribution notice is expressly scoped to the artifacts enumerated in Section 6. The PP-OCRv6 small entries there are v3.9.2 ONNX artifacts; the notice does not enumerate the v3.10.0 MNN files currently referenced by this integration. Do not describe those MNN files as directly covered by that notice. PaddleOCR's project license and the official PP-OCRv6 model cards identify the underlying model family as Apache-2.0, but the precise MNN conversion provenance and redistribution basis must be documented separately. The charset remains a separate resource with its own authorization review.
+The v3.10.0 tag contains an older `MODEL_LICENSES.md` revision whose Section 6 list does not enumerate the v3.10.0 MNN files. However, RapidOCR subsequently published an updated official notice at commit `1b9573d0ed566141a4158226094b3be934bd4a9c` (2026-11-11, `docs: update model license`). That notice explicitly covers every model in `rapidocr/default_models.yaml`, across all versions and inference formats, including MNN. The v3.10.0 registry contains the PP-OCRv6 small MNN detector and recognizer with the exact SHA-256 values recorded above, so the later official notice covers these two model artifacts under Apache-2.0. The notice explicitly excludes `dict_url` resources; the charset remains a separate resource with its own authorization review.
+
+
+License evidence links:
+- [RapidOCR model license notice, immutable commit 1b9573d0](https://github.com/RapidAI/RapidOCR/blob/1b9573d0ed566141a4158226094b3be934bd4a9c/python/MODEL_LICENSES.md)
+- [RapidOCR v3.10.0 model registry](https://github.com/RapidAI/RapidOCR/blob/v3.10.0/python/rapidocr/default_models.yaml)
