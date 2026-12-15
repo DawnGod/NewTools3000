@@ -282,7 +282,7 @@ fn process_text_edit_event(sender: &UIElement, state: &Arc<SharedState>) {
         Ok(value) => value,
         Err(_) => { state.reset(); return; }
     };
-    let mut prefix_range = document_range.clone();
+    let prefix_range = document_range.clone();
     if prefix_range.move_endpoint_by_range(
         TextPatternRangeEndpoint::End,
         &caret_range,
@@ -426,7 +426,7 @@ fn restore_caret(
     let character_offset = updated_document[..caret_byte].chars().count() as i32;
     let total_characters = updated_document.chars().count() as i32;
     let remaining = total_characters.saturating_sub(character_offset);
-    let Ok(mut caret) = text_pattern.get_document_range() else { return false; };
+    let Ok(caret) = text_pattern.get_document_range() else { return false; };
     if caret.move_endpoint_by_unit(TextPatternRangeEndpoint::End, TextUnit::Character, -remaining).is_err() {
         return false;
     }
