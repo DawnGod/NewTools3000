@@ -1,0 +1,280 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TriggerMode {
+    Abbreviation,
+    Prefix,
+    Hotkey,
+    Manual,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TriggerEnd {
+    SpaceOrEnter,
+    SpaceEnterOrPunctuation,
+    Tab,
+    Immediate,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextRule {
+    pub id: String,
+    pub name: String,
+    pub trigger: String,
+    pub replacement: String,
+    pub mode: TriggerMode,
+    pub end: TriggerEnd,
+    pub enabled: bool,
+    /// Empty means all applications; otherwise entries are executable/app identifiers.
+    #[serde(default)]
+    pub applications: Vec<String>,
+    /// Applications in this list are excluded even when applications is empty.
+    #[serde(default)]
+    pub excluded_applications: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RuleError {
+    EmptyId,
+    EmptyName,
+    EmptyTrigger,
+    EmptyReplacement,
+    DuplicateId(String),
+    ConflictingTrigger { first: String, second: String, trigger: String },
+    PrefixMustBeNonEmpty(String),
+    HotkeyMustHaveNoTextTrigger(String),
+    ManualMustHaveNoTextTrigger(String),
+}
+
+impl std::fmt::Display for RuleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EmptyId => write!(f, "规则 ID 不能为空"),
+            Self::EmptyName => write!(f, "规则名称不能为空"),
+            Self::EmptyTrigger => write!(f, "触发内容不能为空"),
+            Self::EmptyReplacement => write!(f, "展开内容不能为空"),
+            Self::DuplicateId(id) => write!(f, "规则 ID 重复：{id}"),
+            Self::ConflictingTrigger { first, second, trigger } =>
+                write!(f, "触发内容“{trigger}”与规则“{first}”和“{second}”冲突"),
+            Self::PrefixMustBeNonEmpty(id) => write!(f, "前缀触发规则 {id} 必须配置前缀"),
+            Self::HotkeyMustHaveNoTextTrigger(id) => write!(f, "快捷键规则 {id} 不应配置文本触发词"),
+            Self::ManualMustHaveNoTextTrigger(id) => write!(f, "手动规则 {id} 不应配置文本触发词"),
+        }
+    }
+}
+impl std::error::Error for RuleError {}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExpansionMatch {
+    pub rule_id: String,
+    pub replacement: String,
+    /// Number of UTF-8 bytes to remove from the end of the input buffer.
+    pub consumed_bytes: usize,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RuleSet {
+    pub rules: Vec<TextRule>,
+}
+
+impl RuleSet {
+    pub fn validate(&self) -> Result<(), RuleError> {
+        let mut ids = HashSet::new();
+        for rule in &self.rules {
+            if rule.id.trim().is_empty() { return Err(RuleError::EmptyId); }
+            if rule.name.trim().is_empty() { return Err(RuleError::EmptyName); }
+            if !ids.insert(rule.id.as_str()) { return Err(RuleError::DuplicateId(rule.id.clone())); }
+            match rule.mode {
+                TriggerMode::Abbreviation => {
+                    if rule.trigger.trim().is_empty() { return Err(RuleError::EmptyTrigger); }
+                }
+                TriggerMode::Prefix => {
+                    if rule.trigger.trim().is_empty() { return Err(RuleError::PrefixMustBeNonEmpty(rule.id.clone())); }
+                }
+                TriggerMode::Hotkey => {
+                    if !rule.trigger.trim().is_empty() { return Err(RuleError::HotkeyMustHaveNoTextTrigger(rule.id.clone())); }
+                }
+                TriggerMode::Manual => {
+                    if !rule.trigger.trim().is_empty() { return Err(RuleError::ManualMustHaveNoTextTrigger(rule.id.clone())); }
+                }
+            }
+            if rule.replacement.is_empty() { return Err(RuleError::EmptyReplacement); }
+        }
+
+        for (index, first) in self.rules.iter().enumerate() {
+            if !first.enabled || !matches!(first.mode, TriggerMode::Abbreviation | TriggerMode::Prefix) { continue; }
+            for second in self.rules.iter().skip(index + 1) {
+                if !second.enabled || first.mode != second.mode { continue; }
+                if scopes_overlap(first, second) && first.trigger == second.trigger {
+                    return Err(RuleError::ConflictingTrigger {
+                        first: first.name.clone(), second: second.name.clone(), trigger: first.trigger.clone()
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn match_text(
+        &self,
+        input: &str,
+        terminator: Option<char>,
+        application: Option<&str>,
+    ) -> Option<ExpansionMatch> {
+        let mut candidates: Vec<&TextRule> = self.rules.iter().filter(|rule| {
+            rule.enabled
+                && matches!(rule.mode, TriggerMode::Abbreviation | TriggerMode::Prefix)
+                && application_allowed(rule, application)
+                && end_matches(&rule.end, terminator)
+                && input.ends_with(&rule.trigger)
+        }).collect();
+
+        // Prefer the longest exact suffix; stable ordering makes equal-length matches deterministic.
+        candidates.sort_by(|a, b| b.trigger.len().cmp(&a.trigger.len()).then_with(|| a.id.cmp(&b.id)));
+        let rule = candidates.first()?;
+        Some(ExpansionMatch {
+            rule_id: rule.id.clone(),
+            replacement: rule.replacement.clone(),
+            consumed_bytes: rule.trigger.len(),
+        })
+    }
+
+    pub fn get(&self, id: &str) -> Option<&TextRule> {
+        self.rules.iter().find(|rule| rule.id == id)
+    }
+
+    pub fn upsert(&mut self, rule: TextRule) -> Result<(), RuleError> {
+        let mut candidate = self.clone();
+        if let Some(index) = candidate.rules.iter().position(|existing| existing.id == rule.id) {
+            candidate.rules[index] = rule;
+        } else {
+            candidate.rules.push(rule);
+        }
+        candidate.validate()?;
+        *self = candidate;
+        Ok(())
+    }
+
+    pub fn remove(&mut self, id: &str) -> bool {
+        let previous = self.rules.len();
+        self.rules.retain(|rule| rule.id != id);
+        previous != self.rules.len()
+    }
+}
+
+fn scopes_overlap(a: &TextRule, b: &TextRule) -> bool {
+    let a_includes_all = a.applications.is_empty();
+    let b_includes_all = b.applications.is_empty();
+    if a_includes_all && b_includes_all { return true; }
+    if a_includes_all {
+        return b.applications.iter().any(|app| !a.excluded_applications.contains(app));
+    }
+    if b_includes_all {
+        return a.applications.iter().any(|app| !b.excluded_applications.contains(app));
+    }
+    a.applications.iter().any(|app| b.applications.contains(app)
+        && !a.excluded_applications.contains(app) && !b.excluded_applications.contains(app))
+}
+
+fn application_allowed(rule: &TextRule, application: Option<&str>) -> bool {
+    let Some(application) = application else {
+        return rule.applications.is_empty();
+    };
+    if rule.excluded_applications.iter().any(|item| item.eq_ignore_ascii_case(application)) {
+        return false;
+    }
+    rule.applications.is_empty()
+        || rule.applications.iter().any(|item| item.eq_ignore_ascii_case(application))
+}
+
+fn end_matches(end: &TriggerEnd, terminator: Option<char>) -> bool {
+    match end {
+        TriggerEnd::Immediate => true,
+        TriggerEnd::SpaceOrEnter => matches!(terminator, Some(' ' | '\n' | '\r')),
+        TriggerEnd::SpaceEnterOrPunctuation => terminator.is_some_and(|ch| ch.is_whitespace() || ch.is_ascii_punctuation()),
+        TriggerEnd::Tab => terminator == Some('\t'),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(id: &str, trigger: &str, mode: TriggerMode) -> TextRule {
+        TextRule {
+            id: id.into(), name: id.into(), trigger: trigger.into(), replacement: format!("expanded:{id}"),
+            mode, end: TriggerEnd::SpaceOrEnter, enabled: true, applications: vec![], excluded_applications: vec![],
+        }
+    }
+
+    #[test]
+    fn abbreviation_requires_explicit_terminator() {
+        let set = RuleSet { rules: vec![rule("email", "myemail", TriggerMode::Abbreviation)] };
+        assert!(set.match_text("hello myemail", None, None).is_none());
+        let found = set.match_text("hello myemail", Some(' '), None).unwrap();
+        assert_eq!(found.replacement, "expanded:email");
+        assert_eq!(found.consumed_bytes, 7);
+    }
+
+    #[test]
+    fn prefix_is_user_configurable_not_hard_coded() {
+        let set = RuleSet { rules: vec![rule("one", ";;mail", TriggerMode::Prefix)] };
+        assert!(set.match_text(";;mail", Some('\n'), None).is_some());
+        assert!(set.match_text("/mail", Some('\n'), None).is_none());
+    }
+
+    #[test]
+    fn duplicate_triggers_in_overlapping_scope_are_rejected() {
+        let mut set = RuleSet { rules: vec![rule("a", "mail", TriggerMode::Abbreviation)] };
+        let mut duplicate = rule("b", "mail", TriggerMode::Abbreviation);
+        duplicate.name = "second".into();
+        assert!(matches!(set.upsert(duplicate), Err(RuleError::ConflictingTrigger { .. })));
+        assert_eq!(set.rules.len(), 1);
+    }
+
+    #[test]
+    fn same_trigger_is_allowed_for_disjoint_applications() {
+        let mut a = rule("a", "mail", TriggerMode::Abbreviation);
+        a.applications = vec!["editor.exe".into()];
+        let mut b = rule("b", "mail", TriggerMode::Abbreviation);
+        b.applications = vec!["terminal.exe".into()];
+        let set = RuleSet { rules: vec![a, b] };
+        assert!(set.validate().is_ok());
+        assert!(set.match_text("mail", Some(' '), Some("editor.exe")).is_some());
+        assert!(set.match_text("mail", Some(' '), Some("other.exe")).is_none());
+    }
+
+    #[test]
+    fn excluded_application_blocks_global_rule() {
+        let mut global = rule("a", "sig", TriggerMode::Abbreviation);
+        global.excluded_applications = vec!["game.exe".into()];
+        let set = RuleSet { rules: vec![global] };
+        assert!(set.match_text("sig", Some(' '), Some("game.exe")).is_none());
+        assert!(set.match_text("sig", Some(' '), Some("editor.exe")).is_some());
+    }
+
+    #[test]
+    fn disabled_rules_do_not_match_or_conflict() {
+        let mut a = rule("a", "x", TriggerMode::Abbreviation);
+        let mut b = rule("b", "x", TriggerMode::Abbreviation);
+        b.enabled = false;
+        let set = RuleSet { rules: vec![a.clone(), b] };
+        assert!(set.validate().is_ok());
+        a.enabled = false;
+        let set = RuleSet { rules: vec![a] };
+        assert!(set.match_text("x", Some(' '), None).is_none());
+    }
+
+    #[test]
+    fn longer_suffix_wins() {
+        let set = RuleSet { rules: vec![
+            rule("short", "mail", TriggerMode::Abbreviation),
+            rule("long", "workmail", TriggerMode::Abbreviation),
+        ]};
+        let found = set.match_text("workmail", Some(' '), None).unwrap();
+        assert_eq!(found.rule_id, "long");
+    }
+}
