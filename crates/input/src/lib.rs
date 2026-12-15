@@ -270,6 +270,16 @@ fn is_word_boundary(ch: char) -> bool {
         )
 }
 
+/// Convert a UTF-8 suffix byte count to the UTF-16 code-unit count expected
+/// by common native text APIs. Returns None for invalid or split-character ranges.
+pub fn utf8_suffix_bytes_to_utf16_units(text_before_cursor: &str, suffix_bytes: usize) -> Option<usize> {
+    let start = text_before_cursor.len().checked_sub(suffix_bytes)?;
+    if !text_before_cursor.is_char_boundary(start) {
+        return None;
+    }
+    Some(text_before_cursor[start..].encode_utf16().count())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextReplacement {
     pub rule_id: String,
@@ -343,6 +353,22 @@ impl InputSession {
     ) -> Vec<TextReplacement> {
         match event {
             InputEvent::CommittedText(text) => self.committed_text(&text, rules, application),
+            InputEvent::Backspace => { self.backspace(); Vec::new() }
+            InputEvent::FocusChanged => { self.focus_changed(); Vec::new() }
+            InputEvent::CompositionStarted => { self.composition_started(); Vec::new() }
+            InputEvent::SetEnabled(enabled) => { self.set_enabled(enabled); Vec::new() }
+        }
+    }
+
+    /// Adapter-facing event entry point. Committed text requires a verified focus context.
+    pub fn handle_event_with_context(
+        &mut self,
+        event: InputEvent,
+        rules: &RuleSet,
+        context: &InputContext,
+    ) -> Vec<TextReplacement> {
+        match event {
+            InputEvent::CommittedText(text) => self.committed_text_with_context(&text, rules, context),
             InputEvent::Backspace => { self.backspace(); Vec::new() }
             InputEvent::FocusChanged => { self.focus_changed(); Vec::new() }
             InputEvent::CompositionStarted => { self.composition_started(); Vec::new() }
@@ -753,6 +779,28 @@ mod tests {
         let unknown = InputContext::default();
         assert!(session.committed_text_with_context(" ", &rules, &unknown).is_empty());
         assert!(session.buffered_text().is_empty());
+    }
+
+    #[test]
+    fn utf8_suffix_range_converts_to_utf16_without_splitting_characters() {
+        assert_eq!(utf8_suffix_bytes_to_utf16_units("hello", 2), Some(2));
+        assert_eq!(utf8_suffix_bytes_to_utf16_units("A😀", 4), Some(2));
+        assert_eq!(utf8_suffix_bytes_to_utf16_units("A😀", 1), None);
+        assert_eq!(utf8_suffix_bytes_to_utf16_units("A", 2), None);
+    }
+
+    #[test]
+    fn adapter_event_api_requires_verified_focus_context() {
+        let rules = RuleSet { rules: vec![rule("mail", "myemail", TriggerMode::Abbreviation)] };
+        let mut session = InputSession::new();
+        let unsupported = InputContext::default();
+        assert!(session.handle_event_with_context(
+            InputEvent::CommittedText("myemail ".into()), &rules, &unsupported
+        ).is_empty());
+        let supported = InputContext { application_id: None, is_secure: false, is_supported: true };
+        assert_eq!(session.handle_event_with_context(
+            InputEvent::CommittedText("myemail ".into()), &rules, &supported
+        ).len(), 1);
     }
 
     #[test]
