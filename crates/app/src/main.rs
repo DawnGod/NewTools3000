@@ -6,7 +6,7 @@ use gpui_platform::application;
 use newtools_capture::annotation::{Annotation, AnnotationCanvasTransform, AnnotationDocument, AnnotationEditor, AnnotationTool, TextEmphasis, TextFontFamily};
 use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, DesktopPoint, DesktopSelectionSession, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
 use newtools_clipboard::{ClipboardEntry, ClipboardStore, set_clipboard_text, watch_clipboard_with_callback};
-use newtools_ocr::{OcrDocument, OcrModelFiles, OcrTask, PP_OCR_V6_SMALL_MODEL_ID, PP_OCR_V6_SMALL_MODEL_VERSION, spawn_ocr_file};
+use newtools_ocr::{OcrDocument, OcrModelFiles, OcrTask, PP_OCR_V6_SMALL_MODEL_ID, PP_OCR_V6_SMALL_MODEL_VERSION, spawn_ocr_file, spawn_ocr_region_file};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +103,7 @@ struct RootView {
     ocr_document: Option<OcrDocument>,
     ocr_task: Option<OcrTask>,
     ocr_task_id: Option<u64>,
+    ocr_region_target: Option<usize>,
 }
 
 #[derive(Default)]
@@ -1639,10 +1640,41 @@ impl RootView {
             return;
         }
         self.ocr_model_available = true;
+        self.ocr_region_target = None;
         self.ocr_document = None;
         self.ocr_progress = 0.0;
         self.ocr_status = "正在准备离线识别…".to_owned();
         let task = spawn_ocr_file(&self.runtime, models, image_path);
+        self.ocr_task_id = Some(task.id());
+        self.ocr_task = Some(task);
+    }
+
+    fn run_ocr_region(&mut self, index: usize) {
+        let Some(bounds) = self.ocr_document.as_ref()
+            .and_then(|document| document.regions.get(index))
+            .map(|region| region.bounds) else {
+            self.ocr_status = "该文本区域已不存在，请刷新识别结果。".to_owned();
+            return;
+        };
+        let Some(image_path) = self.latest_capture_path.as_ref().map(|path| path.to_path_buf()) else {
+            self.ocr_status = "找不到本次识别对应的原始图片。".to_owned();
+            return;
+        };
+        if self.ocr_task.as_ref().is_some_and(|task| !task.is_finished()) {
+            self.ocr_status = "当前已有 OCR 任务正在执行。".to_owned();
+            return;
+        }
+        let models = OcrModelFiles::pp_ocr_v6_small(&self.ocr_model_directory);
+        if let Err(error) = models.validate() {
+            self.ocr_model_available = false;
+            self.ocr_status = format!("模型未就绪：{error}");
+            return;
+        }
+        self.ocr_model_available = true;
+        self.ocr_region_target = Some(index);
+        self.ocr_progress = 0.0;
+        self.ocr_status = format!("正在重新识别第 {} 个文本区域…", index + 1);
+        let task = spawn_ocr_region_file(&self.runtime, models, image_path, bounds);
         self.ocr_task_id = Some(task.id());
         self.ocr_task = Some(task);
     }
@@ -2584,7 +2616,9 @@ impl Render for RootView {
                                                         .child(div().flex().items_center().justify_between()
                                                             .child(div().text_xs().text_color(muted).child(format!("置信度 {:.1}% · x:{} y:{} · {}×{}", region.confidence * 100.0, region.bounds.x, region.bounds.y, region.bounds.width, region.bounds.height)))
                                                             .child(div().id(format!("ocr-copy-region-{index}")).px_2().py_1().rounded_md().bg(panel).child("复制此条")
-                                                                .on_click(cx.listener(move |this, _, _, cx| { this.copy_ocr_region(index); cx.notify(); }))))
+                                                                .on_click(cx.listener(move |this, _, _, cx| { this.copy_ocr_region(index); cx.notify(); })))
+                                                            .child(div().id(format!("ocr-rerun-region-{index}")).px_2().py_1().rounded_md().bg(panel).child("重新识别")
+                                                                .on_click(cx.listener(move |this, _, _, cx| { this.run_ocr_region(index); cx.notify(); }))))
                                                 }))
                                         })
                                 )
@@ -2790,6 +2824,7 @@ fn main() {
                     ocr_document: None,
                     ocr_task: None,
                     ocr_task_id: None,
+                    ocr_region_target: None,
                 };
                 if view.config.clipboard_history_enabled {
                     view.start_clipboard_watch();
@@ -2944,9 +2979,24 @@ fn main() {
                                         view.ocr_progress = fraction;
                                         if let Some(payload) = message.strip_prefix("ocr-result:") {
                                             match serde_json::from_str::<OcrDocument>(payload) {
-                                                Ok(document) => {
-                                                    view.ocr_document = Some(document);
-                                                    view.ocr_status = "识别完成".to_owned();
+                                                Ok(mut document) => {
+                                                    if let Some(target) = view.ocr_region_target.take() {
+                                                        if let Some(existing) = view.ocr_document.as_mut() {
+                                                            if target < existing.regions.len() {
+                                                                existing.regions.splice(target..=target, document.regions.drain(..));
+                                                                for (order, region) in existing.regions.iter_mut().enumerate() {
+                                                                    region.order = order;
+                                                                }
+                                                                view.ocr_status = format!("第 {} 个区域已重新识别，替换为 {} 条文本", target + 1,
+                                                                    existing.regions.len().saturating_sub(1));
+                                                            } else {
+                                                                view.ocr_status = "原文本区域已变化，未应用重新识别结果".to_owned();
+                                                            }
+                                                        }
+                                                    } else {
+                                                        view.ocr_document = Some(document);
+                                                        view.ocr_status = "识别完成".to_owned();
+                                                    }
                                                     view.ocr_progress = 1.0;
                                                 }
                                                 Err(error) => view.ocr_status = format!("解析识别结果失败：{error}"),
@@ -2975,6 +3025,8 @@ fn main() {
                                     CoreEvent::TaskFinished { id } if view.ocr_task_id == Some(id) => {
                                         view.ocr_task = None;
                                         view.ocr_task_id = None;
+                                        view.ocr_region_target = None;
+                                        view.ocr_region_target = None;
                                     }
                                     CoreEvent::TaskCancelled { id } if view.ocr_task_id == Some(id) => {
                                         view.ocr_status = "识别任务已取消".to_owned();
