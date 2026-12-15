@@ -382,7 +382,7 @@ async fn run_wayland_portal(
                     continue;
                 }
 
-                match bind_wayland_shortcuts(&portal, desired).await {
+                match bind_wayland_shortcuts(&portal, desired, stop_rx).await {
                     Ok((session, shortcuts)) => {
                         active_shortcuts = shortcuts;
                         let count = active_shortcuts.len();
@@ -407,7 +407,8 @@ async fn run_wayland_portal(
                             };
                         }
                     }
-                    Err(error) => {
+                    Err(PortalBindError::Stopped) => break,
+                    Err(PortalBindError::Failed(error)) => {
                         if let Ok(mut status) = state.hotkey_status.write() {
                             *status = error;
                         }
@@ -426,14 +427,36 @@ async fn run_wayland_portal(
     Ok(())
 }
 
+#[derive(Debug)]
+enum PortalBindError {
+    Stopped,
+    Failed(String),
+}
+
+async fn wait_for_portal_stop(stop_rx: &Receiver<()>) {
+    loop {
+        match stop_rx.try_recv() {
+            Ok(()) | Err(mpsc::TryRecvError::Disconnected) => return,
+            Err(mpsc::TryRecvError::Empty) => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    }
+}
+
 async fn bind_wayland_shortcuts(
     portal: &GlobalShortcuts,
     desired: HashMap<String, (String, String)>,
-) -> Result<(ashpd::desktop::Session<GlobalShortcuts>, HashMap<String, String>), String> {
-    let session = portal
-        .create_session(CreateSessionOptions::default())
-        .await
-        .map_err(|error| format!("创建 Wayland 全局快捷键会话失败：{error}"))?;
+    stop_rx: &Receiver<()>,
+) -> Result<(ashpd::desktop::Session<GlobalShortcuts>, HashMap<String, String>), PortalBindError> {
+    let session = tokio::select! {
+        result = portal.create_session(CreateSessionOptions::default()) => {
+            result.map_err(|error| PortalBindError::Failed(
+                format!("创建 Wayland 全局快捷键会话失败：{error}")
+            ))?
+        }
+        _ = wait_for_portal_stop(stop_rx) => return Err(PortalBindError::Stopped),
+    };
 
     let result = async {
         let mut id_to_chord = HashMap::new();
@@ -447,18 +470,22 @@ async fn bind_wayland_shortcuts(
             id_to_chord.insert(id.clone(), chord.clone());
         }
 
-        let request = portal
-            .bind_shortcuts(
+        let request = tokio::select! {
+            result = portal.bind_shortcuts(
                 &session,
                 &shortcuts,
                 None,
                 BindShortcutsOptions::default(),
-            )
-            .await
-            .map_err(|error| format!("请求 Wayland 注册全局快捷键失败：{error}"))?;
+            ) => result.map_err(|error| PortalBindError::Failed(
+                format!("请求 Wayland 注册全局快捷键失败：{error}")
+            ))?,
+            _ = wait_for_portal_stop(stop_rx) => return Err(PortalBindError::Stopped),
+        };
         let response = request
             .response()
-            .map_err(|error| format!("Wayland 全局快捷键绑定未获批准：{error}"))?;
+            .map_err(|error| PortalBindError::Failed(
+                format!("Wayland 全局快捷键绑定未获批准：{error}")
+            ))?;
 
         let accepted = response
             .shortcuts()
@@ -466,7 +493,7 @@ async fn bind_wayland_shortcuts(
             .map(|shortcut| shortcut.id().to_owned())
             .collect::<HashSet<_>>();
         id_to_chord.retain(|id, _| accepted.contains(id));
-        Ok::<_, String>(id_to_chord)
+        Ok::<_, PortalBindError>(id_to_chord)
     }
     .await;
 
