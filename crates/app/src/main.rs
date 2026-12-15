@@ -3019,7 +3019,7 @@ impl Render for RootView {
                                         .child("文本扩展规则")
                                         .child("普通缩写不需要特殊符号；输入完整缩写后按空格或回车才会触发。需要特殊前缀时，可以在规则中自行设置，不会强制使用 /。")
                                         .child(format!("规则数量：{} · {}", self.input_rules.rules.len(), self.input_status))
-                                        .when(!self.input_json_editing, |panel_content| panel_content.child(
+                                        .when(!self.input_json_editing && !self.input_search_active && self.input_field_editing.is_none(), |panel_content| panel_content.child(
                                             div().flex().gap_2()
                                                 .child(div().id("input-add-example").px_3().py_2().rounded_md().bg(accent).child("添加邮箱缩写示例")
                                                     .on_click(cx.listener(|this, _, _, cx| { this.add_input_example(); cx.notify(); })))
@@ -3084,6 +3084,41 @@ impl Render for RootView {
                                                             .on_click(cx.listener(|this, _, _, cx| { this.close_input_template_search(); cx.notify(); }))))
                                             )
                                         })
+                                        .when(self.input_field_editing.is_some(), |panel_content| {
+                                            let text = self.annotation_text_input.lock().map(|state| state.text.clone()).unwrap_or_default();
+                                            let label = self.input_field_editing.as_ref().map(|(_, field)| field.label()).unwrap_or("规则字段");
+                                            panel_content.child(
+                                                div().mt_3().p_3().rounded_md().bg(background).border_1().border_color(panel_border).gap_2()
+                                                    .child(format!("编辑：{label}"))
+                                                    .child(if matches!(self.input_field_editing, Some((_, InputRuleField::Applications | InputRuleField::ExcludedApplications))) {
+                                                        "每行填写一个应用标识；留空表示不限制/不排除应用。".to_owned()
+                                                    } else {
+                                                        "修改后保存前会重新校验整条规则；如果保存失败，原规则保持不变。".to_owned()
+                                                    })
+                                                    .child(div().w_full().min_h(px(56.0)).max_h(px(180.0)).overflow_hidden().p_3().rounded_md().bg(panel).border_1().border_color(panel_border)
+                                                        .track_focus(&self.annotation_text_focus)
+                                                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                                                            window.focus(&this.annotation_text_focus, cx);
+                                                            if let Ok(mut state) = this.annotation_text_input.lock() {
+                                                                let end = utf16_len(&state.text);
+                                                                state.selection = end..end;
+                                                                state.selection_reversed = false;
+                                                            }
+                                                        }))
+                                                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| { this.annotation_text_key_down(event, cx); }))
+                                                        .child(text)
+                                                        .child({
+                                                            let bounds = self.annotation_text_input_bounds.clone();
+                                                            canvas(move |rect, _, _| { *bounds.borrow_mut() = Some(rect); }, |_, _, _, _| {})
+                                                                .absolute().top_0().left_0().size_full()
+                                                        }))
+                                                    .child(div().flex().gap_2()
+                                                        .child(div().id("input-field-save").px_3().py_2().rounded_md().bg(accent).child("保存字段")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.save_input_rule_field_edit(); cx.notify(); })))
+                                                        .child(div().id("input-field-cancel").px_3().py_2().rounded_md().bg(panel_border).child("取消")
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.cancel_input_rule_field_edit(); cx.notify(); }))))
+                                            )
+                                        })
                                         .when(self.input_json_editing, |panel_content| {
                                             let text = self.annotation_text_input.lock().map(|state| state.text.clone()).unwrap_or_default();
                                             panel_content.child(
@@ -3118,7 +3153,7 @@ impl Render for RootView {
                                             panel_content.child(div().p_4().rounded_md().bg(background).text_color(muted)
                                                 .child("暂无规则。添加示例后，可以查看和管理触发方式、应用范围与状态。"))
                                         })
-                                        .when(!self.input_json_editing && !self.input_search_active, |panel_content| panel_content.children(self.input_rules.rules.iter().map(|rule| {
+                                        .when(!self.input_json_editing && !self.input_search_active && self.input_field_editing.is_none(), |panel_content| panel_content.children(self.input_rules.rules.iter().map(|rule| {
                                             let id = rule.id.clone();
                                             let toggle_id = id.clone();
                                             let delete_id = id.clone();
@@ -3144,6 +3179,33 @@ impl Render for RootView {
                                                 .child(format!("触发方式：{mode} · 结束条件：{end}"))
                                                 .child(format!("展开内容：{}", rule.replacement))
                                                 .child(format!("适用应用：{} · 排除应用：{}", if rule.applications.is_empty() { "全部应用".to_owned() } else { rule.applications.join(", ") }, if rule.excluded_applications.is_empty() { "无".to_owned() } else { rule.excluded_applications.join(", ") }))
+                                                .child(div().flex().gap_2().flex_wrap()
+                                                    .when(matches!(rule.mode, TriggerMode::Abbreviation | TriggerMode::Prefix), |actions| {
+                                                        let edit_trigger_id = id.clone();
+                                                        actions.child(div().id(format!("input-edit-trigger-{id}")).px_3().py_2().rounded_md().bg(panel).child("编辑触发词")
+                                                            .on_click(cx.listener(move |this, _, window, cx| { this.begin_input_rule_field_edit(&edit_trigger_id, InputRuleField::Trigger); window.focus(&this.annotation_text_focus, cx); cx.notify(); })))
+                                                    })
+                                                    .child({
+                                                        let edit_id = id.clone();
+                                                        div().id(format!("input-edit-name-{id}")).px_3().py_2().rounded_md().bg(panel).child("编辑名称")
+                                                            .on_click(cx.listener(move |this, _, window, cx| { this.begin_input_rule_field_edit(&edit_id, InputRuleField::Name); window.focus(&this.annotation_text_focus, cx); cx.notify(); }))
+                                                    })
+                                                    .child({
+                                                        let edit_id = id.clone();
+                                                        div().id(format!("input-edit-replacement-{id}")).px_3().py_2().rounded_md().bg(panel).child("编辑展开内容")
+                                                            .on_click(cx.listener(move |this, _, window, cx| { this.begin_input_rule_field_edit(&edit_id, InputRuleField::Replacement); window.focus(&this.annotation_text_focus, cx); cx.notify(); }))
+                                                    })
+                                                    .child({
+                                                        let edit_id = id.clone();
+                                                        div().id(format!("input-edit-apps-{id}")).px_3().py_2().rounded_md().bg(panel).child("编辑适用应用")
+                                                            .on_click(cx.listener(move |this, _, window, cx| { this.begin_input_rule_field_edit(&edit_id, InputRuleField::Applications); window.focus(&this.annotation_text_focus, cx); cx.notify(); }))
+                                                    })
+                                                    .child({
+                                                        let edit_id = id.clone();
+                                                        div().id(format!("input-edit-excluded-{id}")).px_3().py_2().rounded_md().bg(panel).child("编辑排除应用")
+                                                            .on_click(cx.listener(move |this, _, window, cx| { this.begin_input_rule_field_edit(&edit_id, InputRuleField::ExcludedApplications); window.focus(&this.annotation_text_focus, cx); cx.notify(); }))
+                                                    })
+                                                )
                                                 .child(div().flex().gap_2()
                                                     .child(div().id(format!("input-toggle-{id}")).px_3().py_2().rounded_md().bg(panel).child(if rule.enabled { "停用" } else { "启用" })
                                                         .on_click(cx.listener(move |this, _, _, cx| { this.toggle_input_rule(&toggle_id); cx.notify(); })))
@@ -3162,11 +3224,11 @@ impl Render for RootView {
                                                     })
                                                 )
                                         })))
-                                        .when(!self.input_json_editing && !self.input_search_active, |panel_content| panel_content.child(
+                                        .when(!self.input_json_editing && !self.input_search_active && self.input_field_editing.is_none(), |panel_content| panel_content.child(
                                             div().mt_2().text_xs().text_color(muted)
                                                 .child("冲突规则会在保存时拒绝；同一触发词可用于互不重叠的应用范围。匹配优先选择更长的完整触发词。规则会自动保存到本机配置目录。高级 JSON 编辑可修改所有字段；系统级键盘监听仍在开发。")
                                         ))
-                                        .when(!self.input_json_editing && !self.input_search_active, |panel_content| panel_content.child(
+                                        .when(!self.input_json_editing && !self.input_search_active && self.input_field_editing.is_none(), |panel_content| panel_content.child(
                                             div().mt_2().child(div().id("input-json-edit").px_3().py_2().rounded_md().bg(panel_border).child("编辑全部规则（JSON）")
                                                 .on_click(cx.listener(|this, _, window, cx| { this.begin_input_json_edit(); window.focus(&this.annotation_text_focus, cx); cx.notify(); })))
                                         ))
