@@ -188,9 +188,12 @@ impl OcrDocument {
         ensure!(self.regions.len() <= 100_000, "OCR document contains too many text regions");
 
         let mut previous_order = None;
+        let mut total_text_bytes = 0usize;
         for (index, region) in self.regions.iter().enumerate() {
             ensure!(!region.text.trim().is_empty(), "OCR region {index} has empty text");
             ensure!(region.text.len() <= 65_536, "OCR region {index} text exceeds the 64 KiB limit");
+            total_text_bytes = total_text_bytes.saturating_add(region.text.len());
+            ensure!(total_text_bytes <= 16 * 1024 * 1024, "OCR document text exceeds the 16 MiB limit");
             ensure!(!region.text.contains('\0'), "OCR region {index} text contains a NUL character");
             ensure!(
                 region.confidence.is_finite() && (0.0..=1.0).contains(&region.confidence),
@@ -558,6 +561,21 @@ mod tests {
         };
         assert!(document.validate().is_ok());
         assert!(OcrDocument { image_width: 1, image_height: 1, regions: vec![] }.validate().is_ok());
+    }
+
+    #[test]
+    fn document_validation_rejects_excessive_total_text_size() {
+        let document = OcrDocument {
+            image_width: 1,
+            image_height: 1,
+            regions: (0..257).map(|order| OcrTextRegion {
+                order,
+                text: "x".repeat(65_536),
+                confidence: 0.5,
+                bounds: ImageRect { x: 0, y: 0, width: 1, height: 1 },
+            }).collect(),
+        };
+        assert!(document.validate().is_err());
     }
 
     #[test]
