@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -328,7 +329,9 @@ impl InputSession {
     }
 
     pub fn backspace(&mut self) {
-        self.buffer.pop();
+        if let Some((start, _)) = self.buffer.grapheme_indices(true).next_back() {
+            self.buffer.truncate(start);
+        }
     }
 
     pub fn composition_started(&mut self) {
@@ -779,6 +782,16 @@ mod tests {
         let unknown = InputContext::default();
         assert!(session.committed_text_with_context(" ", &rules, &unknown).is_empty());
         assert!(session.buffered_text().is_empty());
+    }
+
+    #[test]
+    fn backspace_removes_one_extended_grapheme_cluster() {
+        let mut session = InputSession::new();
+        session.committed_text("a👨‍👩‍👧‍👦b", &RuleSet::default(), None);
+        session.backspace();
+        assert_eq!(session.buffered_text(), "a👨‍👩‍👧‍👦");
+        session.backspace();
+        assert_eq!(session.buffered_text(), "a");
     }
 
     #[test]
