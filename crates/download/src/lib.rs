@@ -357,7 +357,7 @@ mod tests {
         let http = Url::parse("http://cdn.example.com/file").unwrap();
         assert!(redirect_allowed(std::slice::from_ref(&https), &https_cdn));
         assert!(!redirect_allowed(std::slice::from_ref(&https), &http));
-        assert!(redirect_allowed(&[http.clone()], &https_cdn));
+        assert!(redirect_allowed(std::slice::from_ref(&http), &https_cdn));
         assert!(!redirect_allowed(&[http.clone(), https.clone()], &http));
         assert!(!redirect_allowed(&vec![https.clone(); 10], &https_cdn));
     }
