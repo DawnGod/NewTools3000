@@ -57,6 +57,7 @@ struct RootView {
     input_rule_store: Option<RuleStore>,
     input_status: String,
     input_json_editing: bool,
+    input_json_previous_text_state: Option<AnnotationTextInputState>,
     config: AppConfig,
     config_path: String,
     config_status: String,
@@ -111,7 +112,7 @@ struct RootView {
     ocr_region_target: Option<usize>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct AnnotationTextInputState {
     text: String,
     selection: Range<usize>,
@@ -1844,7 +1845,8 @@ impl RootView {
     }
 
     fn begin_input_json_edit(&mut self) {
-        match serde_json::to_string(&self.input_rules) {
+        self.input_json_previous_text_state = self.annotation_text_input.lock().ok().map(|state| state.clone());
+        match serde_json::to_string_pretty(&self.input_rules) {
             Ok(json) => {
                 if let Ok(mut state) = self.annotation_text_input.lock() {
                     state.text = json;
@@ -1873,6 +1875,7 @@ impl RootView {
                     self.input_rules = rules;
                     self.input_status = format!("规则已保存到 {}", store.path().display());
                     self.input_json_editing = false;
+                    self.restore_input_json_previous_text_state();
                 }
                 Err(error) => self.input_status = format!("规则保存失败，原规则未更改：{error}"),
             },
@@ -1882,7 +1885,16 @@ impl RootView {
 
     fn cancel_input_json_edit(&mut self) {
         self.input_json_editing = false;
+        self.restore_input_json_previous_text_state();
         self.input_status = "已取消 JSON 编辑，原规则保持不变。".to_owned();
+    }
+
+    fn restore_input_json_previous_text_state(&mut self) {
+        if let Some(previous) = self.input_json_previous_text_state.take() {
+            if let Ok(mut state) = self.annotation_text_input.lock() {
+                *state = previous;
+            }
+        }
     }
 
     fn persist_input_rules(&mut self) {
@@ -3092,6 +3104,7 @@ fn main() {
                     input_rule_store,
                     input_status,
                     input_json_editing: false,
+                    input_json_previous_text_state: None,
                     config,
                     config_path: config_path.clone(),
                     config_status,
