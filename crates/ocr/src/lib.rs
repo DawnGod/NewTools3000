@@ -196,6 +196,60 @@ impl OcrTask {
 ///
 /// No image decoding, model initialization, or inference runs on the GPUI
 /// thread. The result is delivered separately from lifecycle/progress events.
+/// Recognize only a previously detected image region, preserving coordinates in the
+/// original screenshot. The crop and native inference both run on a worker.
+pub fn spawn_ocr_region_file(
+    runtime: &CoreRuntime,
+    models: OcrModelFiles,
+    image_path: impl Into<PathBuf>,
+    bounds: ImageRect,
+) -> OcrTask {
+    let image_path = image_path.into();
+    let (sender, receiver) = mpsc::channel();
+    let task = runtime.spawn("offline-ocr-region", move |context| {
+        let result = (|| -> Result<OcrDocument> {
+            ensure!(!context.is_cancelled(), "OCR task cancelled");
+            context.report_progress(0..05, "正在读取待识别区域");
+            let image = image::open(&image_path)
+                .with_context(|| format!("无法读取 OCR 图片：{}", image_path.display()))?;
+            let (image_width, image_height) = image.dimensions();
+            ensure!(bounds.width > 0 && bounds.height > 0, "OCR region must have a non-zero area");
+            ensure!(
+                bounds.x < image_width && bounds.y < image_height
+                    && bounds.width <= image_width - bounds.x
+                    && bounds.height <= image_height - bounds.y,
+                "OCR region is outside the source image"
+            );
+            let crop = image.crop_imm(bounds.x, bounds.y, bounds.width, bounds.height);
+
+            ensure!(!context.is_cancelled(), "OCR task cancelled");
+            context.report_progress(0.2, "正在加载离线识别模型");
+            let engine = OcrEngine::load(&models)?;
+
+            ensure!(!context.is_cancelled(), "OCR task cancelled");
+            context.report_progress(0.5, "正在重新识别区域");
+            let mut regions = engine.recognize(&crop)?;
+            for region in &mut regions {
+                region.bounds.x = region.bounds.x.saturating_add(bounds.x);
+                region.bounds.y = region.bounds.y.saturating_add(bounds.y);
+            }
+            ensure!(!context.is_cancelled(), "OCR task cancelled");
+            Ok(OcrDocument { image_width, image_height, regions })
+        })()
+        .map_err(|error| error.to_string());
+
+        match &result {
+            Ok(document) => match serde_json::to_string(document) {
+                Ok(payload) => context.report_progress(1.0, format!("ocr-result:{payload}")),
+                Err(error) => context.report_progress(1.0, format!("ocr-error:无法序列化识别结果：{error}")),
+            },
+            Err(error) => context.report_progress(1.0, format!("ocr-error:{error}")),
+        }
+        let _ = sender.send(result);
+    });
+    OcrTask { task, result: receiver }
+}
+
 pub fn spawn_ocr_file(
     runtime: &CoreRuntime,
     models: OcrModelFiles,
