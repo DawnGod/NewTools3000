@@ -10,7 +10,7 @@ The input enhancement module provides local text expansion and template insertio
 2. IME composition updates are ignored; only composition commit is forwarded.
 3. The adapter sends platform-neutral `InputEvent` values to `InputSession`.
 4. `InputSession` maintains a bounded per-focus text buffer and asks `RuleSet` for an exact suffix match.
-5. The adapter-facing event API requires a verified `InputContext`. Unknown focus, unsupported controls, and secure fields clear the session and refuse expansion.
+5. The adapter-facing event API requires a verified `InputContext` containing both application identity and a stable focused-control identity. Unknown focus, missing control identity, unsupported controls, and secure fields clear the session and refuse expansion. Each committed-text event rechecks both identities, so a missed native focus notification cannot carry a partial trigger into another control.
 6. A `TextReplacement` is returned to the adapter. The adapter translates the UTF-8 byte count to the native text-range unit (the core provides a checked UTF-8-suffix-to-UTF-16 conversion helper) and applies the replacement.
 7. Focus changes, disabled state, and IME composition start clear the buffer so partial triggers cannot leak between fields.
 
@@ -31,7 +31,7 @@ Before forwarding committed text, an adapter must provide an `InputContext` conf
 
 - Global observation is off by default and must require explicit user opt-in.
 - Never record or persist raw keystroke streams. Keep only the short in-memory suffix buffer needed for matching.
-- Clear buffers on focus change, application change, lock/suspend, disabled state, and IME composition start.
+- Clear buffers on focus/control change, application change, lock/suspend, disabled state, and IME composition start. The core independently checks application/control identity on each committed-text event as a fallback when native focus notifications are missed.
 - Do not expand in password/secure-entry controls, elevated/system prompts, terminals, remote desktop sessions, games, or applications explicitly excluded by the user.
 - If the focused application or control type cannot be identified reliably, do not expand rules that depend on an exclusion list and prefer to disable the adapter.
 - Do not synthesize arbitrary key sequences or execute scripts. The adapter should perform only a narrowly scoped text replacement.
@@ -52,7 +52,7 @@ Implemented:
 - Platform-neutral committed-text event/session state machine.
 - IME composition, focus reset, grapheme-aware backspace, Unicode/CJK punctuation and boundary-aware matching.
 - Replacement actions with byte-range metadata and checked UTF-8-to-UTF-16 range conversion.
-- Verified focus-context gate in the core; secure/unknown/unsupported contexts fail closed.
+- Verified focus-context gate in the core; secure/unknown/unsupported contexts and missing application/control identities fail closed. Application and control identities are compared on every committed-text event, and lock/suspend events clear the pending suffix buffer.
 - Adapter conformance layer: explicit capability, permission, and lifecycle reporting; expansion is gated unless committed-text delivery, focus identity, secure-field detection, native replacement, and IME commit awareness are all available. Stopping or losing permission clears the pending session. This is a testable contract, not an installed OS adapter.
 - GPUI basic rule actions, advanced validated JSON editor, and file-picker-based JSON import/export. Import files are size-limited and validated before replacing active rules; exports use a temporary file before final placement.
 - Basic manual snippet workflow: create a manual rule example and copy its replacement text through the background task runtime.

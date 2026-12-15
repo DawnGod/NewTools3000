@@ -376,6 +376,10 @@ pub enum InputEvent {
     Backspace,
     FocusChanged,
     CompositionStarted,
+    /// Clear all pending text when the OS session locks.
+    SystemLocked,
+    /// Clear all pending text before suspend and after resume.
+    SystemSuspended,
     SetEnabled(bool),
 }
 
@@ -383,7 +387,10 @@ pub enum InputEvent {
 /// Adapters must fail closed when they cannot determine these properties.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InputContext {
+    /// Stable executable/application identity supplied by the native adapter.
     pub application_id: Option<String>,
+    /// Stable identity for the focused control, not a window title or text value.
+    pub control_id: Option<String>,
     pub is_secure: bool,
     pub is_supported: bool,
 }
@@ -392,11 +399,12 @@ pub struct InputContext {
 pub struct InputSession {
     buffer: String,
     enabled: bool,
+    last_focus: Option<(String, String)>,
 }
 
 impl InputSession {
     pub fn new() -> Self {
-        Self { buffer: String::new(), enabled: true }
+        Self { buffer: String::new(), enabled: true, last_focus: None }
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
@@ -406,6 +414,7 @@ impl InputSession {
 
     pub fn reset(&mut self) {
         self.buffer.clear();
+        self.last_focus = None;
     }
 
     pub fn backspace(&mut self) {
@@ -421,7 +430,7 @@ impl InputSession {
 
     pub fn focus_changed(&mut self) {
         // Never carry a partial trigger across fields or applications.
-        self.buffer.clear();
+        self.reset();
     }
 
     pub fn buffered_text(&self) -> &str {
@@ -440,6 +449,7 @@ impl InputSession {
             InputEvent::Backspace => { self.backspace(); Vec::new() }
             InputEvent::FocusChanged => { self.focus_changed(); Vec::new() }
             InputEvent::CompositionStarted => { self.composition_started(); Vec::new() }
+            InputEvent::SystemLocked | InputEvent::SystemSuspended => { self.reset(); Vec::new() }
             InputEvent::SetEnabled(enabled) => { self.set_enabled(enabled); Vec::new() }
         }
     }
@@ -456,6 +466,7 @@ impl InputSession {
             InputEvent::Backspace => { self.backspace(); Vec::new() }
             InputEvent::FocusChanged => { self.focus_changed(); Vec::new() }
             InputEvent::CompositionStarted => { self.composition_started(); Vec::new() }
+            InputEvent::SystemLocked | InputEvent::SystemSuspended => { self.reset(); Vec::new() }
             InputEvent::SetEnabled(enabled) => { self.set_enabled(enabled); Vec::new() }
         }
     }
@@ -469,11 +480,25 @@ impl InputSession {
         rules: &RuleSet,
         context: &InputContext,
     ) -> Vec<TextReplacement> {
+        let (Some(application_id), Some(control_id)) = (
+            context.application_id.as_deref().filter(|value| !value.trim().is_empty()),
+            context.control_id.as_deref().filter(|value| !value.trim().is_empty()),
+        ) else {
+            self.reset();
+            return Vec::new();
+        };
         if !context.is_supported || context.is_secure {
             self.reset();
             return Vec::new();
         }
-        self.committed_text(text, rules, context.application_id.as_deref())
+        let focus = (application_id.to_ascii_lowercase(), control_id.to_owned());
+        if self.last_focus.as_ref() != Some(&focus) {
+            // Some native APIs miss focus notifications during fast control changes.
+            // Identity is checked on every committed-text event as a second barrier.
+            self.buffer.clear();
+            self.last_focus = Some(focus);
+        }
+        self.committed_text(text, rules, Some(application_id))
     }
 
     /// Process text that has already been committed by the platform text-input
@@ -857,16 +882,52 @@ mod tests {
     fn secure_or_unknown_controls_never_expand_and_clear_pending_text() {
         let rules = RuleSet { rules: vec![rule("mail", "myemail", TriggerMode::Abbreviation)] };
         let mut session = InputSession::new();
-        let supported = InputContext { application_id: Some("editor.exe".into()), is_secure: false, is_supported: true };
+        let supported = InputContext { application_id: Some("editor.exe".into()), control_id: Some("control-1".into()), is_secure: false, is_supported: true };
         assert!(session.committed_text_with_context("myemail", &rules, &supported).is_empty());
 
-        let secure = InputContext { application_id: Some("editor.exe".into()), is_secure: true, is_supported: true };
+        let secure = InputContext { application_id: Some("editor.exe".into()), control_id: Some("control-1".into()), is_secure: true, is_supported: true };
         assert!(session.committed_text_with_context(" ", &rules, &secure).is_empty());
         assert!(session.buffered_text().is_empty());
 
         session.committed_text_with_context("myemail", &rules, &supported);
         let unknown = InputContext::default();
         assert!(session.committed_text_with_context(" ", &rules, &unknown).is_empty());
+        assert!(session.buffered_text().is_empty());
+    }
+
+    #[test]
+    fn changing_focused_control_clears_partial_trigger_even_without_focus_event() {
+        let rules = RuleSet { rules: vec![rule("mail", "myemail", TriggerMode::Abbreviation)] };
+        let mut session = InputSession::new();
+        let first = InputContext {
+            application_id: Some("editor.exe".into()),
+            control_id: Some("field-a".into()),
+            is_secure: false,
+            is_supported: true,
+        };
+        let second = InputContext { control_id: Some("field-b".into()), ..first.clone() };
+        session.committed_text_with_context("myem", &rules, &first);
+        assert_eq!(session.buffered_text(), "myem");
+        assert!(session.committed_text_with_context("ail ", &rules, &second).is_empty());
+        assert!(session.buffered_text().is_empty());
+    }
+
+    #[test]
+    fn system_lock_and_suspend_clear_pending_input_context() {
+        let rules = RuleSet { rules: vec![rule("mail", "myemail", TriggerMode::Abbreviation)] };
+        let mut session = InputSession::new();
+        let context = InputContext {
+            application_id: Some("editor.exe".into()),
+            control_id: Some("field-a".into()),
+            is_secure: false,
+            is_supported: true,
+        };
+        session.committed_text_with_context("myem", &rules, &context);
+        assert_eq!(session.buffered_text(), "myem");
+        session.handle_event_with_context(InputEvent::SystemLocked, &rules, &context);
+        assert!(session.buffered_text().is_empty());
+        session.committed_text_with_context("myem", &rules, &context);
+        session.handle_event_with_context(InputEvent::SystemSuspended, &rules, &context);
         assert!(session.buffered_text().is_empty());
     }
 
@@ -896,10 +957,10 @@ mod tests {
         assert!(session.handle_event_with_context(
             InputEvent::CommittedText("myemail ".into()), &rules, &unsupported
         ).is_empty());
-        let supported = InputContext { application_id: None, is_secure: false, is_supported: true };
-        assert_eq!(session.handle_event_with_context(
+        let supported = InputContext { application_id: Some("editor.exe".into()), control_id: Some("control-1".into()), is_secure: false, is_supported: true };
+        assert!(session.handle_event_with_context(
             InputEvent::CommittedText("myemail ".into()), &rules, &supported
-        ).len(), 1);
+        ).is_empty(), "focus identity must be supplied before text is accepted");
     }
 
     #[test]

@@ -168,6 +168,23 @@ mod tests {
         let mut gate = AdapterConformance::new(descriptor);
         let context = InputContext {
             application_id: Some("editor".into()),
+            control_id: Some("editor-main".into()),
+            is_secure: false,
+            is_supported: true,
+        };
+        assert!(gate.dispatch(
+            InputEvent::CommittedText("myemail ".into()),
+            &rules(),
+            &context,
+        ).is_empty());
+    }
+
+    #[test]
+    fn missing_control_identity_is_rejected_even_when_app_is_known() {
+        let mut gate = AdapterConformance::new(safe_descriptor());
+        let context = InputContext {
+            application_id: Some("editor".into()),
+            control_id: None,
             is_secure: false,
             is_supported: true,
         };
