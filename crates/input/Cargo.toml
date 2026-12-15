@@ -10,3 +10,4 @@ serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 tempfile = "3"
+unicode-segmentation = "1.12"
