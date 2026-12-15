@@ -6,7 +6,13 @@ mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::SystemInputAdapter;
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+mod linux;
+
+#[cfg(target_os = "linux")]
+pub use linux::SystemInputAdapter;
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 mod unsupported {
     use crate::{RuleSet, adapter::{AdapterDescriptor, AdapterCapabilities, AdapterLifecycle, InputPlatformAdapter, PermissionState}};
 
@@ -37,5 +43,5 @@ mod unsupported {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub use unsupported::SystemInputAdapter;
