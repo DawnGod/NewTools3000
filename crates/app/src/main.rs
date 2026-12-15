@@ -7,7 +7,7 @@ use newtools_capture::annotation::{Annotation, AnnotationCanvasTransform, Annota
 use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, stitch_vertical_capture_files, DesktopPoint, DesktopSelectionSession, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
 use newtools_clipboard::{ClipboardEntry, ClipboardStore, get_clipboard_text, set_clipboard_text, watch_clipboard_with_callback};
 use newtools_download::{DownloadManager, DownloadRecord, DownloadStatus, spawn_download};
-use newtools_ocr::{OcrDocument, OcrModelBundleManifest, OcrModelFiles, OcrTask, PP_OCR_V6_SMALL_MODEL_ID, PP_OCR_V6_SMALL_MODEL_VERSION, download_and_install_model_bundle, spawn_ocr_file, spawn_ocr_region_file};
+use newtools_ocr::{OcrDocument, OcrModelBundleManifest, OcrModelFiles, OcrTask, PP_OCR_V6_SMALL_MODEL_ID, PP_OCR_V6_SMALL_MODEL_VERSION, download_and_install_model_bundle_with_manager, spawn_ocr_file, spawn_ocr_region_file};
 use newtools_input::{RuleSet, RuleStore, TemplateContext, TextRule, TriggerEnd, TriggerMode, render_template};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
 
@@ -1879,9 +1879,25 @@ impl RootView {
             self.ocr_status = "无法确定模型安装目录。".to_owned();
             return;
         };
-        self.ocr_status = "正在通过 HTTPS 下载并校验模型文件…".to_owned();
+        let Some(download_manager) = self.download_manager.clone() else {
+            self.ocr_status = "下载数据库不可用，无法安全安装 OCR 模型。".to_owned();
+            return;
+        };
+        self.ocr_progress = 0.0;
+        self.ocr_status = "正在通过下载管理器获取并校验 OCR 模型…".to_owned();
         let task = self.runtime.spawn("ocr-model-install", move |context| {
-            let result = download_and_install_model_bundle(&manifest, model_root, || context.is_cancelled());
+            let result = download_and_install_model_bundle_with_manager(
+                &manifest,
+                model_root,
+                &download_manager,
+                || context.is_cancelled(),
+                |fraction, file_name| {
+                    context.report_progress(
+                        fraction,
+                        format!("ocr-model-install-progress:{}:{file_name}", (fraction * 100.0).round() as u8),
+                    );
+                },
+            );
             match result {
                 Ok(_) => context.report_progress(1.0, "ocr-model-install-success"),
                 Err(error) => context.report_progress(1.0, format!("ocr-model-install-error:{error}")),
@@ -4357,6 +4373,18 @@ fn main() {
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("input-manual-snippet-copy-error:") => {
                                         view.input_status = format!("模板复制失败：{}", message.trim_start_matches("input-manual-snippet-copy-error:"));
+                                    }
+                                    CoreEvent::TaskProgress { id, message, .. }
+                                        if view.ocr_model_install_task_id == Some(id)
+                                            && message.starts_with("ocr-model-install-progress:") =>
+                                    {
+                                        let mut parts = message.trim_start_matches("ocr-model-install-progress:").splitn(2, ':');
+                                        if let (Some(percent), Some(file_name)) = (parts.next(), parts.next()) {
+                                            if let Ok(percent) = percent.parse::<u8>() {
+                                                view.ocr_progress = (percent.min(100) as f32) / 100.0;
+                                                view.ocr_status = format!("正在下载并校验 {file_name}（{}%）", percent.min(100));
+                                            }
+                                        }
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message == "ocr-model-install-success" => {
                                         view.ocr_model_available = true;
