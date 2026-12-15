@@ -958,9 +958,17 @@ mod tests {
             InputEvent::CommittedText("myemail ".into()), &rules, &unsupported
         ).is_empty());
         let supported = InputContext { application_id: Some("editor.exe".into()), control_id: Some("control-1".into()), is_secure: false, is_supported: true };
-        assert!(session.handle_event_with_context(
+        assert_eq!(session.handle_event_with_context(
             InputEvent::CommittedText("myemail ".into()), &rules, &supported
-        ).is_empty(), "focus identity must be supplied before text is accepted");
+        ).len(), 1);
+
+        let missing_control = InputContext {
+            control_id: None,
+            ..supported
+        };
+        assert!(session.handle_event_with_context(
+            InputEvent::CommittedText("myemail ".into()), &rules, &missing_control
+        ).is_empty());
     }
 
     #[test]
