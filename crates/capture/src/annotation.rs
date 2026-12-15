@@ -279,8 +279,6 @@ pub fn apply_annotations(image: &mut RgbaImage, annotations: &[Annotation]) -> R
                         font_family: *font_family,
             letter_spacing: *letter_spacing,
             alignment: *alignment,
-                        letter_spacing: *letter_spacing,
-                        alignment: *alignment,
                     },
                     font_system,
                     cache,
@@ -862,7 +860,6 @@ impl AnnotationEditor {
             max_width: next_width, color: *color, bold: *bold, italic: *italic, font_family: *font_family,
             letter_spacing: *letter_spacing,
             alignment: *alignment,
-            letter_spacing: *letter_spacing, alignment: *alignment,
         })?;
         Ok(self.document.operations().len() - 1)
     }
@@ -1061,8 +1058,6 @@ mod tests {
             bold: false,
             italic: false,
             font_family: TextFontFamily::SansSerif,
-            letter_spacing: 0,
-            alignment: TextAlignment::Left,
             letter_spacing: 0,
             alignment: TextAlignment::Left,
         }]).unwrap();
