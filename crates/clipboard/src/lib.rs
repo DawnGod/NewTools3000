@@ -301,6 +301,7 @@ impl ClipboardStore {
                 pinned: row.get::<_, i64>(5)? != 0,
                 favorite: row.get::<_, i64>(6)? != 0,
                 group_id: row.get(7)?,
+                thumbnail_path: None,
             })
         })?;
         let mut entries = rows.collect::<rusqlite::Result<Vec<_>>>().context("Unable to read clipboard history")?;
@@ -327,6 +328,7 @@ impl ClipboardStore {
                 pinned: row.get::<_, i64>(5)? != 0,
                 favorite: row.get::<_, i64>(6)? != 0,
                 group_id: row.get(7)?,
+                thumbnail_path: None,
             })
         })?;
         let mut entries = rows.collect::<rusqlite::Result<Vec<_>>>().context("Unable to search clipboard history")?;
@@ -355,7 +357,7 @@ impl ClipboardStore {
         std::fs::write(&temporary, encoded.into_inner())?;
         match std::fs::rename(&temporary, &target) {
             Ok(()) => Ok(target),
-            Err(error) if target.is_file() => { let _ = std::fs::remove_file(&temporary); Ok(target) }
+            Err(_error) if target.is_file() => { let _ = std::fs::remove_file(&temporary); Ok(target) }
             Err(error) => { let _ = std::fs::remove_file(&temporary); Err(error.into()) }
         }
     }
@@ -732,6 +734,18 @@ mod tests {
         store.add_files(&[PathBuf::from("/tmp/a")]).unwrap();
         let files = store.list(1).unwrap()[0].id;
         assert!(store.merge_text_entries(&[files], "\n").is_err());
+    }
+
+    #[test]
+    fn image_history_generates_a_local_png_thumbnail() {
+        let (_directory, store) = test_store();
+        let rgba = vec![255, 0, 0, 255, 0, 255, 0, 255];
+        store.add_image(2, 1, &rgba).unwrap();
+        let entry = store.list(1).unwrap().remove(0);
+        let thumbnail = entry.thumbnail_path.expect("image entries should expose a thumbnail");
+        assert!(thumbnail.is_file());
+        let decoded = image::open(thumbnail).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (2, 1));
     }
 
     #[test]
