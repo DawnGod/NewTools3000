@@ -4809,7 +4809,36 @@ fn main() {
                                         view.ocr_status = format!("模型安装后台任务异常：{message}");
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("download:") => {
-                                        view.download_status = format!("下载进行中：{}", message.trim_start_matches("download:"));
+                                        let fields: Vec<_> = message.trim_start_matches("download:").split(':').collect();
+                                        if fields.len() >= 5 {
+                                            let id = fields[0];
+                                            let bytes = fields[1].parse::<u64>().unwrap_or(0);
+                                            let total = fields[2].parse::<u64>().ok();
+                                            let speed = fields[3].parse::<u64>().unwrap_or(0);
+                                            let eta = fields[4].parse::<u64>().ok();
+                                            let format_size = |value: u64| {
+                                                if value >= 1024 * 1024 * 1024 {
+                                                    format!("{:.2} GiB", value as f64 / (1024.0 * 1024.0 * 1024.0))
+                                                } else if value >= 1024 * 1024 {
+                                                    format!("{:.1} MiB", value as f64 / (1024.0 * 1024.0))
+                                                } else if value >= 1024 {
+                                                    format!("{:.1} KiB", value as f64 / 1024.0)
+                                                } else {
+                                                    format!("{value} B")
+                                                }
+                                            };
+                                            let rate = format!("{}/s", format_size(speed));
+                                            let eta_text = eta.map(|seconds| {
+                                                if seconds >= 3600 { format!("{}h {:02}m", seconds / 3600, (seconds % 3600) / 60) }
+                                                else if seconds >= 60 { format!("{}m {:02}s", seconds / 60, seconds % 60) }
+                                                else { format!("{seconds}s") }
+                                            }).unwrap_or_else(|| "未知".to_owned());
+                                            let transferred = total.map(|total| format!("{} / {}", format_size(bytes), format_size(total)))
+                                                .unwrap_or_else(|| format_size(bytes));
+                                            view.download_status = format!("下载任务 #{id}：{transferred} · {rate} · 剩余 {eta_text}");
+                                        } else {
+                                            view.download_status = format!("下载进行中：{}", message.trim_start_matches("download:"));
+                                        }
                                         refresh_downloads = true;
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("download-paused:") => {
