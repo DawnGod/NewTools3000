@@ -259,7 +259,7 @@ pub fn apply_annotations(image: &mut RgbaImage, annotations: &[Annotation]) -> R
             Annotation::Number { center, value, color } => {
                 draw_number(image, *center, *value, Rgba(*color));
             }
-            Annotation::Text { x, y, text, font_size, max_width, color, bold, italic, font_family } => {
+            Annotation::Text { x, y, text, font_size, max_width, color, bold, italic, font_family, letter_spacing, alignment } => {
                 let renderer = TEXT_RENDERER.get_or_init(|| {
                     Mutex::new((cosmic_text::FontSystem::new(), cosmic_text::SwashCache::new()))
                 });
@@ -277,6 +277,8 @@ pub fn apply_annotations(image: &mut RgbaImage, annotations: &[Annotation]) -> R
                         bold: *bold,
                         italic: *italic,
                         font_family: *font_family,
+                        letter_spacing: *letter_spacing,
+                        alignment: *alignment,
                     },
                     font_system,
                     cache,
@@ -336,6 +338,7 @@ fn validate_annotation(image: &RgbaImage, annotation: &Annotation) -> Result<()>
                 || *max_width == 0
                 || x.checked_add(*max_width).is_none_or(|right| right > image_width)
                 || color[3] == 0
+                || !(-100..=300).contains(letter_spacing)
             {
                 bail!("文字标注内容、位置、字号或宽度无效");
             }
@@ -360,6 +363,8 @@ struct TextLayout {
     bold: bool,
     italic: bool,
     font_family: TextFontFamily,
+    letter_spacing: i16,
+    alignment: TextAlignment,
 }
 
 /// Rasterize a text annotation through COSMIC Text. It performs shaping and
@@ -387,8 +392,17 @@ fn draw_text(
             TextFontFamily::SansSerif => cosmic_text::Family::SansSerif,
             TextFontFamily::Serif => cosmic_text::Family::Serif,
             TextFontFamily::Monospace => cosmic_text::Family::Monospace,
-        });
-    buffer.set_text(text, &attrs, cosmic_text::Shaping::Advanced);
+            TextFontFamily::Arial => cosmic_text::Family::Name("Arial"),
+            TextFontFamily::SegoeUi => cosmic_text::Family::Name("Segoe UI"),
+            TextFontFamily::NotoSansCjk => cosmic_text::Family::Name("Noto Sans CJK SC"),
+            TextFontFamily::YuGothic => cosmic_text::Family::Name("Yu Gothic"),
+        }).letter_spacing(f32::from(layout.letter_spacing) / 100.0);
+    let alignment = Some(match layout.alignment {
+        TextAlignment::Left => cosmic_text::Align::Left,
+        TextAlignment::Center => cosmic_text::Align::Center,
+        TextAlignment::Right => cosmic_text::Align::Right,
+    });
+    buffer.set_text(text, &attrs, cosmic_text::Shaping::Advanced, alignment);
 
     let mut rendered_pixels = 0usize;
     let foreground = cosmic_text::Color::rgba(
@@ -769,7 +783,7 @@ impl AnnotationEditor {
             Some(Annotation::Text { font_family, .. }) => *font_family,
             _ => TextFontFamily::SansSerif,
         };
-        self.update_text_annotation_with_style(index, text, font_size, max_width, color, TextEmphasis { bold, italic, font_family })
+        self.update_text_annotation_with_style(index, text, font_size, max_width, color, TextEmphasis { bold, italic, font_family, letter_spacing: 0, alignment: TextAlignment::Left })
     }
 
     /// Update content and font emphasis together as one undoable edit.
@@ -783,6 +797,7 @@ impl AnnotationEditor {
         self.document.replace(index, Annotation::Text {
             x: *x, y: *y, text, font_size, max_width, color,
             bold: emphasis.bold, italic: emphasis.italic, font_family: emphasis.font_family,
+            letter_spacing: emphasis.letter_spacing, alignment: emphasis.alignment,
         })
     }
 
@@ -801,7 +816,7 @@ impl AnnotationEditor {
     /// Move an existing text annotation without changing its content or style.
     pub fn move_text_annotation(&mut self, index: usize, position: (u32, u32)) -> Result<()> {
         let (image_width, _) = self.document.dimensions();
-        let Some(Annotation::Text { text, font_size, max_width, color, bold, italic, font_family, .. }) =
+        let Some(Annotation::Text { text, font_size, max_width, color, bold, italic, font_family, letter_spacing, alignment, .. }) =
             self.document.operations().get(index)
         else {
             bail!("选中的标注不是文字，或已不存在");
@@ -810,6 +825,7 @@ impl AnnotationEditor {
         self.document.replace(index, Annotation::Text {
             x: position.0, y: position.1, text: text.clone(), font_size: *font_size,
             max_width, color: *color, bold: *bold, italic: *italic, font_family: *font_family,
+            letter_spacing: *letter_spacing, alignment: *alignment,
         })
     }
 
@@ -825,7 +841,7 @@ impl AnnotationEditor {
     /// Duplicate a text annotation with a small offset, keeping it inside the image.
     pub fn duplicate_text_annotation(&mut self, index: usize) -> Result<usize> {
         let (image_width, image_height) = self.document.dimensions();
-        let Some(Annotation::Text { x, y, text, font_size, max_width, color, bold, italic, font_family }) =
+        let Some(Annotation::Text { x, y, text, font_size, max_width, color, bold, italic, font_family, letter_spacing, alignment }) =
             self.document.operations().get(index)
         else {
             bail!("选中的标注不是文字，或已不存在");
@@ -838,6 +854,7 @@ impl AnnotationEditor {
         self.document.push(Annotation::Text {
             x: next_x, y: next_y, text: text.clone(), font_size: *font_size,
             max_width: next_width, color: *color, bold: *bold, italic: *italic, font_family: *font_family,
+            letter_spacing: *letter_spacing, alignment: *alignment,
         })?;
         Ok(self.document.operations().len() - 1)
     }
@@ -906,8 +923,8 @@ mod tests {
     fn text_emphasis_survives_edit_move_duplicate_and_history() {
         let mut editor = super::AnnotationEditor::new(super::AnnotationDocument::new(RgbaImage::new(160, 100)));
         editor.add_text((8, 8), "styled".to_owned(), 20, 120).unwrap();
-        editor.update_text_annotation_with_style(0, "styled text".to_owned(), 22, 110, [20, 80, 220, 255], super::TextEmphasis { bold: true, italic: true, font_family: super::TextFontFamily::Serif }).unwrap();
-        assert!(matches!(editor.document().operations()[0], Annotation::Text { bold: true, italic: true, font_family: super::TextFontFamily::Serif, .. }));
+        editor.update_text_annotation_with_style(0, "styled text".to_owned(), 22, 110, [20, 80, 220, 255], super::TextEmphasis { bold: true, italic: true, font_family: super::TextFontFamily::Serif, letter_spacing: 35, alignment: super::TextAlignment::Center }).unwrap();
+        assert!(matches!(editor.document().operations()[0], Annotation::Text { bold: true, italic: true, font_family: super::TextFontFamily::Serif, letter_spacing: 35, alignment: super::TextAlignment::Center, .. }));
 
         editor.move_text_annotation(0, (16, 18)).unwrap();
         let duplicate = editor.duplicate_text_annotation(0).unwrap();
@@ -1036,6 +1053,8 @@ mod tests {
             bold: false,
             italic: false,
             font_family: TextFontFamily::SansSerif,
+            letter_spacing: 0,
+            alignment: TextAlignment::Left,
         }]).unwrap();
         let changed = image.pixels().filter(|pixel| **pixel != Rgba([0, 0, 0, 255])).count();
         assert!(changed > 10, "text rasterization should change visible pixels");
