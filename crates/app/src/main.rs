@@ -2713,8 +2713,8 @@ impl RootView {
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let main_window_handle = window.window_handle();
-        let long_capture_start_handle = main_window_handle.clone();
-        let long_capture_next_handle = main_window_handle.clone();
+        let long_capture_start_handle = main_window_handle;
+        let long_capture_next_handle = main_window_handle;
         window.handle_input(
             &self.annotation_text_focus,
             AnnotationTextInputHandler {
