@@ -418,6 +418,29 @@ impl RuleStore {
         Ok(rules)
     }
 
+    pub fn import_file(&self, path: &std::path::Path) -> anyhow::Result<RuleSet> {
+        let metadata = std::fs::metadata(path)
+            .map_err(|error| anyhow::anyhow!("读取导入文件信息失败：{error}"))?;
+        if metadata.len() > 8 * 1024 * 1024 {
+            anyhow::bail!("规则文件超过 8 MiB 安全上限");
+        }
+        let contents = std::fs::read_to_string(path)
+            .map_err(|error| anyhow::anyhow!("读取规则文件 {} 失败：{error}", path.display()))?;
+        self.import_json(&contents)
+    }
+
+    pub fn export_file(&self, rules: &RuleSet, path: &std::path::Path) -> anyhow::Result<()> {
+        let json = self.export_json(rules)?;
+        let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        std::fs::create_dir_all(parent)?;
+        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+        std::io::Write::write_all(&mut temporary, json.as_bytes())?;
+        temporary.persist(path)
+            .map_err(|error| anyhow::anyhow!("写入导出文件 {} 失败：{}", path.display(), error.error))?;
+        Ok(())
+    }
+
     pub fn load(&self) -> anyhow::Result<RuleSet> {
         if !self.path.exists() {
             return Ok(RuleSet::default());
