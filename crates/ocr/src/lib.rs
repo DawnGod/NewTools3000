@@ -209,7 +209,7 @@ pub fn spawn_ocr_region_file(
     let task = runtime.spawn("offline-ocr-region", move |context| {
         let result = (|| -> Result<OcrDocument> {
             ensure!(!context.is_cancelled(), "OCR task cancelled");
-            context.report_progress(0..05, "正在读取待识别区域");
+            context.report_progress(0.05, "正在读取待识别区域");
             let image = image::open(&image_path)
                 .with_context(|| format!("无法读取 OCR 图片：{}", image_path.display()))?;
             let (image_width, image_height) = image.dimensions();
