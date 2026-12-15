@@ -1669,7 +1669,8 @@ impl RootView {
         self.action_tasks.push(task);
     }
 
-    fn begin_long_capture(&mut self) {
+    fn begin_long_capture(&mut self, main_window: AnyWindowHandle) {
+        self.main_window_handle = Some(main_window);
         if self.long_capture_active {
             self.long_capture_status = "长截图正在进行，请继续采集或完成拼接".to_owned();
             return;
@@ -1680,7 +1681,8 @@ impl RootView {
         self.capture_long_frame(true);
     }
 
-    fn capture_next_long_frame(&mut self) {
+    fn capture_next_long_frame(&mut self, main_window: AnyWindowHandle) {
+        self.main_window_handle = Some(main_window);
         if !self.long_capture_active {
             self.long_capture_status = "请先开始长截图".to_owned();
             return;
@@ -2908,6 +2910,33 @@ impl Render for RootView {
                                                 })),
                                         )
                                         .child(
+                                            div().mt_3().p_4().rounded_lg().bg(background).border_1().border_color(panel_border).gap_3()
+                                                .child("滚动长截图")
+                                                .child("手动滚动采集：开始或采集下一帧时应用会自动最小化并截取当前屏幕，采集完成后自动恢复。请在同一页面、相同窗口宽度下向下滚动，每帧保留明显重叠区域（建议约三分之一），至少采集两帧。")
+                                                .child(div().flex().gap_2().flex_wrap()
+                                                    .child(div().id("long-capture-start").px_3().py_2().rounded_md().bg(accent)
+                                                        .child("开始长截图")
+                                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                                            this.begin_long_capture(main_window_handle);
+                                                            window.minimize_window();
+                                                            cx.notify();
+                                                        })))
+                                                    .child(div().id("long-capture-next").px_3().py_2().rounded_md().bg(if self.long_capture_active { accent } else { panel_border })
+                                                        .child("采集下一帧")
+                                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                                            this.capture_next_long_frame(main_window_handle);
+                                                            window.minimize_window();
+                                                            cx.notify();
+                                                        })))
+                                                    .child(div().id("long-capture-finish").px_3().py_2().rounded_md().bg(panel_border)
+                                                        .child("完成并拼接")
+                                                        .on_click(cx.listener(|this, _, _, cx| { this.finish_long_capture(); cx.notify(); })))
+                                                    .child(div().id("long-capture-cancel").px_3().py_2().rounded_md().bg(panel_border)
+                                                        .child("取消")
+                                                        .on_click(cx.listener(|this, _, _, cx| { this.cancel_long_capture(); cx.notify(); }))))
+                                                .child(format!("采集帧数：{} · {}", self.long_capture_frames.len(), self.long_capture_status))
+                                        )
+                                        .child(
                                             div()
                                                 .mt_3()
                                                 .p_4()
@@ -4012,6 +4041,56 @@ fn main() {
                                             let _ = handle.update(cx, |_, window, _| window.activate_window());
                                         }
                                         view.capture_status = format!("截图失败：{}", message.trim_start_matches("selection-capture-error:"));
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("long-capture-frame-success:") => {
+                                        if let Some(handle) = view.main_window_handle.take() {
+                                            let _ = handle.update(cx, |_, window, _| window.activate_window());
+                                        }
+                                        let payload = message.trim_start_matches("long-capture-frame-success:");
+                                        match serde_json::from_str::<serde_json::Value>(payload) {
+                                            Ok(value) => {
+                                                if let Some(path) = value.get("path").and_then(|v| v.as_str()) {
+                                                    view.long_capture_frames.push(PathBuf::from(path));
+                                                    let width = value.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
+                                                    let height = value.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
+                                                    view.long_capture_status = format!("已采集 {} 帧 · 最近一帧 {}×{}；滚动页面后继续采集", view.long_capture_frames.len(), width, height);
+                                                } else {
+                                                    view.long_capture_status = "长截图帧数据缺少文件路径".to_owned();
+                                                }
+                                            }
+                                            Err(error) => view.long_capture_status = format!("解析长截图帧失败：{error}"),
+                                        }
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("long-capture-frame-error:") => {
+                                        if let Some(handle) = view.main_window_handle.take() {
+                                            let _ = handle.update(cx, |_, window, _| window.activate_window());
+                                        }
+                                        view.long_capture_status = format!("采集长截图帧失败：{}", message.trim_start_matches("long-capture-frame-error:"));
+                                        if view.long_capture_frames.is_empty() { view.long_capture_active = false; }
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("long-capture-finish-success:") => {
+                                        let payload = message.trim_start_matches("long-capture-finish-success:");
+                                        match serde_json::from_str::<serde_json::Value>(payload) {
+                                            Ok(value) => {
+                                                if let Some(path) = value.get("path").and_then(|v| v.as_str()) {
+                                                    let width = value.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
+                                                    let height = value.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
+                                                    view.reset_annotation_for_new_capture();
+                                                    view.reset_ocr_for_new_capture();
+                                                    view.latest_capture_path = Some(PathBuf::from(path).into());
+                                                    view.long_capture_frames.clear();
+                                                    view.long_capture_active = false;
+                                                    view.long_capture_status = format!("长截图完成：{width}×{height}");
+                                                    view.capture_status = format!("长截图已保存：{path}");
+                                                } else {
+                                                    view.long_capture_status = "拼接结果缺少文件路径".to_owned();
+                                                }
+                                            }
+                                            Err(error) => view.long_capture_status = format!("解析拼接结果失败：{error}"),
+                                        }
+                                    }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("long-capture-finish-error:") => {
+                                        view.long_capture_status = format!("长截图拼接失败，原始帧已保留，可调整滚动位置后重试或取消：{}", message.trim_start_matches("long-capture-finish-error:"));
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("capture-success:") => {
                                         let details = message.trim_start_matches("capture-success:");
