@@ -4,7 +4,7 @@ use gpui::{Bounds, Pixels, canvas, div, img, px, rgb, rgba, App, Context, Entity
 use gpui::prelude::*;
 use gpui_platform::application;
 use newtools_capture::annotation::{Annotation, AnnotationCanvasTransform, AnnotationDocument, AnnotationEditor, AnnotationTool, TextEmphasis, TextFontFamily};
-use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, DesktopPoint, DesktopSelectionSession, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
+use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, stitch_vertical_capture_files, DesktopPoint, DesktopSelectionSession, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
 use newtools_clipboard::{ClipboardEntry, ClipboardStore, get_clipboard_text, set_clipboard_text, watch_clipboard_with_callback};
 use newtools_download::{DownloadManager, DownloadRecord, DownloadStatus, spawn_download};
 use newtools_ocr::{OcrDocument, OcrModelBundleManifest, OcrModelFiles, OcrTask, PP_OCR_V6_SMALL_MODEL_ID, PP_OCR_V6_SMALL_MODEL_VERSION, download_and_install_model_bundle, spawn_ocr_file, spawn_ocr_region_file};
@@ -108,6 +108,9 @@ struct RootView {
     action_tasks: Vec<TaskHandle>,
     watch_status: String,
     capture_status: String,
+    long_capture_active: bool,
+    long_capture_frames: Vec<PathBuf>,
+    long_capture_status: String,
     latest_capture_path: Option<Arc<std::path::Path>>,
     annotation_editor: Arc<Mutex<Option<AnnotationEditor>>>,
     annotation_status: String,
@@ -1664,6 +1667,81 @@ impl RootView {
             context.report_progress(1.0, message);
         });
         self.action_tasks.push(task);
+    }
+
+    fn begin_long_capture(&mut self) {
+        if self.long_capture_active {
+            self.long_capture_status = "长截图正在进行，请继续采集或完成拼接".to_owned();
+            return;
+        }
+        self.long_capture_frames.clear();
+        self.long_capture_active = true;
+        self.long_capture_status = "正在采集首帧；应用最小化后会自动截图".to_owned();
+        self.capture_long_frame(true);
+    }
+
+    fn capture_next_long_frame(&mut self) {
+        if !self.long_capture_active {
+            self.long_capture_status = "请先开始长截图".to_owned();
+            return;
+        }
+        self.long_capture_status = "正在采集下一帧；请保持与上一帧相同的页面宽度".to_owned();
+        self.capture_long_frame(false);
+    }
+
+    fn capture_long_frame(&mut self, first: bool) {
+        self.action_tasks.retain(|task| !task.is_finished());
+        let task = self.runtime.spawn("long-capture-frame", move |context| {
+            // Let the main window minimize and the previously active target window
+            // become visible before asking the OS for a screen capture.
+            std::thread::sleep(Duration::from_millis(650));
+            match capture_primary_screen() {
+                Ok(output) => {
+                    let payload = serde_json::json!({
+                        "first": first,
+                        "path": output.path.display().to_string(),
+                        "width": output.width,
+                        "height": output.height
+                    });
+                    context.report_progress(1.0, format!("long-capture-frame-success:{payload}"));
+                }
+                Err(error) => context.report_progress(1.0, format!("long-capture-frame-error:{error}")),
+            }
+        });
+        self.action_tasks.push(task);
+    }
+
+    fn finish_long_capture(&mut self) {
+        if !self.long_capture_active || self.long_capture_frames.len() < 2 {
+            self.long_capture_status = "至少采集两帧后才能完成长截图".to_owned();
+            return;
+        }
+        self.long_capture_status = "正在匹配重叠区域并拼接长截图…".to_owned();
+        let paths = self.long_capture_frames.clone();
+        let task = self.runtime.spawn("long-capture-stitch", move |context| {
+            match stitch_vertical_capture_files(&paths) {
+                Ok(output) => {
+                    for path in &paths { let _ = std::fs::remove_file(path); }
+                    let payload = serde_json::json!({
+                        "path": output.path.display().to_string(),
+                        "width": output.width,
+                        "height": output.height
+                    });
+                    context.report_progress(1.0, format!("long-capture-finish-success:{payload}"));
+                }
+                Err(error) => context.report_progress(1.0, format!("long-capture-finish-error:{error}")),
+            }
+        });
+        self.action_tasks.push(task);
+    }
+
+    fn cancel_long_capture(&mut self) {
+        let paths = std::mem::take(&mut self.long_capture_frames);
+        self.long_capture_active = false;
+        self.long_capture_status = "长截图已取消".to_owned();
+        let _ = self.runtime.spawn("long-capture-cleanup", move |_| {
+            for path in paths { let _ = std::fs::remove_file(path); }
+        });
     }
 
     fn start_screen_capture(&mut self) {
@@ -3816,6 +3894,9 @@ fn main() {
                     action_tasks: Vec::new(),
                     watch_status: "监听已关闭".to_owned(),
                     capture_status: "尚未截图".to_owned(),
+                    long_capture_active: false,
+                    long_capture_frames: Vec::new(),
+                    long_capture_status: "尚未开始长截图".to_owned(),
                     latest_capture_path: None,
                     annotation_editor: Arc::new(Mutex::new(None)),
                     annotation_status: "选择一张截图后即可打开标注编辑器".to_owned(),
