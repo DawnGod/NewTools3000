@@ -239,8 +239,10 @@ mod tests {
     #[test]
     fn dispatch_requires_running_state_and_verified_context() {
         let mut gate = AdapterConformance::new(safe_descriptor());
+        gate.set_opted_in(true);
         let context = InputContext {
             application_id: Some("editor".into()),
+            control_id: Some("editor-main".into()),
             is_secure: false,
             is_supported: true,
         };
@@ -261,8 +263,10 @@ mod tests {
     #[test]
     fn losing_permission_resets_partial_trigger() {
         let mut gate = AdapterConformance::new(safe_descriptor());
+        gate.set_opted_in(true);
         let context = InputContext {
             application_id: Some("editor".into()),
+            control_id: Some("editor-main".into()),
             is_secure: false,
             is_supported: true,
         };
