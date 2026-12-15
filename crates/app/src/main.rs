@@ -97,6 +97,7 @@ struct RootView {
     region_width: u32,
     region_height: u32,
     ocr_model_directory: PathBuf,
+    ocr_model_available: bool,
     ocr_status: String,
     ocr_progress: f32,
     ocr_document: Option<OcrDocument>,
@@ -1632,6 +1633,12 @@ impl RootView {
             return;
         }
         let models = OcrModelFiles::pp_ocr_v6_small(&self.ocr_model_directory);
+        if let Err(error) = models.validate() {
+            self.ocr_model_available = false;
+            self.ocr_status = format!("模型未就绪：{error}");
+            return;
+        }
+        self.ocr_model_available = true;
         self.ocr_document = None;
         self.ocr_progress = 0.0;
         self.ocr_status = "正在准备离线识别…".to_owned();
@@ -2443,13 +2450,23 @@ impl Render for RootView {
                                     div().mt_4().p_5().rounded_lg().bg(panel).border_1().border_color(panel_border).gap_3()
                                         .child("离线 OCR · PP-OCRv6 small")
                                         .child(format!("模型目录：{}", self.ocr_model_directory.display()))
-                                        .child(format!("模型状态：{}", if OcrModelFiles::pp_ocr_v6_small(&self.ocr_model_directory).validate().is_ok() { "已安装（文件检查通过）" } else { "未安装或文件不完整" }))
+                                        .child(format!("模型状态：{}", if self.ocr_model_available { "已安装（文件检查通过）" } else { "未检测或文件不完整；点击识别时会校验" }))
                                         .child(format!("当前图片：{}", self.latest_capture_path.as_ref().map(|path| path.display().to_string()).unwrap_or_else(|| "尚无最近截图".to_owned())))
                                         .child(format!("任务状态：{} · {:.0}%", self.ocr_status, self.ocr_progress * 100.0))
                                         .child(
                                             div().px_3().py_2().rounded_md().bg(accent).child("识别最近截图")
                                                 .on_click(cx.listener(|this, _, _, cx| { this.run_ocr(); cx.notify(); }))
                                         )
+                                        .when(self.ocr_task.is_some(), |panel_content| {
+                                            panel_content.child(
+                                                div().px_3().py_2().rounded_md().bg(panel_border).child("取消识别")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        if let Some(task) = this.ocr_task.as_ref() { task.cancel(); }
+                                                        this.ocr_status = "正在取消识别…".to_owned();
+                                                        cx.notify();
+                                                    }))
+                                            )
+                                        })
                                         .child(
                                             div().text_xs().text_color(muted)
                                                 .child("模型尚未自动下载。请将经过来源与 SHA-256 校验的 PP-OCRv6 small 三个模型文件放入上述目录；未安装模型时不会返回伪造结果。")
@@ -2663,6 +2680,7 @@ fn main() {
                     region_width: 640,
                     region_height: 360,
                     ocr_model_directory: PathBuf::from(&config_path).parent().unwrap_or_else(|| std::path::Path::new(".")).join("models").join("ocr").join("pp-ocrv6-small").join("1.0.0"),
+                    ocr_model_available: false,
                     ocr_status: "尚未开始识别；需要先安装模型文件。".to_owned(),
                     ocr_progress: 0.0,
                     ocr_document: None,
