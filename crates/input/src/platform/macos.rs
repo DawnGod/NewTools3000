@@ -451,6 +451,7 @@ fn insert_for_hotkey(state: &Arc<SharedState>, hotkey_id: u32) {
 }
 
 fn focused_editable_element(app: &App) -> Option<Element> {
+    let app_pid = app.pid?;
     let mut stack = Vec::new();
     let roots = app.children().ok()?;
     stack.extend(roots.into_iter().map(|element| (element, 0usize)));
@@ -465,7 +466,7 @@ fn focused_editable_element(app: &App) -> Option<Element> {
             && !element.states.password
             && element.states.enabled
             && matches!(element.role, Role::TextField | Role::TextArea)
-            && element.pid == app.pid
+            && element.pid == Some(app_pid)
             && element.handle != 0
         {
             return Some(element);
