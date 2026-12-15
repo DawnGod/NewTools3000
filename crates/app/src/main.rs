@@ -3742,7 +3742,7 @@ impl Render for RootView {
                                         .child("普通缩写不需要特殊符号；输入完整缩写后按空格或回车才会触发。需要特殊前缀时，可以在规则中自行设置，不会强制使用 /。")
                                         .child(format!("规则数量：{} · {}", self.input_rules.rules.len(), self.input_status))
                                         .child(format!("系统输入状态：{}", self.input_adapter_status))
-                                        .child("自动展开仅适用于 Windows 上同时提供 TextEdit、Text、Value UI Automation 模式的文本控件。密码控件、组合输入中的 IME 文本、无法验证焦点或无法恢复光标的控件都会被跳过。")
+                                        .child("自动展开仅适用于 Windows 上同时提供 TextEdit、Text、Value UI Automation 模式的标准 Edit 控件（单次文档不超过 64 KiB）。密码/只读控件、选中文本、IME 组合中的文本、终端/远程桌面会话、无法验证焦点或无法恢复光标的控件都会被跳过。")
                                         .when(!self.input_json_editing && !self.input_search_active && self.input_field_editing.is_none(), |panel_content| panel_content.child(
                                             div().flex().gap_2()
                                                 .child(div().id("input-add-example").px_3().py_2().rounded_md().bg(accent).child("添加邮箱缩写示例")
