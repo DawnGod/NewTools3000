@@ -73,6 +73,7 @@ struct SharedState {
     rules: RwLock<RuleSet>,
     session: Mutex<InputSession>,
     snapshots: Mutex<HashMap<String, Snapshot>>,
+    hotkey_status: RwLock<String>,
 }
 
 impl SharedState {
@@ -83,6 +84,7 @@ impl SharedState {
             rules: RwLock::new(rules),
             session: Mutex::new(InputSession::new()),
             snapshots: Mutex::new(HashMap::new()),
+            hotkey_status: RwLock::new("尚未注册快捷键".to_owned()),
         }
     }
 
@@ -185,6 +187,9 @@ impl SystemInputAdapter {
 
     pub fn is_running(&self) -> bool { self.running }
     pub fn status(&self) -> &str { &self.status }
+    pub fn hotkey_status(&self) -> String {
+        self.state.hotkey_status.read().map(|status| status.clone()).unwrap_or_else(|_| "无法读取快捷键状态".to_owned())
+    }
 }
 
 impl InputPlatformAdapter for SystemInputAdapter {
@@ -377,10 +382,22 @@ fn sync_registered_hotkeys(state: &Arc<SharedState>, registered: &mut HashMap<i3
         unsafe { UnregisterHotKey(std::ptr::null_mut(), *id); }
     }
     registered.clear();
+    let mut errors = Vec::new();
     for (id, (rule_id, chord, modifiers, vk)) in desired {
-        if unsafe { RegisterHotKey(std::ptr::null_mut(), id, modifiers, vk) } != 0 {
-            registered.insert(id, (rule_id, chord));
+        if unsafe { RegisterHotKey(std::ptr::null_mut(), id, modifiers, vk) } == 0 {
+            errors.push(format!("{chord}（规则 {rule_id}）注册失败，可能被系统或其他程序占用"));
         }
+        // Track attempted bindings too, so one unavailable chord does not force
+        // every other registered shortcut to be torn down and recreated each tick.
+        registered.insert(id, (rule_id, chord));
+    }
+    if let Ok(mut status) = state.hotkey_status.write() {
+        *status = if errors.is_empty() {
+            if registered.is_empty() { "没有启用的快捷键规则".to_owned() }
+            else { format!("已注册 {} 个全局快捷键", registered.len()) }
+        } else {
+            errors.join("；")
+        };
     }
 }
 
