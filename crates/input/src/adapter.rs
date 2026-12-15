@@ -18,6 +18,8 @@ pub struct AdapterCapabilities {
     pub native_text_replacement: bool,
     /// Distinguishes IME composition from committed text.
     pub ime_commit_awareness: bool,
+    /// Can register native system-wide shortcut chords for explicit template insertion.
+    pub global_hotkeys: bool,
 }
 
 impl AdapterCapabilities {
@@ -27,6 +29,13 @@ impl AdapterCapabilities {
             && self.secure_field_detection
             && self.native_text_replacement
             && self.ime_commit_awareness
+    }
+
+    pub fn safe_for_hotkey_insertion(self) -> bool {
+        self.global_hotkeys
+            && self.focus_identity
+            && self.secure_field_detection
+            && self.native_text_replacement
     }
 }
 
@@ -64,6 +73,12 @@ impl AdapterDescriptor {
         self.lifecycle == AdapterLifecycle::Running
             && self.permission.allows_operation()
             && self.capabilities.safe_for_expansion()
+    }
+
+    pub fn can_insert_hotkeys(&self) -> bool {
+        self.lifecycle == AdapterLifecycle::Running
+            && self.permission.allows_operation()
+            && self.capabilities.safe_for_hotkey_insertion()
     }
 }
 
@@ -150,6 +165,7 @@ mod tests {
                 secure_field_detection: true,
                 native_text_replacement: true,
                 ime_commit_awareness: true,
+                global_hotkeys: true,
             },
             permission: PermissionState::Granted,
             lifecycle: AdapterLifecycle::Running,
