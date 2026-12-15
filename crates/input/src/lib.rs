@@ -199,6 +199,48 @@ fn end_matches(end: &TriggerEnd, terminator: Option<char>) -> bool {
     }
 }
 
+
+#[derive(Clone, Debug)]
+pub struct RuleStore {
+    path: std::path::PathBuf,
+}
+
+impl RuleStore {
+    pub fn new(path: impl Into<std::path::PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    pub fn load(&self) -> anyhow::Result<RuleSet> {
+        if !self.path.exists() {
+            return Ok(RuleSet::default());
+        }
+        let contents = std::fs::read_to_string(&self.path)
+            .map_err(|error| anyhow::anyhow!("读取规则文件 {} 失败：{error}", self.path.display()))?;
+        let rules: RuleSet = serde_json::from_str(&contents)
+            .map_err(|error| anyhow::anyhow!("规则文件格式无效：{error}"))?;
+        rules.validate().map_err(|error| anyhow::anyhow!("规则文件校验失败：{error}"))?;
+        Ok(rules)
+    }
+
+    /// Saves a fully validated snapshot through a same-directory temporary file.
+    /// A failed serialization or write never truncates the previous rule file.
+    pub fn save(&self, rules: &RuleSet) -> anyhow::Result<()> {
+        rules.validate().map_err(|error| anyhow::anyhow!("拒绝保存无效规则：{error}"))?;
+        let parent = self.path.parent().ok_or_else(|| anyhow::anyhow!("规则文件路径没有父目录"))?;
+        std::fs::create_dir_all(parent)?;
+        let bytes = serde_json::to_vec_pretty(rules)?;
+        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+        std::io::Write::write_all(&mut temporary, &bytes)?;
+        temporary.persist(&self.path)
+            .map_err(|error| anyhow::anyhow!("替换规则文件 {} 失败：{}", self.path.display(), error.error))?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,6 +308,35 @@ mod tests {
         a.enabled = false;
         let set = RuleSet { rules: vec![a] };
         assert!(set.match_text("x", Some(' '), None).is_none());
+    }
+
+
+    #[test]
+    fn rule_store_round_trips_and_missing_file_is_empty() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = RuleStore::new(directory.path().join("input-rules.json"));
+        assert!(store.load().unwrap().rules.is_empty());
+        let mut rules = RuleSet::default();
+        rules.upsert(rule("mail", "myemail", TriggerMode::Abbreviation)).unwrap();
+        store.save(&rules).unwrap();
+        assert_eq!(store.load().unwrap().rules, rules.rules);
+    }
+
+    #[test]
+    fn rule_store_refuses_conflicts_without_overwriting_previous_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = RuleStore::new(directory.path().join("input-rules.json"));
+        let mut valid = RuleSet::default();
+        valid.upsert(rule("mail", "myemail", TriggerMode::Abbreviation)).unwrap();
+        store.save(&valid).unwrap();
+        let before = std::fs::read(store.path()).unwrap();
+
+        let invalid = RuleSet { rules: vec![
+            rule("first", "same", TriggerMode::Abbreviation),
+            rule("second", "same", TriggerMode::Abbreviation),
+        ]};
+        assert!(store.save(&invalid).is_err());
+        assert_eq!(std::fs::read(store.path()).unwrap(), before);
     }
 
     #[test]
