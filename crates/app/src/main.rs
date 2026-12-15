@@ -3027,17 +3027,18 @@ fn main() {
                                         view.ocr_task = None;
                                         view.ocr_task_id = None;
                                         view.ocr_region_target = None;
-                                        view.ocr_region_target = None;
                                     }
                                     CoreEvent::TaskCancelled { id } if view.ocr_task_id == Some(id) => {
                                         view.ocr_status = "识别任务已取消".to_owned();
                                         view.ocr_task = None;
                                         view.ocr_task_id = None;
+                                        view.ocr_region_target = None;
                                     }
                                     CoreEvent::TaskFailed { id, message } if view.ocr_task_id == Some(id) => {
                                         view.ocr_status = format!("OCR 后台任务异常：{message}");
                                         view.ocr_task = None;
                                         view.ocr_task_id = None;
+                                        view.ocr_region_target = None;
                                     }
                                     CoreEvent::TaskCancelled { id } if view.watch_task_id == Some(id) => {
                                         view.watch_status = "监听已关闭".to_owned();
