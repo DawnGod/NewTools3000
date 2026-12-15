@@ -277,8 +277,8 @@ pub fn apply_annotations(image: &mut RgbaImage, annotations: &[Annotation]) -> R
                         bold: *bold,
                         italic: *italic,
                         font_family: *font_family,
-            letter_spacing: *letter_spacing,
-            alignment: *alignment,
+                        letter_spacing: *letter_spacing,
+                        alignment: *alignment,
                     },
                     font_system,
                     cache,
@@ -326,7 +326,7 @@ fn validate_annotation(image: &RgbaImage, annotation: &Annotation) -> Result<()>
                 bail!("序号标注必须为 1–99，且标记完整位于截图范围内");
             }
         }
-        Annotation::Text { x, y, text, font_size, max_width, color, .. } => {
+        Annotation::Text { x, y, text, font_size, max_width, color, letter_spacing, .. } => {
             let line_count = text.lines().count();
             if *x >= image_width || *y >= image_height
                 || text.trim().is_empty()
