@@ -526,7 +526,7 @@ fn process_hotkey_chord(automation: &UIAutomation, state: &Arc<SharedState>, cho
         let document_range = text.get_document_range().ok()?;
         let document = document_range.get_text(65_537).ok()?;
         if document.len() > 65_536 || value.get_value().ok()? != document { return None; }
-        let mut prefix = document_range.clone();
+        let prefix = document_range.clone();
         prefix.move_endpoint_by_range(TextPatternRangeEndpoint::End, &caret, TextPatternRangeEndpoint::Start).ok()?;
         let cursor_utf16 = prefix.get_text(-1).ok()?.encode_utf16().count();
         let (updated, new_caret_utf16) = insert_text_at_utf16(&document, cursor_utf16, &replacement)?;
