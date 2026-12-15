@@ -663,6 +663,38 @@ mod tests {
     }
 
     #[test]
+    fn content_type_is_part_of_the_deduplication_fingerprint() {
+        let (_directory, store) = test_store();
+        store.add_text("same").unwrap();
+        store.add_rich_text("same", "<b>same</b>").unwrap();
+        let entries = store.list(10).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().any(|entry| entry.kind == ClipboardKind::Text));
+        assert!(entries.iter().any(|entry| entry.kind == ClipboardKind::RichText));
+    }
+
+    #[test]
+    fn group_rename_validates_names_and_preserves_assignments() {
+        let (_directory, store) = test_store();
+        store.add_text("item").unwrap();
+        let entry_id = store.list(1).unwrap()[0].id;
+        let group_id = store.create_group("Initial").unwrap();
+        store.assign_group(entry_id, Some(group_id)).unwrap();
+        store.rename_group(group_id, "Renamed").unwrap();
+        assert_eq!(store.list_groups().unwrap()[0].name, "Renamed");
+        assert!(store.rename_group(group_id, " ").is_err());
+        assert_eq!(store.list(1).unwrap()[0].group_id, Some(group_id));
+    }
+
+    #[test]
+    fn extra_content_capture_is_disabled_by_default() {
+        let options = ClipboardCaptureOptions::default();
+        assert!(!options.rich_text);
+        assert!(!options.images);
+        assert!(!options.files);
+    }
+
+    #[test]
     fn clear_unpinned_preserves_pinned_and_favorite_entries() {
         let (_directory, store) = test_store();
         store.add_text("keep pinned").unwrap();
