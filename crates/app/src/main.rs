@@ -4150,6 +4150,7 @@ fn main() {
                         }
                         Err(error) => {
                             config.input_expansion_enabled = false;
+                            if let Some(store) = config_store.as_ref() { let _ = store.save(&config); }
                             format!("自动展开未能启动：{error}")
                         }
                     }

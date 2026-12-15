@@ -14,7 +14,7 @@ The input enhancement module provides local text expansion and template insertio
 6. A `TextReplacement` is returned to the adapter with the application and control identities captured at match time. The adapter compares those identities with the live focus immediately before editing, resolves the action against the complete committed-text event using `replacement_range_utf16_units`, and applies the resulting UTF-16 range. The helper rejects underflow and ranges that split a UTF-8 character. A single committed-text event can contain several triggers; resolve the whole batch with `resolve_replacements_for_context` and apply ranges in descending start-position order (right to left), so replacing later text cannot shift the coordinates of earlier ranges. If native replacement fails or the focus changes before application, the adapter must dispatch `ReplacementFailed` so the session drops its buffered suffix rather than continuing with text that no longer matches the actual field.
 7. Focus changes, disabled state, and IME composition start clear the buffer so partial triggers cannot leak between fields.
 
-The core does not install hooks, inspect windows, or write into other applications. Platform adapters own those operations and must be independently opt-in.
+The core does not install hooks, inspect windows, or write into other applications. Platform adapters own those operations and must be independently opt-in. The app persists the user's Windows input-expansion preference, but every runtime adapter instance starts disabled until the application explicitly opens the listener.
 
 Before forwarding committed text, an adapter must provide an `InputContext` confirming that the focused control is supported and is not a secure field. Unknown focus, secure fields, and unsupported controls fail closed and clear the pending buffer. Adapters must never infer safety merely from a process name.
 
@@ -39,7 +39,7 @@ Before forwarding committed text, an adapter must provide an `InputContext` conf
 
 ## Platform considerations
 
-- Windows: a low-level keyboard hook alone is insufficient for reliable IME-aware text expansion. Prefer a text-service/accessibility integration that can distinguish committed text and secure controls. Any fallback must be explicitly enabled and narrowly scoped.
+- Windows: the first native adapter uses UI Automation `TextEdit_TextChanged` events and `GetActiveComposition` to defer processing while an IME composition range is active. It requires a focused element exposing `TextEditPattern`, `TextPattern2` caret ranges, and writable `ValuePattern`; it checks `IsPassword`, foreground focus identity, process image name, and runtime control ID before matching. Replacement updates the control through `ValuePattern.SetValue` and restores the caret through a text range. Controls that do not expose every required pattern are skipped. This is intentionally a narrow compatibility subset, not universal Windows input support.
 - macOS: Accessibility permission is required for observing and modifying other applications' text. Explain the permission and provide an immediate disable switch.
 - Linux/X11: desktop input APIs differ by environment and compositor.
 - Linux/Wayland: global input observation is intentionally restricted by many compositors. Do not bypass compositor security; support only an approved portal/compositor integration where available.
@@ -53,7 +53,9 @@ Implemented:
 - IME composition, focus reset, grapheme-aware backspace, Unicode/CJK punctuation and boundary-aware matching.
 - Replacement actions bound to the verified application/control identity snapshot, with both trigger length and distance from the final cursor for batched IME commits, plus checked helpers that resolve event-relative UTF-8 offsets into UTF-16 ranges and validate focus-bound, non-overlapping batches ordered right-to-left for safe in-place editing; failed native replacement has an explicit `ReplacementFailed` event that clears the session, preventing stale matcher state from being reused after a rejected or interrupted edit.
 - Verified focus-context gate in the core; secure/unknown/unsupported contexts and missing application/control identities fail closed. Application and control identities are compared on every committed-text event, and lock/suspend events clear the pending suffix buffer.
-- Adapter conformance layer: explicit capability, permission, lifecycle, and user opt-in reporting; each new adapter instance starts opted out, and dispatch is blocked until explicit opt-in. Expansion is gated unless committed-text delivery, application/control focus identity, secure-field detection, native replacement, and IME commit awareness are all available. Consent changes, stopping, focus changes, system lock/suspend, or losing permission clear the pending session. This is a testable contract, not an installed OS adapter.
+- Adapter conformance layer: explicit capability, permission, lifecycle, and user opt-in reporting; each new adapter instance starts opted out, and dispatch is blocked until explicit opt-in.
+- Windows UI Automation adapter: listens for text-edit change events, ignores non-empty active IME composition ranges, checks current focus against the event sender, rejects password/readonly/unsupported controls, resolves application identity from the process image and control identity from UIA runtime IDs, performs value-pattern replacement and restores the caret with a text range. It retains only per-control text snapshots needed to identify insertions; it does not persist or log typed text.
+- App settings integration: system-level expansion is disabled by default, can be enabled/disabled explicitly, and the selected preference is persisted. The listener is stopped when the app adapter is dropped.
 - GPUI basic rule actions, advanced validated JSON editor, and file-picker-based JSON import/export. Import files are size-limited and validated before replacing active rules; exports use a temporary file before final placement.
 - Basic manual snippet workflow: create a manual rule example and copy its replacement text through the background task runtime.
 - Core search API for enabled manual templates by case-insensitive name or replacement-content query.
@@ -62,7 +64,7 @@ Implemented:
 - Manual template renderer supports explicit `{date}`, `{time}`, and `{clipboard}` values. The core never reads the system clock or clipboard itself; callers opt in by supplying snapshots. Missing values remain literal, unknown placeholders are untouched, and rendered output is capped at 64 KiB.
 
 Not yet implemented:
-- Native platform adapters and actual permission/security-control detection, plus per-application identity providers.
+- macOS/Linux native adapters and platform permission integrations. Windows UIA adapter currently supports only controls exposing TextEditPattern, TextPattern2 caret ranges, and writable ValuePattern; unsupported controls fail closed.
 - Field-by-field rule editing form (the advanced JSON editor currently covers all fields).
 - Global hotkey execution and a user-controlled clipboard-variable permission/context provider.
 - Manual template copy now supplies local date/time snapshots. Clipboard is deliberately not read automatically; `{clipboard}` remains unchanged until a future explicit opt-in provider is added.
