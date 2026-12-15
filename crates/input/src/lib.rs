@@ -475,7 +475,7 @@ impl InputSession {
             InputEvent::Backspace => { self.backspace(); Vec::new() }
             InputEvent::FocusChanged => { self.focus_changed(); Vec::new() }
             InputEvent::CompositionStarted => { self.composition_started(); Vec::new() }
-            InputEvent::SystemLocked | InputEvent::SystemSuspended => { self.reset(); Vec::new() }
+            InputEvent::SystemLocked | InputEvent::SystemSuspended | InputEvent::ReplacementFailed => { self.reset(); Vec::new() }
             InputEvent::SetEnabled(enabled) => { self.set_enabled(enabled); Vec::new() }
         }
     }
