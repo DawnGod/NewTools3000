@@ -486,11 +486,12 @@ fn read_clipboard_payload(clipboard: &mut Clipboard, options: ClipboardCaptureOp
     }
     if options.images {
         if let Ok(image) = clipboard.get_image() {
-        return Some(ClipboardPayload::Image {
-            width: image.width,
-            height: image.height,
-            rgba: image.bytes.into_owned(),
-        });
+            return Some(ClipboardPayload::Image {
+                width: image.width,
+                height: image.height,
+                rgba: image.bytes.into_owned(),
+            });
+        }
     }
     clipboard.get_text().ok().map(ClipboardPayload::Text)
 }
