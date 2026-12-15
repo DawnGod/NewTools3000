@@ -199,7 +199,7 @@ fn end_matches(end: &TriggerEnd, terminator: Option<char>) -> bool {
     match end {
         TriggerEnd::Immediate => true,
         TriggerEnd::SpaceOrEnter => matches!(terminator, Some(' ' | '\n' | '\r')),
-        TriggerEnd::SpaceEnterOrPunctuation => terminator.is_some_and(|ch| ch.is_whitespace() || ch.is_ascii_punctuation()),
+        TriggerEnd::SpaceEnterOrPunctuation => terminator.is_some_and(is_word_boundary),
         TriggerEnd::Tab => terminator == Some('\t'),
     }
 }
