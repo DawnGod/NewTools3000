@@ -22,6 +22,9 @@ pub struct AppConfig {
     pub minimize_to_tray: bool,
     pub show_system_notifications: bool,
     pub clipboard_history_enabled: bool,
+    pub clipboard_capture_rich_text_enabled: bool,
+    pub clipboard_capture_images_enabled: bool,
+    pub clipboard_capture_files_enabled: bool,
     pub clipboard_template_variable_enabled: bool,
     pub input_expansion_enabled: bool,
     pub language: String,
@@ -36,6 +39,9 @@ impl Default for AppConfig {
             minimize_to_tray: true,
             show_system_notifications: true,
             clipboard_history_enabled: false,
+            clipboard_capture_rich_text_enabled: false,
+            clipboard_capture_images_enabled: false,
+            clipboard_capture_files_enabled: false,
             clipboard_template_variable_enabled: false,
             input_expansion_enabled: false,
             language: "system".to_owned(),
@@ -115,6 +121,9 @@ mod tests {
         let config = store.load().unwrap();
         assert_eq!(config, AppConfig::default());
         assert!(!config.clipboard_template_variable_enabled);
+        assert!(!config.clipboard_capture_rich_text_enabled);
+        assert!(!config.clipboard_capture_images_enabled);
+        assert!(!config.clipboard_capture_files_enabled);
         assert!(!config.input_expansion_enabled);
     }
 
@@ -122,11 +131,14 @@ mod tests {
     fn config_round_trips() {
         let dir = tempfile::tempdir().unwrap();
         let store = ConfigStore::in_directory(dir.path());
-        let config = AppConfig { launch_at_login: true, clipboard_template_variable_enabled: true, input_expansion_enabled: true, language: "zh-CN".into(), ..Default::default() };
+        let config = AppConfig { launch_at_login: true, clipboard_template_variable_enabled: true, clipboard_capture_rich_text_enabled: true, clipboard_capture_images_enabled: true, clipboard_capture_files_enabled: true, input_expansion_enabled: true, language: "zh-CN".into(), ..Default::default() };
         store.save(&config).unwrap();
         assert!(store.load().unwrap().launch_at_login);
         assert_eq!(store.load().unwrap().language, "zh-CN");
         assert!(store.load().unwrap().clipboard_template_variable_enabled);
+        assert!(store.load().unwrap().clipboard_capture_rich_text_enabled);
+        assert!(store.load().unwrap().clipboard_capture_images_enabled);
+        assert!(store.load().unwrap().clipboard_capture_files_enabled);
         assert!(store.load().unwrap().input_expansion_enabled);
     }
 }
