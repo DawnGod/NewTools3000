@@ -136,7 +136,10 @@ impl RuleSet {
 
         // Prefer the longest exact suffix; stable ordering makes equal-length matches deterministic.
         candidates.sort_by(|a, b| b.trigger.len().cmp(&a.trigger.len()).then_with(|| a.id.cmp(&b.id)));
-        let rule = candidates.first()?;
+        let rule = candidates.into_iter().find(|rule| {
+            let prefix_len = input.len().saturating_sub(rule.trigger.len());
+            prefix_len == 0 || input[..prefix_len].chars().next_back().is_some_and(is_word_boundary)
+        })?;
         Some(ExpansionMatch {
             rule_id: rule.id.clone(),
             replacement: rule.replacement.clone(),
@@ -201,6 +204,113 @@ fn end_matches(end: &TriggerEnd, terminator: Option<char>) -> bool {
     }
 }
 
+
+
+fn is_word_boundary(ch: char) -> bool {
+    ch.is_whitespace()
+        || ch.is_ascii_punctuation()
+        || matches!(ch,
+            '，' | '。' | '！' | '？' | '；' | '：' | '、' | '（' | '）' |
+            '【' | '】' | '《' | '》' | '「' | '」' | '『' | '』' |
+            '…' | '—' | '～' | '·' | '／' | '＼' | '｜'
+        )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextReplacement {
+    pub rule_id: String,
+    /// UTF-8 bytes immediately before the cursor to replace. The platform adapter
+    /// must translate this to its native text-range unit (often UTF-16 code units).
+    pub delete_before_cursor_bytes: usize,
+    pub insert_text: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct InputSession {
+    buffer: String,
+    enabled: bool,
+}
+
+impl InputSession {
+    pub fn new() -> Self {
+        Self { buffer: String::new(), enabled: true }
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        self.buffer.clear();
+    }
+
+    pub fn reset(&mut self) {
+        self.buffer.clear();
+    }
+
+    pub fn backspace(&mut self) {
+        self.buffer.pop();
+    }
+
+    pub fn composition_started(&mut self) {
+        // Do not match provisional IME composition text.
+        self.buffer.clear();
+    }
+
+    pub fn focus_changed(&mut self) {
+        // Never carry a partial trigger across fields or applications.
+        self.buffer.clear();
+    }
+
+    pub fn buffered_text(&self) -> &str {
+        &self.buffer
+    }
+
+    /// Process text that has already been committed by the platform text-input
+    /// system. IME adapters must call this only after composition commit.
+    pub fn committed_text(
+        &mut self,
+        text: &str,
+        rules: &RuleSet,
+        application: Option<&str>,
+    ) -> Vec<TextReplacement> {
+        const MAX_BUFFER_BYTES: usize = 4096;
+        let mut replacements = Vec::new();
+        if !self.enabled { return replacements; }
+
+        for ch in text.chars() {
+            if is_word_boundary(ch) {
+                if let Some(found) = rules.match_text(&self.buffer, Some(ch), application) {
+                    let keep = self.buffer.len().saturating_sub(found.consumed_bytes);
+                    self.buffer.truncate(keep);
+                    replacements.push(TextReplacement {
+                        rule_id: found.rule_id,
+                        delete_before_cursor_bytes: found.consumed_bytes,
+                        insert_text: found.replacement,
+                    });
+                }
+                self.buffer.push(ch);
+            } else {
+                self.buffer.push(ch);
+                if let Some(found) = rules.match_text(&self.buffer, None, application) {
+                    let keep = self.buffer.len().saturating_sub(found.consumed_bytes);
+                    self.buffer.truncate(keep);
+                    replacements.push(TextReplacement {
+                        rule_id: found.rule_id,
+                        delete_before_cursor_bytes: found.consumed_bytes,
+                        insert_text: found.replacement,
+                    });
+                }
+            }
+
+            while self.buffer.len() > MAX_BUFFER_BYTES {
+                if let Some((index, _)) = self.buffer.char_indices().nth(1) {
+                    self.buffer.drain(..index);
+                } else {
+                    self.buffer.clear();
+                }
+            }
+        }
+        replacements
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct RuleStore {
@@ -351,6 +461,64 @@ mod tests {
         assert!(set.match_text("x", Some(' '), None).is_none());
     }
 
+
+
+    #[test]
+    fn session_expands_only_at_word_boundaries() {
+        let rules = RuleSet { rules: vec![rule("mail", "myemail", TriggerMode::Abbreviation)] };
+        let mut session = InputSession::new();
+        assert!(session.committed_text("xmyemail ", &rules, None).is_empty());
+        session.focus_changed();
+        let found = session.committed_text("myemail ", &rules, None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].delete_before_cursor_bytes, 7);
+        assert_eq!(found[0].insert_text, "expanded:mail");
+        assert_eq!(session.buffered_text(), " ");
+    }
+
+    #[test]
+    fn session_handles_backspace_and_ime_commit_without_provisional_matching() {
+        let rules = RuleSet { rules: vec![rule("mail", "myemail", TriggerMode::Abbreviation)] };
+        let mut session = InputSession::new();
+        session.committed_text("myemai", &rules, None);
+        session.composition_started();
+        assert!(session.committed_text("myemail", &rules, None).is_empty());
+        assert_eq!(session.committed_text(" ", &rules, None).len(), 1);
+
+        session.focus_changed();
+        session.committed_text("myemai", &rules, None);
+        session.backspace();
+        assert_eq!(session.buffered_text(), "myema");
+    }
+
+    #[test]
+    fn immediate_rule_expands_when_last_character_is_committed() {
+        let mut immediate = rule("tag", ";;tag", TriggerMode::Prefix);
+        immediate.end = TriggerEnd::Immediate;
+        let rules = RuleSet { rules: vec![immediate] };
+        let mut session = InputSession::new();
+        let found = session.committed_text(";;tag", &rules, None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].insert_text, "expanded:tag");
+    }
+
+    #[test]
+    fn unicode_punctuation_is_a_terminator() {
+        let rules = RuleSet { rules: vec![rule("mail", "myemail", TriggerMode::Abbreviation)] };
+        let mut session = InputSession::new();
+        assert_eq!(session.committed_text("myemail，", &rules, None).len(), 1);
+    }
+
+    #[test]
+    fn disabled_session_and_focus_change_clear_partial_input() {
+        let rules = RuleSet { rules: vec![rule("mail", "myemail", TriggerMode::Abbreviation)] };
+        let mut session = InputSession::new();
+        session.committed_text("myem", &rules, None);
+        session.focus_changed();
+        assert!(session.committed_text("ail ", &rules, None).is_empty());
+        session.set_enabled(false);
+        assert!(session.committed_text("myemail ", &rules, None).is_empty());
+    }
 
     #[test]
     fn rule_store_round_trips_and_missing_file_is_empty() {
