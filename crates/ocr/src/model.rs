@@ -4,6 +4,7 @@
 //! downloads through its configured download engine. This module owns manifest
 //! validation, streaming SHA-256 verification, staging, and atomic installation.
 
+use std::cell::RefCell;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -14,6 +15,7 @@ use sha2::{Digest, Sha256};
 use reqwest::blocking::Response;
 
 use crate::OcrModelFiles;
+use newtools_download::{DownloadManager, DownloadStatus};
 
 const MAX_MODEL_ARTIFACT_BYTES: u64 = 1024 * 1024 * 1024;
 const COPY_BUFFER_BYTES: usize = 64 * 1024;
@@ -348,6 +350,77 @@ where
     }
 }
 
+
+/// Download a manifest-pinned bundle through the application's persistent download manager.
+///
+/// Each artifact is queued and transferred by the shared download engine, then
+/// streamed through the same size/SHA-256 verifier before the model directory is
+/// atomically installed. Temporary download records and files are removed after
+/// success, failure, or cancellation.
+pub fn download_and_install_model_bundle_with_manager<IsCancelled, Progress>(
+    manifest: &OcrModelBundleManifest,
+    model_root: impl AsRef<Path>,
+    manager: &DownloadManager,
+    is_cancelled: IsCancelled,
+    progress: Progress,
+) -> Result<OcrModelFiles>
+where
+    IsCancelled: FnMut() -> bool,
+    Progress: FnMut(f32, &str),
+{
+    manifest.validate()?;
+    let total_bytes = manifest.artifacts().iter().map(|artifact| artifact.size_bytes).sum::<u64>();
+    ensure!(total_bytes > 0, "OCR model bundle has no downloadable bytes");
+
+    let download_directory = tempfile::tempdir().context("failed to create temporary OCR download directory")?;
+    let cancelled = RefCell::new(is_cancelled);
+    let progress = RefCell::new(progress);
+    let mut download_records: Vec<(i64, PathBuf)> = Vec::new();
+    let mut completed_bytes = 0_u64;
+
+    let result = install_model_bundle(
+        manifest,
+        model_root,
+        |artifact| {
+            ensure!(!(cancelled.borrow_mut())(), "OCR model installation cancelled");
+            let queued = manager.enqueue(&artifact.source_url, download_directory.path())
+                .with_context(|| format!("failed to queue OCR model asset {}", artifact.file_name))?;
+            download_records.push((queued.id, queued.destination.clone()));
+
+            let downloaded = manager.run(
+                queued.id,
+                || (cancelled.borrow_mut())(),
+                |state| {
+                    let current = completed_bytes.saturating_add(state.downloaded_bytes).min(total_bytes);
+                    let fraction = current as f64 / total_bytes as f64;
+                    (progress.borrow_mut())(fraction as f32, &artifact.file_name);
+                },
+            ).with_context(|| format!("failed to download OCR model asset {}", artifact.file_name))?;
+
+            ensure!(
+                downloaded.status == DownloadStatus::Completed,
+                "OCR model asset {} did not complete (status: {:?})",
+                artifact.file_name,
+                downloaded.status
+            );
+            completed_bytes = completed_bytes.saturating_add(artifact.size_bytes);
+            (progress.borrow_mut())(
+                (completed_bytes as f64 / total_bytes as f64) as f32,
+                &artifact.file_name,
+            );
+            File::open(&downloaded.destination)
+                .with_context(|| format!("failed to open downloaded OCR asset {}", artifact.file_name))
+        },
+        || (cancelled.borrow_mut())(),
+    );
+
+    for (id, destination) in download_records {
+        let _ = manager.delete(id, true);
+        let _ = fs::remove_file(destination);
+    }
+
+    result
+}
 
 /// Download a manifest-pinned bundle over HTTPS and install it transactionally.
 /// Every artifact is size- and SHA-256-verified by install_model_bundle.
