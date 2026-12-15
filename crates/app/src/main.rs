@@ -4076,6 +4076,10 @@ fn main() {
                                         view.download_status = format!("下载进行中：{}", message.trim_start_matches("download:"));
                                         refresh_downloads = true;
                                     }
+                                    CoreEvent::TaskProgress { message, .. } if message.starts_with("download-paused:") => {
+                                        view.download_status = format!("下载已暂停：{}", message.trim_start_matches("download-paused:"));
+                                        refresh_downloads = true;
+                                    }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("download-complete:") => {
                                         view.download_status = message.trim_start_matches("download-complete:").to_owned();
                                         refresh_downloads = true;

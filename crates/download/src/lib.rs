@@ -316,9 +316,17 @@ pub fn spawn_download(runtime: &CoreRuntime, manager: DownloadManager, id: i64) 
             },
         );
         match result {
-            Ok(record) => context.report_progress(
+            Ok(record) if record.status == DownloadStatus::Completed => context.report_progress(
                 1.0,
                 format!("download-complete:{}:{}", record.id, record.destination.display()),
+            ),
+            Ok(record) if record.status == DownloadStatus::Paused => context.report_progress(
+                1.0,
+                format!("download-paused:{}:{}", record.id, record.downloaded_bytes),
+            ),
+            Ok(record) => context.report_progress(
+                1.0,
+                format!("download-state:{}:{:?}", record.id, record.status),
             ),
             Err(error) => context.report_progress(1.0, format!("download-error:{id}:{error}")),
         }
