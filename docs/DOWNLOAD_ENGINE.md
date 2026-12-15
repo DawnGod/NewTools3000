@@ -20,7 +20,7 @@ The first engine increment supports ordinary HTTP and HTTPS file downloads. It i
 - Redirect count, connection timeout, request timeout, and read buffer size are bounded.
 - URL path filenames are treated as untrusted input and stripped of path separators, control characters, and platform-reserved characters.
 - The caller chooses an existing destination directory; the engine does not write arbitrary paths supplied by the server.
-- The engine has no GUI dependency. Callers own scheduling and cancellation.
+- The engine has no GUI dependency. `spawn_download` bridges execution to `CoreRuntime`, forwarding progress and cancellation through the shared task event stream. Callers own queue scheduling and concurrency.
 
 ## Current boundary
 

@@ -4,6 +4,7 @@
 
 use std::{fs::{self, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}, time::{Duration, SystemTime, UNIX_EPOCH}};
 use anyhow::{anyhow, bail, ensure, Context, Result};
+use newtools_core::{CoreRuntime, TaskHandle};
 use reqwest::blocking::Client;
 use reqwest::header::{CONTENT_LENGTH, RANGE};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -241,4 +242,31 @@ mod tests {
         assert_eq!(DownloadProgress { downloaded_bytes: 1, total_bytes: None }.fraction(), None);
         assert_eq!(DownloadProgress { downloaded_bytes: 5, total_bytes: Some(5) }.fraction(), Some(1.0));
     }
+}
+
+
+/// Run a persisted download on CoreRuntime. Progress and cancellation are
+/// bridged into the shared task event stream so GUI code never performs I/O.
+pub fn spawn_download(runtime: &CoreRuntime, manager: DownloadManager, id: i64) -> TaskHandle {
+    runtime.spawn("http-download", move |context| {
+        let result = manager.run(
+            id,
+            || context.is_cancelled(),
+            |progress| {
+                let fraction = progress.fraction().unwrap_or(0.0);
+                let message = match progress.total_bytes {
+                    Some(total) => format!("download:{id}:{}:{total}", progress.downloaded_bytes),
+                    None => format!("download:{id}:{}:unknown", progress.downloaded_bytes),
+                };
+                context.report_progress(fraction, message);
+            },
+        );
+        match result {
+            Ok(record) => context.report_progress(
+                1.0,
+                format!("download-complete:{}:{}", record.id, record.destination.display()),
+            ),
+            Err(error) => context.report_progress(1.0, format!("download-error:{id}:{error}")),
+        }
+    })
 }
