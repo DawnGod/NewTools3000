@@ -368,6 +368,9 @@ pub struct TextReplacement {
     /// must compare this with the live focus again immediately before editing.
     pub application_id: Option<String>,
     pub control_id: Option<String>,
+    /// UTF-8 bytes between the end of this trigger and the final cursor position
+    /// in the committed-text event. Batch adapters use this to locate earlier matches.
+    pub cursor_offset_from_end_bytes: usize,
     /// UTF-8 bytes immediately before the cursor to replace. The platform adapter
     /// must translate this to its native text-range unit (often UTF-16 code units).
     pub delete_before_cursor_bytes: usize,
@@ -524,7 +527,8 @@ impl InputSession {
         let mut replacements = Vec::new();
         if !self.enabled { return replacements; }
 
-        for ch in text.chars() {
+        for (char_index, ch) in text.char_indices() {
+            let remaining_after_character = text.len() - char_index - ch.len_utf8();
             if is_word_boundary(ch) {
                 if let Some(found) = rules.match_text(&self.buffer, Some(ch), application) {
                     let keep = self.buffer.len().saturating_sub(found.consumed_bytes);
@@ -533,6 +537,7 @@ impl InputSession {
                         rule_id: found.rule_id,
                         application_id: application.map(str::to_owned),
                         control_id: None,
+                        cursor_offset_from_end_bytes: remaining_after_character,
                         delete_before_cursor_bytes: found.consumed_bytes,
                         insert_text: found.replacement,
                     });
@@ -547,6 +552,7 @@ impl InputSession {
                         rule_id: found.rule_id,
                         application_id: application.map(str::to_owned),
                         control_id: None,
+                        cursor_offset_from_end_bytes: ch.len_utf8() + remaining_after_character,
                         delete_before_cursor_bytes: found.consumed_bytes,
                         insert_text: found.replacement,
                     });
@@ -944,6 +950,24 @@ mod tests {
         session.committed_text_with_context("myem", &rules, &context);
         session.handle_event_with_context(InputEvent::SystemSuspended, &rules, &context);
         assert!(session.buffered_text().is_empty());
+    }
+
+    #[test]
+    fn batched_committed_text_reports_each_replacement_position_from_final_cursor() {
+        let rules = RuleSet { rules: vec![rule("mail", "myemail", TriggerMode::Abbreviation)] };
+        let context = InputContext {
+            application_id: Some("editor.exe".into()),
+            control_id: Some("field-a".into()),
+            is_secure: false,
+            is_supported: true,
+        };
+        let mut session = InputSession::new();
+        let replacements = session.committed_text_with_context("myemail myemail ", &rules, &context);
+        assert_eq!(replacements.len(), 2);
+        assert_eq!(replacements[0].cursor_offset_from_end_bytes, 8);
+        assert_eq!(replacements[1].cursor_offset_from_end_bytes, 0);
+        assert_eq!(replacements[0].delete_before_cursor_bytes, 7);
+        assert_eq!(replacements[1].delete_before_cursor_bytes, 7);
     }
 
     #[test]
