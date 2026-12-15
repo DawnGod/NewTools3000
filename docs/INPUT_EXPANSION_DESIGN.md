@@ -1,0 +1,57 @@
+# Input Expansion Architecture
+
+## Scope
+
+The input enhancement module provides local text expansion and template insertion. It is not a general-purpose keyboard remapper, mouse macro engine, or scripting/automation platform.
+
+## Processing pipeline
+
+1. A platform adapter observes text that the operating system has already committed to the focused text field.
+2. IME composition updates are ignored; only composition commit is forwarded.
+3. The adapter sends platform-neutral `InputEvent` values to `InputSession`.
+4. `InputSession` maintains a bounded per-focus text buffer and asks `RuleSet` for an exact suffix match.
+5. A `TextReplacement` is returned to the adapter. The adapter translates the UTF-8 byte count to the native text-range unit and applies the replacement.
+6. Focus changes, disabled state, and IME composition start clear the buffer so partial triggers cannot leak between fields.
+
+The core does not install hooks, inspect windows, or write into other applications. Platform adapters own those operations and must be independently opt-in.
+
+## Trigger semantics
+
+- Abbreviation: match the configured suffix when the user enters its configured terminator.
+- Prefix: same matching mechanics, but the configured trigger is expected to include the user's chosen prefix (for example `;;addr`). No prefix character is reserved globally.
+- Hotkey and manual: represented in the rule model, but not executed by the text-session matcher.
+- Longer exact triggers win. Duplicate enabled triggers in overlapping application scopes are rejected.
+- Triggers must begin at the start of the current input buffer or after whitespace/punctuation. This prevents accidental expansion inside a larger word.
+- The terminator is preserved; the adapter replaces only the trigger text before the cursor.
+
+## Safety and privacy requirements for platform adapters
+
+- Global observation is off by default and must require explicit user opt-in.
+- Never record or persist raw keystroke streams. Keep only the short in-memory suffix buffer needed for matching.
+- Clear buffers on focus change, application change, lock/suspend, disabled state, and IME composition start.
+- Do not expand in password/secure-entry controls, elevated/system prompts, terminals, remote desktop sessions, games, or applications explicitly excluded by the user.
+- If the focused application or control type cannot be identified reliably, do not expand rules that depend on an exclusion list and prefer to disable the adapter.
+- Do not synthesize arbitrary key sequences or execute scripts. The adapter should perform only a narrowly scoped text replacement.
+- Permission failures and unsupported environments must produce a clear status; never silently fall back to broad keylogging.
+
+## Platform considerations
+
+- Windows: a low-level keyboard hook alone is insufficient for reliable IME-aware text expansion. Prefer a text-service/accessibility integration that can distinguish committed text and secure controls. Any fallback must be explicitly enabled and narrowly scoped.
+- macOS: Accessibility permission is required for observing and modifying other applications' text. Explain the permission and provide an immediate disable switch.
+- Linux/X11: desktop input APIs differ by environment and compositor.
+- Linux/Wayland: global input observation is intentionally restricted by many compositors. Do not bypass compositor security; support only an approved portal/compositor integration where available.
+
+## Current implementation boundary
+
+Implemented in `newtools-input`:
+- Validated rules and conflict detection.
+- Platform-specific rule configuration path, atomic JSON persistence, import/export validation.
+- Platform-neutral committed-text event/session state machine.
+- IME composition, focus reset, backspace, Unicode/CJK punctuation and boundary-aware matching.
+- Replacement actions with byte-range metadata.
+
+Not yet implemented:
+- Native platform adapters and permission UX.
+- Secure-field detection and per-application identity providers.
+- GPUI full rule editor and file-based import.
+- Hotkey selector and manual snippet picker.
