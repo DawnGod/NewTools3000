@@ -2274,6 +2274,9 @@ impl RootView {
             }
         }
         self.input_rules = candidate;
+        if let Some(adapter) = self.input_adapter.as_ref() {
+            adapter.update_rules(self.input_rules.clone());
+        }
         self.input_field_editing = None;
         self.restore_input_rule_field_text_state();
         self.input_status = if self.input_rule_store.is_some() {
@@ -2360,6 +2363,9 @@ impl RootView {
             Ok(rules) => match store.save(&rules) {
                 Ok(()) => {
                     self.input_rules = rules;
+                    if let Some(adapter) = self.input_adapter.as_ref() {
+                        adapter.update_rules(self.input_rules.clone());
+                    }
                     self.input_status = format!("规则已保存到 {}", store.path().display());
                     self.input_json_editing = false;
                     self.restore_input_json_previous_text_state();
