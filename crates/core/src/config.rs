@@ -144,10 +144,11 @@ mod tests {
     fn config_round_trips() {
         let dir = tempfile::tempdir().unwrap();
         let store = ConfigStore::in_directory(dir.path());
-        let config = AppConfig { launch_at_login: true, clipboard_template_variable_enabled: true, clipboard_capture_rich_text_enabled: true, clipboard_capture_images_enabled: true, clipboard_capture_files_enabled: true, input_expansion_enabled: true, language: "zh-CN".into(), ..Default::default() };
+        let config = AppConfig { launch_at_login: true, clipboard_template_variable_enabled: true, clipboard_capture_rich_text_enabled: true, clipboard_capture_images_enabled: true, clipboard_capture_files_enabled: true, input_expansion_enabled: true, download_speed_limit_kib: 2048, language: "zh-CN".into(), ..Default::default() };
         store.save(&config).unwrap();
         assert!(store.load().unwrap().launch_at_login);
         assert_eq!(store.load().unwrap().language, "zh-CN");
+        assert_eq!(store.load().unwrap().download_speed_limit_kib, 2048);
         assert!(store.load().unwrap().clipboard_template_variable_enabled);
         assert!(store.load().unwrap().clipboard_capture_rich_text_enabled);
         assert!(store.load().unwrap().clipboard_capture_images_enabled);
