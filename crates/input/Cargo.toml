@@ -13,8 +13,11 @@ tempfile = "3"
 unicode-segmentation = "1.12"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.12.3", features = ["global_shortcuts"] }
+futures-util = "0.3"
 global-hotkey = "0.6.3"
 xa11y = "0.15.4"
+tokio = { version = "1.43", features = ["rt", "time"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 global-hotkey = "0.6.3"
@@ -22,4 +25,4 @@ xa11y = "0.15.4"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 uiautomation = { version = "0.25.1", features = ["event"] }
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
