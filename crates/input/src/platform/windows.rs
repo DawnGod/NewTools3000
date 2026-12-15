@@ -6,7 +6,7 @@ use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver},
-        Arc, Mutex, RwLock,
+        Arc, Mutex, OnceLock, RwLock, Weak,
     },
     thread::{self, JoinHandle},
     time::Duration,
@@ -29,12 +29,38 @@ use windows_sys::Win32::{
     System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
     },
+    UI::Accessibility::{
+        SetWinEventHook, UnhookWinEvent, EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_FOREGROUND,
+        WINEVENT_OUTOFCONTEXT, HWINEVENTHOOK,
+    },
+    UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE},
 };
+use windows_sys::Win32::Foundation::HWND;
 
 #[derive(Clone)]
 struct Snapshot {
     text: String,
     caret_utf16: usize,
+}
+
+static WIN_EVENT_STATE: OnceLock<Mutex<Option<Weak<SharedState>>>> = OnceLock::new();
+
+unsafe extern "system" fn on_system_win_event(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    _window: HWND,
+    _object_id: i32,
+    _child_id: i32,
+    _event_thread: u32,
+    _event_time: u32,
+) {
+    if let Some(slot) = WIN_EVENT_STATE.get() {
+        if let Ok(state) = slot.lock() {
+            if let Some(state) = state.as_ref().and_then(Weak::upgrade) {
+                state.reset();
+            }
+        }
+    }
 }
 
 struct SharedState {
@@ -208,6 +234,40 @@ fn run_listener(
         }
     };
 
+    let global_state = WIN_EVENT_STATE.get_or_init(|| Mutex::new(None));
+    if let Ok(mut slot) = global_state.lock() {
+        *slot = Some(Arc::downgrade(&state));
+    }
+    let foreground_hook = unsafe {
+        SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            0,
+            Some(on_system_win_event),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        )
+    };
+    let desktop_hook = unsafe {
+        SetWinEventHook(
+            EVENT_SYSTEM_DESKTOPSWITCH,
+            EVENT_SYSTEM_DESKTOPSWITCH,
+            0,
+            Some(on_system_win_event),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        )
+    };
+    if foreground_hook.is_null() || desktop_hook.is_null() {
+        if !foreground_hook.is_null() { unsafe { UnhookWinEvent(foreground_hook); } }
+        if !desktop_hook.is_null() { unsafe { UnhookWinEvent(desktop_hook); } }
+        if let Ok(mut slot) = global_state.lock() { *slot = None; }
+        let _ = ready_tx.send(Err("注册 Windows 前台/桌面切换事件失败".to_owned()));
+        return;
+    }
+
     let callback_state = state.clone();
     let callback: Box<uiautomation::events::CustomEventHandlerFn> =
         Box::new(move |sender, event_type| {
@@ -234,10 +294,17 @@ fn run_listener(
     }
 
     let _ = ready_tx.send(Ok(()));
+    let mut message = MSG::default();
     loop {
-        match stop_rx.recv_timeout(Duration::from_millis(200)) {
-            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        while unsafe { PeekMessageW(&mut message, 0, 0, 0, PM_REMOVE) } != 0 {
+            unsafe {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+        match stop_rx.try_recv() {
+            Ok(()) | Err(mpsc::TryRecvError::Disconnected) => break,
+            Err(mpsc::TryRecvError::Empty) => thread::sleep(Duration::from_millis(25)),
         }
     }
     state.enabled.store(false, Ordering::SeqCst);
@@ -246,6 +313,13 @@ fn run_listener(
         &root,
         &handler,
     );
+    unsafe {
+        UnhookWinEvent(foreground_hook);
+        UnhookWinEvent(desktop_hook);
+    }
+    if let Ok(mut slot) = global_state.lock() {
+        *slot = None;
+    }
 }
 
 fn process_text_edit_event(sender: &UIElement, state: &Arc<SharedState>) {
