@@ -169,9 +169,12 @@ pub fn verify_model_bundle(
 ) -> Result<OcrModelFiles> {
     manifest.validate()?;
     let directory = manifest.install_directory(model_root);
+    let directory_metadata = fs::symlink_metadata(&directory).with_context(|| {
+        format!("OCR model bundle is not installed: {}", directory.display())
+    })?;
     ensure!(
-        directory.is_dir(),
-        "OCR model bundle is not installed: {}",
+        directory_metadata.file_type().is_dir(),
+        "OCR model bundle path must be a real directory, not a symlink: {}",
         directory.display()
     );
 
@@ -301,9 +304,13 @@ where
 }
 
 fn verify_artifact_file(path: &Path, artifact: &OcrModelArtifact) -> Result<()> {
-    let metadata = fs::metadata(path)
+    let metadata = fs::symlink_metadata(path)
         .with_context(|| format!("OCR model asset is missing: {}", path.display()))?;
-    ensure!(metadata.is_file(), "OCR model asset is not a file: {}", path.display());
+    ensure!(
+        metadata.file_type().is_file(),
+        "OCR model asset must be a regular file, not a symlink or special file: {}",
+        path.display()
+    );
     ensure!(
         metadata.len() == artifact.size_bytes,
         "OCR model asset {} has an unexpected installed size",
@@ -471,6 +478,37 @@ mod tests {
         )
         .unwrap();
         assert_eq!(first, second);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verification_rejects_symlinked_bundle_and_model_files() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let value = manifest();
+        let installed = install_model_bundle(
+            &value,
+            directory.path(),
+            |item| Ok(Cursor::new(content_for(item))),
+            || false,
+        )
+        .unwrap();
+        let outside = directory.path().join("outside.mnn");
+        fs::write(&outside, b"detection-model").unwrap();
+
+        let detection = installed.detection().to_path_buf();
+        fs::remove_file(&detection).unwrap();
+        symlink(&outside, &detection).unwrap();
+        assert!(verify_model_bundle(&value, directory.path()).is_err());
+
+        fs::remove_file(&detection).unwrap();
+        fs::write(&detection, b"detection-model").unwrap();
+        let bundle = value.install_directory(directory.path());
+        let moved = directory.path().join("real-bundle");
+        fs::rename(&bundle, &moved).unwrap();
+        symlink(&moved, &bundle).unwrap();
+        assert!(verify_model_bundle(&value, directory.path()).is_err());
     }
 
     #[test]
