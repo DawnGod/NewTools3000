@@ -23,3 +23,4 @@ newtools-clipboard = { path = "../clipboard" }
 newtools-capture = { path = "../capture" }
 newtools-ocr = { path = "../ocr" }
 newtools-input = { path = "../input" }
+rfd = "0.15"
