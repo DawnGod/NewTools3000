@@ -827,8 +827,13 @@ mod tests {
 
         let imported = store.import_file(&source).unwrap();
         assert_eq!(imported.rules, rules.rules);
+        std::fs::write(&destination, "stale contents").unwrap();
         store.export_file(&imported, &destination).unwrap();
         assert_eq!(store.import_file(&destination).unwrap().rules, rules.rules);
+
+        let oversized = directory.path().join("oversized.json");
+        std::fs::write(&oversized, vec![b' '; 8 * 1024 * 1024 + 1]).unwrap();
+        assert!(store.import_file(&oversized).is_err());
 
         let invalid = directory.path().join("invalid.json");
         std::fs::write(&invalid, r#"{"rules":[{"id":"x","name":"","trigger":"a","replacement":"b","mode":"abbreviation","end":"space_or_enter","enabled":true}]}"#).unwrap();
