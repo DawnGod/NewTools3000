@@ -6,6 +6,7 @@ use gpui_platform::application;
 use newtools_capture::annotation::{Annotation, AnnotationCanvasTransform, AnnotationDocument, AnnotationEditor, AnnotationTool, TextEmphasis, TextFontFamily};
 use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, DesktopPoint, DesktopSelectionSession, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
 use newtools_clipboard::{ClipboardEntry, ClipboardStore, set_clipboard_text, watch_clipboard_with_callback};
+use newtools_ocr::{OcrDocument, OcrModelFiles, OcrTask, spawn_ocr_file};
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +38,7 @@ impl AppPage {
             Self::Overview => "统一管理日常效率工具。选择左侧功能进入对应工作区。",
             Self::Clipboard => "管理本机文本历史：复制、固定或删除记录。监听默认关闭，可在设置中主动启用。",
             Self::Capture => "支持主显示器全屏、坐标区域、多显示器拖拽选区和应用窗口截图；多平台指针路由仍需实机验收。标注编辑器已接入五种绘图工具、文字输入法输入、鼠标光标定位与拖拽选区、已放置文字的列表选择/内容和属性修改/点击移动、8 种颜色预设、字号与换行宽度调节、撤销/重做和后台导出；完整字体属性面板及多平台验收仍在开发。",
-            Self::Ocr => "离线文字识别、文本提取与翻译尚未实现。",
+            Self::Ocr => "使用本地 PP-OCRv6 small 模型识别最近截图；识别在后台执行，图片和文本不会上传。",
             Self::Input => "文本扩展、鼠标手势和键盘映射尚未实现。",
             Self::Downloads => "下载引擎仍在评估阶段，尚未接入 FluxDown。",
             Self::Settings => "修改应用偏好并立即保存到 Core 配置存储。",
@@ -45,7 +46,7 @@ impl AppPage {
     }
 
     fn is_implemented(self) -> bool {
-        matches!(self, Self::Overview | Self::Clipboard | Self::Capture | Self::Settings)
+        matches!(self, Self::Overview | Self::Clipboard | Self::Capture | Self::Ocr | Self::Settings)
     }
 }
 
@@ -95,6 +96,12 @@ struct RootView {
     region_y: u32,
     region_width: u32,
     region_height: u32,
+    ocr_model_directory: PathBuf,
+    ocr_status: String,
+    ocr_progress: f32,
+    ocr_document: Option<OcrDocument>,
+    ocr_task: Option<OcrTask>,
+    ocr_task_id: Option<u64>,
 }
 
 #[derive(Default)]
@@ -1615,6 +1622,41 @@ impl RootView {
         self.action_tasks.push(task);
     }
 
+    fn run_ocr(&mut self) {
+        let Some(image_path) = self.latest_capture_path.as_ref().map(|path| path.to_path_buf()) else {
+            self.ocr_status = "请先在“截图与录屏”页面截取一张图片。".to_owned();
+            return;
+        };
+        if self.ocr_task.as_ref().is_some_and(|task| !task.is_finished()) {
+            self.ocr_status = "当前已有 OCR 任务正在执行。".to_owned();
+            return;
+        }
+        let models = OcrModelFiles::pp_ocr_v6_small(&self.ocr_model_directory);
+        self.ocr_document = None;
+        self.ocr_progress = 0.0;
+        self.ocr_status = "正在准备离线识别…".to_owned();
+        let task = spawn_ocr_file(&self.runtime, models, image_path);
+        self.ocr_task_id = Some(task.id());
+        self.ocr_task = Some(task);
+    }
+
+    fn copy_ocr_text(&mut self) {
+        let Some(document) = self.ocr_document.as_ref() else { return; };
+        let text = document.regions.iter().map(|region| region.text.as_str()).collect::<Vec<_>>().join("\n");
+        if text.is_empty() {
+            self.ocr_status = "没有可复制的识别文本。".to_owned();
+            return;
+        }
+        let task = self.runtime.spawn("ocr-copy", move |context| {
+            let message = match set_clipboard_text(&text) {
+                Ok(()) => "ocr-copy-success:已复制识别文本".to_owned(),
+                Err(error) => format!("ocr-copy-error:{error}"),
+            };
+            context.report_progress(1.0, message);
+        });
+        self.action_tasks.push(task);
+    }
+
     fn run_clipboard_action(&mut self, action: ClipboardAction) {
         let Some(path) = self.clipboard_database_path.clone() else {
             self.clipboard_status = "剪贴板数据库路径不可用".to_owned();
@@ -2396,6 +2438,36 @@ impl Render for RootView {
                                         ),
                                 )
                             })
+                            .when(self.page == AppPage::Ocr, |content| {
+                                content.child(
+                                    div().mt_4().p_5().rounded_lg().bg(panel).border_1().border_color(panel_border).gap_3()
+                                        .child("离线 OCR · PP-OCRv6 small")
+                                        .child(format!("模型目录：{}", self.ocr_model_directory.display()))
+                                        .child(format!("模型状态：{}", if OcrModelFiles::pp_ocr_v6_small(&self.ocr_model_directory).validate().is_ok() { "已安装（文件检查通过）" } else { "未安装或文件不完整" }))
+                                        .child(format!("当前图片：{}", self.latest_capture_path.as_ref().map(|path| path.display().to_string()).unwrap_or_else(|| "尚无最近截图".to_owned())))
+                                        .child(format!("任务状态：{} · {:.0}%", self.ocr_status, self.ocr_progress * 100.0))
+                                        .child(
+                                            div().px_3().py_2().rounded_md().bg(accent).child("识别最近截图")
+                                                .on_click(cx.listener(|this, _, _, cx| { this.run_ocr(); cx.notify(); }))
+                                        )
+                                        .child(
+                                            div().text_xs().text_color(muted)
+                                                .child("模型尚未自动下载。请将经过来源与 SHA-256 校验的 PP-OCRv6 small 三个模型文件放入上述目录；未安装模型时不会返回伪造结果。")
+                                        )
+                                        .when(self.ocr_document.is_some(), |panel_content| {
+                                            let document = self.ocr_document.as_ref().expect("checked above");
+                                            panel_content
+                                                .child(format!("识别完成：{}×{}，{} 条文本", document.image_width, document.image_height, document.regions.len()))
+                                                .child(div().px_3().py_2().rounded_md().bg(panel_border).child("复制全部文本")
+                                                    .on_click(cx.listener(|this, _, _, cx| { this.copy_ocr_text(); cx.notify(); })))
+                                                .children(document.regions.iter().map(|region| {
+                                                    div().p_3().rounded_md().bg(panel_border).gap_1()
+                                                        .child(region.text.clone())
+                                                        .child(div().text_xs().text_color(muted).child(format!("置信度 {:.1}% · x:{} y:{} · {}×{}", region.confidence * 100.0, region.bounds.x, region.bounds.y, region.bounds.width, region.bounds.height)))
+                                                }))
+                                        })
+                                )
+                            })
                             .when(self.page == AppPage::Settings, |content| {
                                 content.child(
                                     div()
@@ -2590,6 +2662,12 @@ fn main() {
                     region_y: 0,
                     region_width: 640,
                     region_height: 360,
+                    ocr_model_directory: PathBuf::from(&config_path).parent().unwrap_or_else(|| std::path::Path::new(".")).join("models").join("ocr").join("pp-ocrv6-small").join("1.0.0"),
+                    ocr_status: "尚未开始识别；需要先安装模型文件。".to_owned(),
+                    ocr_progress: 0.0,
+                    ocr_document: None,
+                    ocr_task: None,
+                    ocr_task_id: None,
                 };
                 if view.config.clipboard_history_enabled {
                     view.start_clipboard_watch();
