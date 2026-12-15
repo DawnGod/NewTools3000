@@ -1624,6 +1624,17 @@ impl RootView {
         self.action_tasks.push(task);
     }
 
+    fn reset_ocr_for_new_capture(&mut self) {
+        if let Some(task) = self.ocr_task.take() {
+            task.cancel();
+        }
+        self.ocr_task_id = None;
+        self.ocr_region_target = None;
+        self.ocr_document = None;
+        self.ocr_progress = 0.0;
+        self.ocr_status = "图片已更新，请重新识别。".to_owned();
+    }
+
     fn run_ocr(&mut self) {
         let Some(image_path) = self.latest_capture_path.as_ref().map(|path| path.to_path_buf()) else {
             self.ocr_status = "请先在“截图与录屏”页面截取一张图片。".to_owned();
@@ -2890,6 +2901,7 @@ fn main() {
                                         let details = message.trim_start_matches("selection-capture-success:");
                                         if let Some((path, _)) = details.split_once(" · ") {
                                             view.reset_annotation_for_new_capture();
+                                            view.reset_ocr_for_new_capture();
                                             view.latest_capture_path = Some(PathBuf::from(path).into());
                                         }
                                         view.capture_status = format!("截图已保存：{details}");
@@ -2904,6 +2916,7 @@ fn main() {
                                         let details = message.trim_start_matches("capture-success:");
                                         if let Some((path, _)) = details.split_once(" · ") {
                                             view.reset_annotation_for_new_capture();
+                                            view.reset_ocr_for_new_capture();
                                             view.latest_capture_path = Some(PathBuf::from(path).into());
                                         }
                                         view.capture_status = format!("截图已保存：{details}");
@@ -2961,6 +2974,7 @@ fn main() {
                                         if let Some((generation, details)) = payload.split_once(':') {
                                             if generation.parse::<u64>().ok() == Some(view.annotation_preview_generation.load(Ordering::Acquire)) {
                                                 if let Some((path, _)) = details.split_once(" · ") {
+                                                    view.reset_ocr_for_new_capture();
                                                     view.latest_capture_path = Some(PathBuf::from(path).into());
                                                 }
                                                 view.annotation_status = format!("标注图片已导出：{details}");
