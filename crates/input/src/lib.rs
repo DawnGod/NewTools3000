@@ -1,3 +1,5 @@
+pub mod adapter;
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use unicode_segmentation::UnicodeSegmentation;
