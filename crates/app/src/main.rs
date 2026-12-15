@@ -2017,6 +2017,10 @@ impl RootView {
             self.ocr_status = "找不到本次识别对应的图片路径。".to_owned();
             return;
         };
+        if let Err(error) = document.validate() {
+            self.ocr_status = format!("OCR 结果校验失败，已阻止 TXT 导出：{error}");
+            return;
+        }
         let text = document.plain_text();
         if text.trim().is_empty() {
             self.ocr_status = "没有可导出的识别文本。".to_owned();
@@ -2055,6 +2059,10 @@ impl RootView {
     fn export_ocr_json(&mut self) {
         let Some(document) = self.ocr_document.as_ref() else { return; };
         let Some(source) = self.latest_capture_path.as_ref() else { return; };
+        if let Err(error) = document.validate() {
+            self.ocr_status = format!("OCR 结果校验失败，已阻止 JSON 导出：{error}");
+            return;
+        }
         let payload = match serde_json::to_vec_pretty(document) {
             Ok(payload) => payload,
             Err(error) => {
