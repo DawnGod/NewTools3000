@@ -383,16 +383,30 @@ fn partial_path(record: &DownloadRecord) -> PathBuf {
 /// Run a persisted download on CoreRuntime. Progress and cancellation are
 /// bridged into the shared task event stream so GUI code never performs I/O.
 pub fn spawn_download(runtime: &CoreRuntime, manager: DownloadManager, id: i64) -> TaskHandle {
+    spawn_download_with_speed_limit(runtime, manager, id, None)
+}
+
+/// Spawn a download with an optional per-task speed limit in bytes per second.
+pub fn spawn_download_with_speed_limit(
+    runtime: &CoreRuntime,
+    manager: DownloadManager,
+    id: i64,
+    speed_limit_bytes_per_sec: Option<u64>,
+) -> TaskHandle {
     runtime.spawn("http-download", move |context| {
-        let result = manager.run(
+        let result = manager.run_with_speed_limit(
             id,
+            speed_limit_bytes_per_sec,
             || context.is_cancelled(),
             |progress| {
                 let fraction = progress.fraction().unwrap_or(0.0);
-                let message = match progress.total_bytes {
-                    Some(total) => format!("download:{id}:{}:{total}", progress.downloaded_bytes),
-                    None => format!("download:{id}:{}:unknown", progress.downloaded_bytes),
-                };
+                let message = format!(
+                    "download:{id}:{}:{}:{}:{}",
+                    progress.downloaded_bytes,
+                    progress.total_bytes.map_or_else(|| "unknown".to_owned(), |v| v.to_string()),
+                    progress.speed_bytes_per_sec,
+                    progress.eta_seconds.map_or_else(|| "unknown".to_owned(), |v| v.to_string()),
+                );
                 context.report_progress(fraction, message);
             },
         );
