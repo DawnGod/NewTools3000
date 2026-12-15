@@ -213,13 +213,7 @@ pub fn spawn_ocr_region_file(
             let image = image::open(&image_path)
                 .with_context(|| format!("无法读取 OCR 图片：{}", image_path.display()))?;
             let (image_width, image_height) = image.dimensions();
-            ensure!(bounds.width > 0 && bounds.height > 0, "OCR region must have a non-zero area");
-            ensure!(
-                bounds.x < image_width && bounds.y < image_height
-                    && bounds.width <= image_width - bounds.x
-                    && bounds.height <= image_height - bounds.y,
-                "OCR region is outside the source image"
-            );
+            validate_region_bounds(bounds, image_width, image_height)?;
             let crop = image.crop_imm(bounds.x, bounds.y, bounds.width, bounds.height);
 
             ensure!(!context.is_cancelled(), "OCR task cancelled");
@@ -370,6 +364,17 @@ impl OcrEngine {
     }
 }
 
+fn validate_region_bounds(bounds: ImageRect, image_width: u32, image_height: u32) -> Result<()> {
+    ensure!(bounds.width > 0 && bounds.height > 0, "OCR region must have a non-zero area");
+    ensure!(
+        bounds.x < image_width && bounds.y < image_height
+            && bounds.width <= image_width - bounds.x
+            && bounds.height <= image_height - bounds.y,
+        "OCR region is outside the source image"
+    );
+    Ok(())
+}
+
 fn clip_rect(
     left: i32,
     top: i32,
@@ -402,6 +407,27 @@ fn clip_rect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn region_bounds_accept_exact_image_edges() {
+        assert!(validate_region_bounds(
+            ImageRect { x: 90, y: 70, width: 10, height: 10 }, 100, 80
+        ).is_ok());
+        assert!(validate_region_bounds(
+            ImageRect { x: 0, y: 0, width: 100, height: 80 }, 100, 80
+        ).is_ok());
+    }
+
+    #[test]
+    fn region_bounds_reject_empty_and_out_of_image_rectangles() {
+        assert!(validate_region_bounds(ImageRect::default(), 100, 80).is_err());
+        assert!(validate_region_bounds(
+            ImageRect { x: 99, y: 0, width: 2, height: 1 }, 100, 80
+        ).is_err());
+        assert!(validate_region_bounds(
+            ImageRect { x: 0, y: 79, width: 1, height: 2 }, 100, 80
+        ).is_err());
+    }
 
     #[test]
     fn clips_negative_origin_to_image_bounds() {
