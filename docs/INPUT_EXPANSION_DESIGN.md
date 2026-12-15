@@ -53,6 +53,7 @@ Implemented:
 - IME composition, focus reset, grapheme-aware backspace, Unicode/CJK punctuation and boundary-aware matching.
 - Replacement actions with byte-range metadata and checked UTF-8-to-UTF-16 range conversion.
 - Verified focus-context gate in the core; secure/unknown/unsupported contexts fail closed.
+- Adapter conformance layer: explicit capability, permission, and lifecycle reporting; expansion is gated unless committed-text delivery, focus identity, secure-field detection, native replacement, and IME commit awareness are all available. Stopping or losing permission clears the pending session. This is a testable contract, not an installed OS adapter.
 - GPUI basic rule actions, advanced validated JSON editor, and file-picker-based JSON import/export. Import files are size-limited and validated before replacing active rules; exports use a temporary file before final placement.
 - Basic manual snippet workflow: create a manual rule example and copy its replacement text through the background task runtime.
 
