@@ -183,8 +183,8 @@ mod tests {
         let second = page(96, 120, 80);
         let stitched = stitch_vertical_images(&[first, second]).unwrap();
         assert_eq!(stitched.dimensions(), (96, 200));
-        assert_eq!(stitched.get_pixel(20, 119), &page(96, 200, 0).get_pixel(20, 119));
-        assert_eq!(stitched.get_pixel(20, 150), &page(96, 200, 0).get_pixel(20, 150));
+        assert_eq!(stitched.get_pixel(20, 119), *page(96, 200, 0).get_pixel(20, 119));
+        assert_eq!(stitched.get_pixel(20, 150), *page(96, 200, 0).get_pixel(20, 150));
     }
 
     #[test]
@@ -192,7 +192,7 @@ mod tests {
         let frames = [page(96, 120, 0), page(96, 120, 80), page(96, 120, 160)];
         let stitched = stitch_vertical_images(&frames).unwrap();
         assert_eq!(stitched.dimensions(), (96, 280));
-        assert_eq!(stitched.get_pixel(37, 240), &page(96, 280, 0).get_pixel(37, 240));
+        assert_eq!(stitched.get_pixel(37, 240), *page(96, 280, 0).get_pixel(37, 240));
     }
 
     #[test]
