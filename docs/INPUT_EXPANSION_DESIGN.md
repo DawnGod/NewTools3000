@@ -11,7 +11,7 @@ The input enhancement module provides local text expansion and template insertio
 3. The adapter sends platform-neutral `InputEvent` values to `InputSession`.
 4. `InputSession` maintains a bounded per-focus text buffer and asks `RuleSet` for an exact suffix match.
 5. The adapter-facing event API requires a verified `InputContext` containing both application identity and a stable focused-control identity. Unknown focus, missing control identity, unsupported controls, and secure fields clear the session and refuse expansion. Each committed-text event rechecks both identities, so a missed native focus notification cannot carry a partial trigger into another control.
-6. A `TextReplacement` is returned to the adapter. The adapter translates the UTF-8 byte count to the native text-range unit (the core provides a checked UTF-8-suffix-to-UTF-16 conversion helper) and applies the replacement.
+6. A `TextReplacement` is returned to the adapter. The adapter revalidates that the same application/control still has focus, translates the UTF-8 byte count to the native text-range unit (the core provides a checked UTF-8-suffix-to-UTF-16 conversion helper), and applies the replacement. If native replacement fails or the focus changes before application, the adapter must dispatch `ReplacementFailed` so the session drops its buffered suffix rather than continuing with text that no longer matches the actual field.
 7. Focus changes, disabled state, and IME composition start clear the buffer so partial triggers cannot leak between fields.
 
 The core does not install hooks, inspect windows, or write into other applications. Platform adapters own those operations and must be independently opt-in.
@@ -51,7 +51,7 @@ Implemented:
 - Platform-specific rule configuration path, atomic JSON persistence, import/export validation.
 - Platform-neutral committed-text event/session state machine.
 - IME composition, focus reset, grapheme-aware backspace, Unicode/CJK punctuation and boundary-aware matching.
-- Replacement actions with byte-range metadata and checked UTF-8-to-UTF-16 range conversion.
+- Replacement actions with byte-range metadata and checked UTF-8-to-UTF-16 range conversion; failed native replacement has an explicit `ReplacementFailed` event that clears the session, preventing stale matcher state from being reused after a rejected or interrupted edit.
 - Verified focus-context gate in the core; secure/unknown/unsupported contexts and missing application/control identities fail closed. Application and control identities are compared on every committed-text event, and lock/suspend events clear the pending suffix buffer.
 - Adapter conformance layer: explicit capability, permission, lifecycle, and user opt-in reporting; each new adapter instance starts opted out, and dispatch is blocked until explicit opt-in. Expansion is gated unless committed-text delivery, application/control focus identity, secure-field detection, native replacement, and IME commit awareness are all available. Consent changes, stopping, focus changes, system lock/suspend, or losing permission clear the pending session. This is a testable contract, not an installed OS adapter.
 - GPUI basic rule actions, advanced validated JSON editor, and file-picker-based JSON import/export. Import files are size-limited and validated before replacing active rules; exports use a temporary file before final placement.

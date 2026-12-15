@@ -380,6 +380,8 @@ pub enum InputEvent {
     SystemLocked,
     /// Clear all pending text before suspend and after resume.
     SystemSuspended,
+    /// Clear buffered text if the native replacement operation fails.
+    ReplacementFailed,
     SetEnabled(bool),
 }
 
@@ -449,7 +451,7 @@ impl InputSession {
             InputEvent::Backspace => { self.backspace(); Vec::new() }
             InputEvent::FocusChanged => { self.focus_changed(); Vec::new() }
             InputEvent::CompositionStarted => { self.composition_started(); Vec::new() }
-            InputEvent::SystemLocked | InputEvent::SystemSuspended => { self.reset(); Vec::new() }
+            InputEvent::SystemLocked | InputEvent::SystemSuspended | InputEvent::ReplacementFailed => { self.reset(); Vec::new() }
             InputEvent::SetEnabled(enabled) => { self.set_enabled(enabled); Vec::new() }
         }
     }
@@ -929,6 +931,25 @@ mod tests {
         session.committed_text_with_context("myem", &rules, &context);
         session.handle_event_with_context(InputEvent::SystemSuspended, &rules, &context);
         assert!(session.buffered_text().is_empty());
+    }
+
+    #[test]
+    fn native_replacement_failure_clears_session_before_more_text_is_processed() {
+        let rules = RuleSet { rules: vec![rule("mail", "myemail", TriggerMode::Abbreviation)] };
+        let context = InputContext {
+            application_id: Some("editor.exe".into()),
+            control_id: Some("field-a".into()),
+            is_secure: false,
+            is_supported: true,
+        };
+        let mut session = InputSession::new();
+        assert_eq!(session.committed_text_with_context("myemail ", &rules, &context).len(), 1);
+        assert_eq!(session.buffered_text(), " ");
+
+        session.handle_event_with_context(InputEvent::ReplacementFailed, &rules, &context);
+        assert!(session.buffered_text().is_empty());
+        assert!(session.committed_text_with_context("ail ", &rules, &context).is_empty());
+        assert_eq!(session.buffered_text(), "ail ");
     }
 
     #[test]
