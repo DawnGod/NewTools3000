@@ -54,8 +54,9 @@ Implemented:
 - Replacement actions with byte-range metadata and checked UTF-8-to-UTF-16 range conversion.
 - Verified focus-context gate in the core; secure/unknown/unsupported contexts fail closed.
 - GPUI basic rule actions, advanced validated JSON editor, and file-picker-based JSON import/export. Import files are size-limited and validated before replacing active rules; exports use a temporary file before final placement.
+- Basic manual snippet workflow: create a manual rule example and copy its replacement text through the background task runtime.
 
 Not yet implemented:
 - Native platform adapters and actual permission/security-control detection, plus per-application identity providers.
 - Field-by-field rule editing form (the advanced JSON editor currently covers all fields).
-- Hotkey selector and manual snippet picker.
+- Searchable manual snippet picker, global hotkey execution, and dynamic date/time/clipboard template variables.
