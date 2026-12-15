@@ -1998,7 +1998,7 @@ impl RootView {
             id: "example-manual-signature".to_owned(),
             name: "手动签名模板示例".to_owned(),
             trigger: String::new(),
-            replacement: "此致\\nDream".to_owned(),
+            replacement: "此致\nDream".to_owned(),
             mode: TriggerMode::Manual,
             end: TriggerEnd::Immediate,
             enabled: true,
