@@ -2939,7 +2939,7 @@ fn main() {
     let input_rule_store = RuleStore::platform_default().ok();
     let (input_rules, input_status) = match &input_rule_store {
         Some(store) => match store.load() {
-            Ok(rules) => (rules, format!("已加载 {} 条规则 · {}", rules.rules.len(), store.path().display())),
+            Ok(rules) => { let count = rules.rules.len(); (rules, format!("已加载 {count} 条规则 · {}", store.path().display())) },
             Err(error) => (RuleSet::default(), format!("规则读取失败：{error}")),
         },
         None => (RuleSet::default(), "规则配置目录不可用".to_owned()),
