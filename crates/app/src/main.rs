@@ -3212,7 +3212,7 @@ impl Render for RootView {
                                                     }
                                                 }))
                                                 .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| { this.annotation_text_key_down(event, cx); }))
-                                                .child(if text.is_empty() { "搜索剪贴板文本…" } else { text.as_str() })
+                                                .child(if text.is_empty() { "搜索剪贴板文本…".to_owned() } else { text })
                                                 .child({
                                                     let bounds = self.annotation_text_input_bounds.clone();
                                                     canvas(move |rect, _, _| { *bounds.borrow_mut() = Some(rect); }, |_, _, _, _| {})
