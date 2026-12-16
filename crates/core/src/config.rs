@@ -34,6 +34,11 @@ pub struct AppConfig {
     /// Maximum number of simultaneous download tasks managed by the GPUI queue.
     pub download_max_concurrent_tasks: u32,
     pub language: String,
+    pub ocr_rotation: String,
+    pub ocr_grayscale: bool,
+    pub ocr_contrast: f32,
+    pub ocr_upscale: f32,
+    pub ocr_max_dimension: u32,
 }
 
 impl Default for AppConfig {
@@ -54,6 +59,11 @@ impl Default for AppConfig {
             download_connections: 4,
             download_max_concurrent_tasks: 3,
             language: "system".to_owned(),
+            ocr_rotation: "none".to_owned(),
+            ocr_grayscale: false,
+            ocr_contrast: 12.0,
+            ocr_upscale: 1.0,
+            ocr_max_dimension: 4096,
         }
     }
 }
@@ -107,6 +117,10 @@ impl ConfigStore {
         if !(1..=8).contains(&config.download_max_concurrent_tasks) {
             config.download_max_concurrent_tasks = 3;
         }
+        if !matches!(config.ocr_rotation.as_str(), "none" | "clockwise90" | "halfturn" | "counterclockwise90") { config.ocr_rotation = "none".to_owned(); }
+        if !config.ocr_contrast.is_finite() || !(-50.0..=100.0).contains(&config.ocr_contrast) { config.ocr_contrast = 12.0; }
+        if !config.ocr_upscale.is_finite() || !(1.0..=2.5).contains(&config.ocr_upscale) { config.ocr_upscale = 1.0; }
+        if !(1024..=8192).contains(&config.ocr_max_dimension) { config.ocr_max_dimension = 4096; }
         Ok(config)
     }
 
@@ -122,6 +136,10 @@ impl ConfigStore {
         if !(1..=8).contains(&normalized.download_max_concurrent_tasks) {
             normalized.download_max_concurrent_tasks = 3;
         }
+        if !matches!(normalized.ocr_rotation.as_str(), "none" | "clockwise90" | "halfturn" | "counterclockwise90") { normalized.ocr_rotation = "none".to_owned(); }
+        if !normalized.ocr_contrast.is_finite() || !(-50.0..=100.0).contains(&normalized.ocr_contrast) { normalized.ocr_contrast = 12.0; }
+        if !normalized.ocr_upscale.is_finite() || !(1.0..=2.5).contains(&normalized.ocr_upscale) { normalized.ocr_upscale = 1.0; }
+        if !(1024..=8192).contains(&normalized.ocr_max_dimension) { normalized.ocr_max_dimension = 4096; }
         let contents = serde_json::to_vec_pretty(&normalized)?;
         let mut temporary = NamedTempFile::new_in(parent)?;
         std::io::Write::write_all(&mut temporary, &contents)?;
