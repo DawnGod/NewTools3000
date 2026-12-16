@@ -1020,10 +1020,10 @@ mod tests {
         let signal=cancelled.clone();
         let canceller=std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(40));
-            signal.store(true,Ordering::Release);
+            signal.store(true,std::sync::atomic::Ordering::Release);
         });
 
-        let result=manager.run(task.id,||cancelled.load(Ordering::Acquire), |_|{}).unwrap();
+        let result=manager.run(task.id,||cancelled.load(std::sync::atomic::Ordering::Acquire), |_|{}).unwrap();
         canceller.join().unwrap();
         server.join().unwrap();
         assert_eq!(result.status,DownloadStatus::Paused);
