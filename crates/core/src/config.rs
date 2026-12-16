@@ -123,6 +123,7 @@ impl ConfigStore {
         if !config.ocr_contrast.is_finite() || !(-50.0..=100.0).contains(&config.ocr_contrast) { config.ocr_contrast = 12.0; }
         if !config.ocr_upscale.is_finite() || !(1.0..=2.5).contains(&config.ocr_upscale) { config.ocr_upscale = 1.0; }
         if !(1024..=8192).contains(&config.ocr_max_dimension) { config.ocr_max_dimension = 4096; }
+        if config.ocr_binarize_threshold.is_some_and(|value| !(1..=254).contains(&value)) { config.ocr_binarize_threshold = None; }
         Ok(config)
     }
 
@@ -142,6 +143,7 @@ impl ConfigStore {
         if !normalized.ocr_contrast.is_finite() || !(-50.0..=100.0).contains(&normalized.ocr_contrast) { normalized.ocr_contrast = 12.0; }
         if !normalized.ocr_upscale.is_finite() || !(1.0..=2.5).contains(&normalized.ocr_upscale) { normalized.ocr_upscale = 1.0; }
         if !(1024..=8192).contains(&normalized.ocr_max_dimension) { normalized.ocr_max_dimension = 4096; }
+        if normalized.ocr_binarize_threshold.is_some_and(|value| !(1..=254).contains(&value)) { normalized.ocr_binarize_threshold = None; }
         let contents = serde_json::to_vec_pretty(&normalized)?;
         let mut temporary = NamedTempFile::new_in(parent)?;
         std::io::Write::write_all(&mut temporary, &contents)?;
