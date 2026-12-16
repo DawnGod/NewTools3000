@@ -293,15 +293,25 @@ impl DownloadManager {
         let content_range=response.headers().get(CONTENT_RANGE).and_then(|v|v.to_str().ok()).context("Missing Content-Range")?;
         let (actual_start,actual_end,actual_total)=parse_content_range(content_range)?;
         ensure!(actual_start==range_start && actual_end==range.end && actual_total==Some(range.total),"Range response does not match requested segment");
+        let remaining = expected - existing;
+        if let Some(content_length) = response.headers().get(CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+        {
+            ensure!(content_length == remaining, "Segment Content-Length does not match the requested byte range");
+        }
         if let Some((validator_name,value))=validator {
             let header=if validator_name=="etag"{ETAG}else{LAST_MODIFIED};
             ensure!(response.headers().get(header).and_then(|v|v.to_str().ok())==Some(value),"Remote resource changed during segmented download");
         }
         let mut file=OpenOptions::new().create(true).append(true).open(path)?;
         let mut buffer=vec![0u8;BUFFER_SIZE];
+        let mut written = existing;
         while !stop.load(Ordering::Acquire) {
             let n=response.read(&mut buffer)?;
             if n==0{break;}
+            let next_written = written.checked_add(n as u64).context("Segment byte count overflow")?;
+            ensure!(next_written <= expected, "Segment response exceeded the requested byte range");
             let wait={self.rate_limiter.lock().map_err(|_|anyhow!("Rate limiter unavailable"))?.reserve_delay(n,Instant::now())};
             let deadline=Instant::now()+wait;
             while Instant::now()<deadline {
@@ -309,6 +319,7 @@ impl DownloadManager {
                 std::thread::sleep(deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(20)));
             }
             file.write_all(&buffer[..n])?;
+            written = next_written;
         }
         file.flush()?; file.sync_all()?;
         let size=file.metadata()?.len();
@@ -537,6 +548,34 @@ mod tests {
         server.join().unwrap();
         assert_eq!(size,10);
         assert_eq!(fs::read(path).unwrap(),b"0123456789");
+    }
+
+    #[test]
+    fn rejects_segment_response_that_exceeds_requested_range_before_writing_extra_bytes() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let address=listener.local_addr().unwrap();
+        let server=std::thread::spawn(move || {
+            let (stream,_)=listener.accept().unwrap();
+            let mut reader=BufReader::new(stream);
+            loop {
+                let mut line=String::new();
+                if reader.read_line(&mut line).unwrap()==0 || line=="\\r\\n" { break; }
+            }
+            let stream=reader.get_mut();
+            write!(stream,"HTTP/1.1 206 Partial Content\\r\\nContent-Length: 20\\r\\nContent-Range: bytes 0-9/10\\r\\nETag: \\"v1\\"\\r\\nConnection: close\\r\\n\\r\\n").unwrap();
+            stream.write_all(b"0123456789abcdefghij").unwrap();
+        });
+        let dir=tempfile::tempdir().unwrap();
+        let path=dir.path().join("oversized-response.part");
+        let manager=DownloadManager::open(dir.path().join("downloads.db")).unwrap();
+        let stop=AtomicBool::new(false);
+        let result=manager.download_segment(&format!("http://{address}/file"),&path,
+            SegmentRange{start:0,end:9,total:10},Some(("etag","\\"v1\\"")),&stop);
+        server.join().unwrap();
+        assert!(result.is_err());
+        assert!(!path.exists() || fs::metadata(path).unwrap().len() <= 10);
     }
 
     #[test]
