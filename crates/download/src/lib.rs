@@ -456,6 +456,7 @@ impl DownloadManager {
             response_validator=segmented::response_validator(response.headers());
         }
         let offset=if append { resume_offset } else { 0 };
+        ensure!(total.is_none_or(|value|value<=i64::MAX as u64),"Remote resource is too large for the download database");
         if let Some(limit)=max_bytes {
             ensure!(total.is_none_or(|value|value<=limit),"Download exceeds the configured size limit");
             ensure!(offset<=limit,"Existing partial download exceeds the size limit");
