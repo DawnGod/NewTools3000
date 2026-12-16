@@ -1023,6 +1023,18 @@ impl RootView {
 
     fn annotation_text_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
+        if key.eq_ignore_ascii_case("escape") && self.clipboard_group_rename.is_some() {
+            self.cancel_clipboard_group_rename();
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if key.eq_ignore_ascii_case("enter") && self.clipboard_group_rename.is_some() {
+            self.save_clipboard_group_rename();
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if key.eq_ignore_ascii_case("escape") && self.clipboard_search_active {
             self.close_clipboard_search();
             cx.notify();
