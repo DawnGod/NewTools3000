@@ -12,7 +12,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::{OcrEngine, OcrModelFiles, load_ocr_image};
+use crate::{OcrEngine, OcrModelFiles, OcrOptions, load_ocr_image};
 
 const DATASET_VERSION: u32 = 1;
 const MAX_SAMPLES: usize = 1_000;
@@ -61,6 +61,8 @@ pub struct OcrEvaluationSampleResult {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OcrEvaluationReport {
     pub dataset_version: u32,
+    /// Exact preprocessing and rotation settings used for this report.
+    pub options: OcrOptions,
     pub sample_count: usize,
     pub exact_match_count: usize,
     pub exact_match_rate: f64,
@@ -86,6 +88,16 @@ pub fn evaluate_dataset(
     models: &OcrModelFiles,
     manifest_path: impl AsRef<Path>,
 ) -> Result<OcrEvaluationReport> {
+    evaluate_dataset_with_options(models, manifest_path, &OcrOptions::default())
+}
+
+/// Evaluate the same dataset with explicit, recorded preprocessing settings.
+pub fn evaluate_dataset_with_options(
+    models: &OcrModelFiles,
+    manifest_path: impl AsRef<Path>,
+    options: &OcrOptions,
+) -> Result<OcrEvaluationReport> {
+    options.validate()?;
     let manifest_path = manifest_path.as_ref();
     let manifest_bytes = std::fs::read(manifest_path)
         .with_context(|| format!("failed to read OCR evaluation manifest: {}", manifest_path.display()))?;
@@ -112,7 +124,7 @@ pub fn evaluate_dataset(
         let started = Instant::now();
         let image = load_ocr_image(&image_path)
             .with_context(|| format!("failed to load OCR evaluation image '{}'", sample.id))?;
-        let regions = engine.recognize(&image)
+        let regions = engine.recognize_with_options(&image, options)
             .with_context(|| format!("OCR failed for evaluation sample '{}'", sample.id))?;
         let elapsed_ms = started.elapsed().as_millis();
         let recognized_text = regions.iter().map(|region| region.text.as_str()).collect::<Vec<_>>().join("\n");
@@ -162,6 +174,7 @@ pub fn evaluate_dataset(
     let sample_count = samples.len();
     Ok(OcrEvaluationReport {
         dataset_version: dataset.version,
+        options: options.clone(),
         sample_count,
         exact_match_count,
         exact_match_rate: ratio(exact_match_count, sample_count),
