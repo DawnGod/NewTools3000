@@ -1057,9 +1057,11 @@ mod tests {
         let new_generation = second.claim_download(task.id, 0, Some(10)).unwrap();
         assert!(new_generation > old_generation);
         assert!(first.renew_download_lease(task.id, old_generation).is_err());
+        assert!(first.ensure_worker_lease(task.id, old_generation).is_err());
         assert!(first.set_worker_state(
             task.id, old_generation, DownloadStatus::Failed, 9, Some(10), Some("stale".into())
         ).is_err());
+        second.ensure_worker_lease(task.id, new_generation).unwrap();
 
         second.renew_download_lease(task.id, new_generation).unwrap();
         second.set_worker_state(task.id, new_generation, DownloadStatus::Paused, 4, Some(10), None).unwrap();
