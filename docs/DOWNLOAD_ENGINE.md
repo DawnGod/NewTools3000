@@ -12,7 +12,7 @@ The first engine increment supports ordinary HTTP and HTTPS file downloads. It i
 - Cancellation is checked before task claim, before and after HTTP probes, between response reads, during retry backoff, and before segmented merge/finalization. Workers are signaled together and joined before the task is marked paused. The partial files are flushed and synced, preserving received bytes. A currently blocked synchronous socket read cannot be interrupted by the cancellation flag; it is released when the configured HTTP request timeout expires (up to 60 seconds).
 - When resuming, the engine sends an HTTP Range request. If the server does not honor the range and returns a normal successful response, the partial file is truncated and the response restarts from byte zero.
 - A successful transfer is finalized only when the byte count matches Content-Length when the server supplies it. Both single-stream and segmented paths reject malformed or duplicate Content-Length headers; segmented responses must also match the remaining requested range.
-- Existing destination files are never intentionally overwritten. Names are made unique when a task is queued, and finalization checks the destination again.
+- Existing destination files are never overwritten. Names are made unique when a task is queued, and finalization uses an atomic no-clobber hard link where supported (with a create-new copy fallback). A durable finalization marker lets startup distinguish an installed file from an interrupted pre-install attempt and recover the task state without discarding partial data.
 
 ## Security and reliability
 
