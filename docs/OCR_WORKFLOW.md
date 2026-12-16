@@ -43,7 +43,7 @@ NewTools3000 的 OCR 默认使用本地 PP-OCRv6 small 模型。图片解码、�
 
 ## 可复现语料评估
 
-仓库提供离线评估 API（`newtools-ocr::evaluate_dataset`），用于在同一批自有图片上比较模型版本或预处理参数。它会加载一次模型并串行处理清单中的图片，输出每张图片的识别文本、区域数、平均置信度、耗时，以及汇总指标。
+仓库提供离线评估 API（`newtools-ocr::evaluate_dataset` / `evaluate_dataset_with_options`），用于在同一批自有图片上比较预处理参数。它会加载一次模型并串行处理清单中的图片，输出每张图片的识别文本、区域数、平均置信度、耗时，以及汇总指标；报告会记录实际使用的旋转和预处理选项。
 
 数据集使用 JSON 清单，格式见 [OCR_EVALUATION_DATASET.example.json](OCR_EVALUATION_DATASET.example.json)。`image_path` 可使用相对清单文件的路径或绝对本地路径；图片仅从本机读取，不会上传。每个样本需提供唯一 ID 和人工校对的完整参考文本。建议把真实图片和个人/业务敏感文本保存在仓库之外，不要提交私人语料。
 
@@ -57,10 +57,15 @@ NewTools3000 的 OCR 默认使用本地 PP-OCRv6 small 模型。图片解码、�
 示例调用（应在后台工作线程或独立评估程序中执行，而不是 GPUI render 回调）：
 
 ```rust
-use newtools_ocr::{evaluate_dataset, OcrModelFiles};
+use newtools_ocr::{evaluate_dataset_with_options, OcrModelFiles, OcrOptions};
 
 let models = OcrModelFiles::pp_ocr_v6_small("path/to/model");
-let report = evaluate_dataset(&models, "path/to/dataset.json")?;
+let options = OcrOptions::default();
+let report = evaluate_dataset_with_options(
+    &models,
+    "path/to/dataset.json",
+    &options,
+)?;
 std::fs::write(
     "ocr-report.json",
     serde_json::to_vec_pretty(&report)?,
