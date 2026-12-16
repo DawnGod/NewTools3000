@@ -145,10 +145,8 @@ pub fn evaluate_dataset_with_options(
         total_word_errors = total_word_errors.saturating_add(word_errors);
         total_reference_words = total_reference_words.saturating_add(reference_words);
         total_regions = total_regions.saturating_add(regions.len());
-        if let Some(confidence) = average_confidence {
-            confidence_sum += confidence;
-            confidence_count += 1;
-        }
+        confidence_sum += regions.iter().map(|region| f64::from(region.confidence)).sum::<f64>();
+        confidence_count = confidence_count.saturating_add(regions.len());
         if exact_match {
             exact_match_count += 1;
         }
