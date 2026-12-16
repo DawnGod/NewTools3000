@@ -60,9 +60,9 @@ impl DownloadManager {
         // Keep several more durable chunks than workers. A fast worker can
         // claim additional ranges while a slow worker is still transferring
         // its current chunk, avoiding the fixed-segment tail bottleneck.
-        let (chunk_count, chunk_len) = chunk_layout(probe.total);
+        let (preferred_count, _) = chunk_layout(probe.total);
+        let (chunk_count, chunk_len) = self.ensure_segment_metadata(id, &probe, preferred_count)?;
         let worker_count = options.connections.min(chunk_count);
-        self.ensure_segment_metadata(id, &probe, chunk_count)?;
         let whole = partial_path(&record);
         self.claim_download(id, self.segment_bytes(id)?, Some(probe.total))?;
 
@@ -231,21 +231,37 @@ impl DownloadManager {
         Ok(Some(Probe { total, validator_name, validator }))
     }
 
-    fn ensure_segment_metadata(&self, id:i64, probe:&Probe, count:usize) -> Result<()> {
+    fn ensure_segment_metadata(&self, id:i64, probe:&Probe, preferred_count:usize) -> Result<(usize,u64)> {
+        ensure!(probe.total <= i64::MAX as u64, "Remote resource is too large for the download database");
         let conn=self.connection()?;
         conn.execute_batch("CREATE TABLE IF NOT EXISTS download_segment_meta (download_id INTEGER PRIMARY KEY,total_bytes INTEGER NOT NULL,segment_count INTEGER NOT NULL,validator_name TEXT,validator_value TEXT)")?;
         let old: Option<(i64,i64,Option<String>,Option<String>)> = conn.query_row(
             "SELECT total_bytes,segment_count,validator_name,validator_value FROM download_segment_meta WHERE download_id=?1",[id],
             |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
-        let current=(probe.total as i64,count as i64,probe.validator_name.map(str::to_owned),probe.validator.clone());
-        if old.as_ref()!=Some(&current) {
-            let record=self.get(id)?.ok_or_else(||anyhow!("Download task not found"))?;
-            let whole=partial_path(&record);
-            remove_segment_files(&whole);
-            conn.execute("INSERT INTO download_segment_meta(download_id,total_bytes,segment_count,validator_name,validator_value) VALUES (?1,?2,?3,?4,?5) ON CONFLICT(download_id) DO UPDATE SET total_bytes=excluded.total_bytes,segment_count=excluded.segment_count,validator_name=excluded.validator_name,validator_value=excluded.validator_value",
-                params![id,probe.total as i64,count as i64,current.2,current.3])?;
+        let validator_name=probe.validator_name.map(str::to_owned);
+        let same_resource=old.as_ref().is_some_and(|previous|
+            previous.0 == probe.total as i64
+                && previous.2 == validator_name
+                && previous.3 == probe.validator
+        );
+        if same_resource {
+            let stored_count=old.as_ref().map(|value| value.1.max(1) as u64).unwrap_or(preferred_count as u64);
+            // Preserve the original chunk width across connection-count changes.
+            // Normalize old manifests created by versions that persisted empty tail slots.
+            let chunk_len=probe.total.div_ceil(stored_count);
+            let count=probe.total.div_ceil(chunk_len) as usize;
+            if old.as_ref().is_some_and(|value| value.1 != count as i64) {
+                conn.execute("UPDATE download_segment_meta SET segment_count=?1 WHERE download_id=?2",params![count as i64,id])?;
+            }
+            return Ok((count,chunk_len));
         }
-        Ok(())
+
+        let record=self.get(id)?.ok_or_else(||anyhow!("Download task not found"))?;
+        remove_segment_files(&partial_path(&record));
+        conn.execute("INSERT INTO download_segment_meta(download_id,total_bytes,segment_count,validator_name,validator_value) VALUES (?1,?2,?3,?4,?5) ON CONFLICT(download_id) DO UPDATE SET total_bytes=excluded.total_bytes,segment_count=excluded.segment_count,validator_name=excluded.validator_name,validator_value=excluded.validator_value",
+            params![id,probe.total as i64,preferred_count as i64,validator_name,probe.validator])?;
+        let chunk_len=probe.total.div_ceil(preferred_count as u64);
+        Ok((probe.total.div_ceil(chunk_len) as usize,chunk_len))
     }
 
     fn segment_bytes(&self,id:i64)->Result<u64>{
