@@ -2,7 +2,8 @@ use anyhow::{Context, Result, bail};
 use newtools_search::{SearchOptions, search_files};
 use newtools_download::{DownloadManager, DownloadStatus, SegmentDownloadOptions};
 use newtools_ocr::{OcrModelFiles, OcrOptions, evaluate_dataset_with_options, load_evaluation_dataset};
-use std::fs::OpenOptions;\nuse std::path::{Path, PathBuf};
+use std::fs::OpenOptions;
+use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 
