@@ -3086,6 +3086,17 @@ impl RootView {
             self.download_status = "下载数据库不可用".to_owned();
             return;
         };
+        match manager.get(id) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                self.download_status = format!("下载任务 #{id} 已不存在");
+                return;
+            }
+            Err(error) => {
+                self.download_status = format!("读取下载任务 #{id} 失败：{error}");
+                return;
+            }
+        }
         let speed_limit = (self.config.download_speed_limit_kib > 0)
             .then_some(self.config.download_speed_limit_kib as u64 * 1024);
         let connections = match self.config.download_connections { 2 | 4 | 8 | 16 => self.config.download_connections as usize, _ => 4 };
