@@ -193,8 +193,15 @@ impl DownloadManager {
             self.set_state(id, DownloadStatus::Paused, downloaded, Some(probe.total), Some(error.to_string()))?;
             return Err(error);
         }
-        ensure!(downloaded == probe.total, "Segmented download is incomplete");
-        merge_segments(&whole, chunk_count, probe.total)?;
+        if downloaded != probe.total {
+            let error=anyhow!("Segmented download is incomplete");
+            self.set_state(id,DownloadStatus::Paused,downloaded,Some(probe.total),Some(error.to_string()))?;
+            return Err(error);
+        }
+        if let Err(error)=merge_segments(&whole,chunk_count,probe.total) {
+            self.set_state(id,DownloadStatus::Paused,downloaded,Some(probe.total),Some(error.to_string()))?;
+            return Err(error);
+        }
         if record.destination.exists() {
             self.set_state(
                 id,
@@ -205,7 +212,10 @@ impl DownloadManager {
             )?;
             bail!("Destination already exists; refusing to overwrite");
         }
-        fs::rename(&whole, &record.destination)?;
+        if let Err(error)=fs::rename(&whole,&record.destination) {
+            self.set_state(id,DownloadStatus::Paused,probe.total,Some(probe.total),Some(error.to_string()))?;
+            return Err(error).with_context(||format!("Unable to finalize {}",record.destination.display()));
+        }
         remove_segment_files(&whole);
         self.set_state(id, DownloadStatus::Completed, probe.total, Some(probe.total), None)?;
         progress(DownloadProgress {
