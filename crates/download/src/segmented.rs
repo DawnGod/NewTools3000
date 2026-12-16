@@ -385,7 +385,7 @@ mod tests {
         let address=listener.local_addr().unwrap();
         let expected=body.clone();
         let server=std::thread::spawn(move || {
-            for _ in 0..17 {
+            for _ in 0..18 {
                 let (stream,_)=listener.accept().unwrap();
                 let mut reader=BufReader::new(stream);
                 let mut request=String::new();
@@ -394,6 +394,11 @@ mod tests {
                     if reader.read_line(&mut line).unwrap()==0 {break;}
                     if line=="\r\n" {break;}
                     request.push_str(&line);
+                }
+                if request.starts_with("HEAD ") {
+                    let stream=reader.get_mut();
+                    write!(stream,"HTTP/1.1 200 OK\\r\\nContent-Length: {}\\r\\nAccept-Ranges: bytes\\r\\nETag: \\"v1\\"\\r\\nConnection: close\\r\\n\\r\\n",expected.len()).unwrap();
+                    continue;
                 }
                 let range=request.lines().find_map(|line| {
                     let (name,value)=line.split_once(':')?;
