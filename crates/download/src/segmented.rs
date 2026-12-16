@@ -60,7 +60,7 @@ impl DownloadManager {
         // Keep several more durable chunks than workers. A fast worker can
         // claim additional ranges while a slow worker is still transferring
         // its current chunk, avoiding the fixed-segment tail bottleneck.
-        let (chunk_count, chunk_len) = chunk_layout(probe.total, options.connections);
+        let (chunk_count, chunk_len) = chunk_layout(probe.total);
         let worker_count = options.connections.min(chunk_count);
         self.ensure_segment_metadata(id, &probe, chunk_count)?;
         let whole = partial_path(&record);
@@ -302,11 +302,11 @@ impl DownloadManager {
     }
 }
 
-fn chunk_layout(total: u64, workers: usize) -> (usize, u64) {
+fn chunk_layout(total: u64) -> (usize, u64) {
     const TARGET_CHUNK_BYTES: u64 = 8 * 1024 * 1024;
     const MAX_CHUNKS: usize = 8192;
     let desired = (total.div_ceil(TARGET_CHUNK_BYTES).min(MAX_CHUNKS as u64) as usize)
-        .max(workers.saturating_mul(4))
+        .max(16)
         .min(MAX_CHUNKS);
     // Never create empty ranges: for very small resources the chunk count
     // cannot exceed the number of bytes in the resource.
@@ -355,11 +355,11 @@ mod tests {
     use super::*;
     #[test]
     fn chunk_layout_keeps_multiple_work_items_per_worker() {
-        let (count, length) = chunk_layout(36, 4);
+        let (count, length) = chunk_layout(36);
         assert_eq!(count, 12);
         assert_eq!(length, 3);
-        assert_eq!(chunk_layout(4, 4), (4, 1));
-        let (large_count, large_length) = chunk_layout(64 * 1024 * 1024, 4);
+        assert_eq!(chunk_layout(4), (4, 1));
+        let (large_count, large_length) = chunk_layout(64 * 1024 * 1024);
         assert_eq!(large_count, 16);
         assert_eq!(large_length, 4 * 1024 * 1024);
     }
@@ -367,19 +367,19 @@ mod tests {
     #[test]
     fn chunk_layout_covers_every_byte_exactly_once_without_empty_ranges() {
         for total in 1u64..=4096 {
-            for workers in [2usize, 4, 8, 16] {
-                let (count, length) = chunk_layout(total, workers);
+            for _connections in [2usize, 4, 8, 16] {
+                let (count, length) = chunk_layout(total);
                 assert!(count > 0);
                 assert!(length > 0);
                 let mut next_start = 0u64;
                 for index in 0..count {
                     let start = index as u64 * length;
                     let end_exclusive = (start + length).min(total);
-                    assert_eq!(start, next_start, "gap or overlap for total={total}, workers={workers}, index={index}");
-                    assert!(end_exclusive > start, "empty range for total={total}, workers={workers}, index={index}");
+                    assert_eq!(start, next_start, "gap or overlap for total={total}, index={index}");
+                    assert!(end_exclusive > start, "empty range for total={total}, index={index}");
                     next_start = end_exclusive;
                 }
-                assert_eq!(next_start, total, "incomplete coverage for total={total}, workers={workers}");
+                assert_eq!(next_start, total, "incomplete coverage for total={total}");
             }
         }
     }
