@@ -422,7 +422,11 @@ impl DownloadManager {
                     file.sync_all()?;
                     return Ok(Transfer::Paused(bytes,total));
                 }
-                Err(error) => return Err(error).context("HTTP response stream failed"),
+                Err(error) => {
+                    file.flush()?;
+                    file.sync_all()?;
+                    return Err(error).context("HTTP response stream failed");
+                },
             };
             if count == 0 { break; }
             let next_bytes = bytes.checked_add(count as u64).context("Download size overflow")?;
