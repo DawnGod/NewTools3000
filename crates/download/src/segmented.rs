@@ -36,6 +36,9 @@ impl DownloadManager {
             matches!(record.status, DownloadStatus::Queued | DownloadStatus::Paused | DownloadStatus::Failed),
             "Download task is not runnable"
         );
+        if cancelled() {
+            return self.get(id)?.ok_or_else(|| anyhow!("Download disappeared"));
+        }
         if record.downloaded_bytes == 0 {
             self.refresh_remote_filename(&mut record)?;
         }
