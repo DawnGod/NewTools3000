@@ -108,7 +108,8 @@ impl DownloadManager {
              CREATE TABLE IF NOT EXISTS downloads (
                id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, file_name TEXT NOT NULL,
                destination TEXT NOT NULL, status TEXT NOT NULL, downloaded_bytes INTEGER NOT NULL DEFAULT 0,
-               total_bytes INTEGER, error TEXT, created_at INTEGER NOT NULL, lease_until INTEGER
+               total_bytes INTEGER, error TEXT, created_at INTEGER NOT NULL, lease_until INTEGER,
+               lease_generation INTEGER NOT NULL DEFAULT 0
              );
              CREATE INDEX IF NOT EXISTS idx_downloads_recent ON downloads(created_at DESC,id DESC);
              CREATE TABLE IF NOT EXISTS download_http_meta (
@@ -124,6 +125,14 @@ impl DownloadManager {
             };
             if !has_lease_column {
                 connection.execute("ALTER TABLE downloads ADD COLUMN lease_until INTEGER", [])?;
+            }
+            let has_generation_column = {
+                let mut statement = connection.prepare("PRAGMA table_info(downloads)")?;
+                let columns = statement.query_map([], |row| row.get::<_, String>(1))?;
+                columns.collect::<rusqlite::Result<Vec<_>>>()?.iter().any(|name| name == "lease_generation")
+            };
+            if !has_generation_column {
+                connection.execute("ALTER TABLE downloads ADD COLUMN lease_generation INTEGER NOT NULL DEFAULT 0", [])?;
             }
             // Legacy rows have no lease and are recovered once. Live tasks
             // owned by another manager keep their unexpired lease.
@@ -404,34 +413,34 @@ impl DownloadManager {
         if let Some(limit) = max_bytes {
             ensure!(existing <= limit, "Existing partial download exceeds the size limit");
         }
-        self.claim_download(id, existing, record.total_bytes)?;
+        let generation = self.claim_download(id, existing, record.total_bytes)?;
         let result = if cancelled() {
             Ok(Transfer::Paused(existing,record.total_bytes))
         } else {
-            self.transfer(&record, &partial, existing, max_bytes, &mut cancelled, &mut progress)
+            self.transfer(&record, &partial, existing, max_bytes, generation, &mut cancelled, &mut progress)
         };
         match result {
-            Ok(Transfer::Paused(bytes, total)) => self.set_state(id, DownloadStatus::Paused, bytes, total, None)?,
+            Ok(Transfer::Paused(bytes, total)) => self.set_worker_state(id, generation, DownloadStatus::Paused, bytes, total, None)?,
             Ok(Transfer::Complete(bytes, total)) => {
                 let final_total=total.or(Some(bytes));
                 if record.destination.exists() {
-                    self.set_state(id, DownloadStatus::Failed, bytes, final_total, Some("Destination already exists; refusing to overwrite".into()))?;
+                    self.set_worker_state(id, generation, DownloadStatus::Failed, bytes, final_total, Some("Destination already exists; refusing to overwrite".into()))?;
                     bail!("Destination already exists; refusing to overwrite");
                 }
-                self.set_state(id,DownloadStatus::Downloading,bytes,final_total,Some("Finalizing download".into()))?;
+                self.set_worker_state(id, generation,DownloadStatus::Downloading,bytes,final_total,Some("Finalizing download".into()))?;
                 if let Err(error)=finalize_partial_without_overwrite(&partial,&record.destination) {
                     let status=if error.kind()==std::io::ErrorKind::AlreadyExists { DownloadStatus::Failed } else { DownloadStatus::Paused };
-                    let _=self.set_state(id,status,bytes,final_total,Some(error.to_string()));
+                    let _=self.set_worker_state(id, generation,status,bytes,final_total,Some(error.to_string()));
                     return Err(error).with_context(||format!("Unable to finalize {}",record.destination.display()));
                 }
-                self.set_state(id, DownloadStatus::Completed, bytes, final_total, None)?;
+                self.set_worker_state(id, generation, DownloadStatus::Completed, bytes, final_total, None)?;
             }
             Err(error) => {
                 let bytes = fs::metadata(&partial).map(|m| m.len()).unwrap_or(existing);
                 if cancelled() {
-                    self.set_state(id,DownloadStatus::Paused,bytes,record.total_bytes,None)?;
+                    self.set_worker_state(id, generation,DownloadStatus::Paused,bytes,record.total_bytes,None)?;
                 } else {
-                    let _ = self.set_state(id, DownloadStatus::Failed, bytes, record.total_bytes, Some(error.to_string()));
+                    let _ = self.set_worker_state(id, generation, DownloadStatus::Failed, bytes, record.total_bytes, Some(error.to_string()));
                     return Err(error);
                 }
             }
@@ -463,7 +472,7 @@ impl DownloadManager {
         Ok(())
     }
 
-    fn transfer(&self, record: &DownloadRecord, partial: &Path, existing: u64, max_bytes: Option<u64>, cancelled: &mut impl FnMut() -> bool, progress: &mut impl FnMut(DownloadProgress)) -> Result<Transfer> {
+    fn transfer(&self, record: &DownloadRecord, partial: &Path, existing: u64, max_bytes: Option<u64>, generation: i64, cancelled: &mut impl FnMut() -> bool, progress: &mut impl FnMut(DownloadProgress)) -> Result<Transfer> {
         if cancelled() {
             return Ok(Transfer::Paused(existing,record.total_bytes));
         }
@@ -545,7 +554,7 @@ impl DownloadManager {
         let mut buffer = vec![0_u8; BUFFER_SIZE];
         loop {
             if last_lease_renewal.elapsed() >= Duration::from_secs(30) {
-                self.renew_download_lease(record.id)?;
+                self.renew_download_lease(record.id, generation)?;
                 last_lease_renewal = Instant::now();
             }
             if cancelled() { file.flush()?; file.sync_all()?; return Ok(Transfer::Paused(bytes, total)); }
@@ -600,23 +609,38 @@ impl DownloadManager {
         Ok(Transfer::Complete(bytes, total))
     }
 
-    fn claim_download(&self, id: i64, bytes: u64, total: Option<u64>) -> Result<()> {
-        let changed = self.connection()?.execute(
-            "UPDATE downloads SET status='downloading',downloaded_bytes=?1,total_bytes=?2,error=NULL,lease_until=?3
+    fn claim_download(&self, id: i64, bytes: u64, total: Option<u64>) -> Result<i64> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let changed = transaction.execute(
+            "UPDATE downloads SET status='downloading',downloaded_bytes=?1,total_bytes=?2,error=NULL,lease_until=?3,lease_generation=lease_generation+1
              WHERE id=?4 AND status IN ('queued','paused','failed')",
             params![bytes.min(i64::MAX as u64) as i64, total.map(|v| v.min(i64::MAX as u64) as i64), unix_time_seconds()?.saturating_add(120), id],
         )?;
         ensure!(changed == 1, "Download task is already running or no longer runnable");
+        let generation = transaction.query_row("SELECT lease_generation FROM downloads WHERE id=?1", [id], |row| row.get::<_, i64>(0))?;
+        transaction.commit()?;
+        Ok(generation)
+    }
+
+    fn renew_download_lease(&self, id: i64, generation: i64) -> Result<()> {
+        let until = unix_time_seconds()?.saturating_add(120);
+        let changed = self.connection()?.execute(
+            "UPDATE downloads SET lease_until=?1 WHERE id=?2 AND status='downloading' AND lease_generation=?3",
+            params![until, id, generation],
+        )?;
+        ensure!(changed == 1, "Download task ownership was lost to a newer worker");
         Ok(())
     }
 
-    fn renew_download_lease(&self, id: i64) -> Result<()> {
-        let until = unix_time_seconds()?.saturating_add(120);
+    fn set_worker_state(&self, id: i64, generation: i64, status: DownloadStatus, bytes: u64, total: Option<u64>, error: Option<String>) -> Result<()> {
         let changed = self.connection()?.execute(
-            "UPDATE downloads SET lease_until=?1 WHERE id=?2 AND status='downloading'",
-            params![until, id],
+            "UPDATE downloads SET status=?1,downloaded_bytes=?2,total_bytes=?3,error=?4,
+             lease_until=CASE WHEN ?1='downloading' THEN lease_until ELSE NULL END
+             WHERE id=?5 AND status='downloading' AND lease_generation=?6",
+            params![status.as_str(), bytes.min(i64::MAX as u64) as i64, total.map(|v| v.min(i64::MAX as u64) as i64), error, id, generation],
         )?;
-        ensure!(changed == 1, "Download task is no longer owned by this worker");
+        ensure!(changed == 1, "Download task ownership was lost before state commit");
         Ok(())
     }
 
@@ -1003,6 +1027,34 @@ mod tests {
         let current = second_manager.get(task.id).unwrap().unwrap();
         assert_eq!(current.status, DownloadStatus::Downloading);
         assert!(merge_staging.exists(), "a second manager must not remove a live merge staging file");
+    }
+
+    #[test]
+    fn expired_worker_generation_cannot_renew_or_commit_after_reclaim() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let database = dir.path().join("downloads.db");
+        let first = DownloadManager::open(&database).unwrap();
+        let task = first.enqueue("https://example.test/file.bin", &output).unwrap();
+        let old_generation = first.claim_download(task.id, 0, Some(10)).unwrap();
+        first.connection().unwrap().execute(
+            "UPDATE downloads SET lease_until=0 WHERE id=?1", [task.id]
+        ).unwrap();
+
+        let second = DownloadManager::open(&database).unwrap();
+        let new_generation = second.claim_download(task.id, 0, Some(10)).unwrap();
+        assert!(new_generation > old_generation);
+        assert!(first.renew_download_lease(task.id, old_generation).is_err());
+        assert!(first.set_worker_state(
+            task.id, old_generation, DownloadStatus::Failed, 9, Some(10), Some("stale".into())
+        ).is_err());
+
+        second.renew_download_lease(task.id, new_generation).unwrap();
+        second.set_worker_state(task.id, new_generation, DownloadStatus::Paused, 4, Some(10), None).unwrap();
+        let record = second.get(task.id).unwrap().unwrap();
+        assert_eq!(record.status, DownloadStatus::Paused);
+        assert_eq!(record.downloaded_bytes, 4);
     }
 
     #[test]
