@@ -512,6 +512,31 @@ mod tests {
     }
 
     #[test]
+    fn ocr_evaluation_options_are_loaded_and_validated_from_json() {
+        let directory = tempfile::tempdir().unwrap();
+        let options_path = directory.path().join("options.json");
+        std::fs::write(
+            &options_path,
+            br#"{"rotation":"clockwise90","preprocess":{"grayscale":true,"contrast":20.0,"upscale":1.5,"max_dimension":6144,"binarize_threshold":190}}"#,
+        ).unwrap();
+        let args = vec![
+            "evaluate".to_owned(),
+            "models".to_owned(),
+            "dataset.json".to_owned(),
+            "--options".to_owned(),
+            options_path.display().to_string(),
+        ];
+        let (_, _, report, options) = parse_ocr_evaluate_args(&args).unwrap();
+        assert!(report.is_none());
+        assert_eq!(options.rotation, newtools_ocr::OcrRotation::Clockwise90);
+        assert!(options.preprocess.grayscale);
+        assert_eq!(options.preprocess.max_dimension, 6144);
+
+        std::fs::write(&options_path, br#"{"preprocess":{"upscale":9.0}}"#).unwrap();
+        assert!(parse_ocr_evaluate_args(&args).is_err());
+    }
+
+    #[test]
     fn ocr_evaluation_arguments_reject_unknown_or_missing_options() {
         for args in [
             vec!["evaluate".to_owned(), "models".to_owned(), "dataset.json".to_owned(), "--bad".to_owned()],
