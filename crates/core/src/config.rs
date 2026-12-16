@@ -98,6 +98,9 @@ impl ConfigStore {
         if config.schema_version == 0 {
             config.schema_version = 1;
         }
+        if !matches!(config.download_connections, 2 | 4 | 8 | 16) {
+            config.download_connections = 4;
+        }
         Ok(config)
     }
 
@@ -107,6 +110,9 @@ impl ConfigStore {
             .with_context(|| format!("Unable to create {}", parent.display()))?;
         let mut normalized = config.clone();
         normalized.schema_version = 1;
+        if !matches!(normalized.download_connections, 2 | 4 | 8 | 16) {
+            normalized.download_connections = 4;
+        }
         let contents = serde_json::to_vec_pretty(&normalized)?;
         let mut temporary = NamedTempFile::new_in(parent)?;
         std::io::Write::write_all(&mut temporary, &contents)?;
@@ -142,6 +148,15 @@ mod tests {
         assert!(!config.clipboard_capture_images_enabled);
         assert!(!config.clipboard_capture_files_enabled);
         assert!(!config.clipboard_history_enabled);
+    }
+
+    #[test]
+    fn invalid_download_connection_setting_uses_safe_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::in_directory(dir.path());
+        fs::create_dir_all(dir.path()).unwrap();
+        fs::write(store.path(), r#"{"schema_version":1,"download_connections":99}"#).unwrap();
+        assert_eq!(store.load().unwrap().download_connections, 4);
     }
 
     #[test]

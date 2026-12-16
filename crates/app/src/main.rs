@@ -12,6 +12,20 @@ use newtools_input::{RuleSet, RuleStore, TemplateContext, TextRule, TriggerEnd, 
 use newtools_input::platform::SystemInputAdapter;
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
 
+fn show_system_notification(summary: String, body: String) {
+    std::thread::spawn(move || {
+        if let Err(error) = notify_rust::Notification::new()
+            .appname("NewTools3000")
+            .summary(&summary)
+            .body(&body)
+            .show()
+        {
+            tracing::debug!("Unable to show desktop notification: {error}");
+        }
+    });
+}
+
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AppPage {
     Overview,
@@ -4864,11 +4878,19 @@ fn main() {
                                         refresh_downloads = true;
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("download-complete:") => {
-                                        view.download_status = message.trim_start_matches("download-complete:").to_owned();
+                                        let body = message.trim_start_matches("download-complete:").to_owned();
+                                        view.download_status = body.clone();
+                                        if view.config.show_system_notifications {
+                                            show_system_notification("下载完成".to_owned(), body);
+                                        }
                                         refresh_downloads = true;
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("download-error:") => {
-                                        view.download_status = format!("下载失败：{}", message.trim_start_matches("download-error:"));
+                                        let body = message.trim_start_matches("download-error:").to_owned();
+                                        view.download_status = format!("下载失败：{body}");
+                                        if view.config.show_system_notifications {
+                                            show_system_notification("下载失败".to_owned(), body);
+                                        }
                                         refresh_downloads = true;
                                     }
                                     CoreEvent::TaskProgress { message, .. } if message.starts_with("clipboard-action:") => {
