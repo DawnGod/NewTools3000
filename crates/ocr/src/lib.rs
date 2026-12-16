@@ -794,6 +794,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn batch_selection_preserves_order_and_removes_atomically() {
+        let mut document = OcrDocument {
+            image_width: 100,
+            image_height: 100,
+            regions: (0..4).map(|order| OcrTextRegion {
+                order,
+                text: format!("line {order}"),
+                confidence: 0.8 + order as f32 * 0.02,
+                bounds: ImageRect { x: 5, y: order as u32 * 10, width: 40, height: 8 },
+            }).collect(),
+        };
+        assert_eq!(document.selected_text(&[3, 1, 1, 99]), "line 1\\nline 3");
+        assert_eq!(document.region_at(10, 12), Some(1));
+        assert_eq!(document.region_at(99, 99), None);
+        assert!((document.average_confidence().unwrap() - 0.83).abs() < 0.001);
+
+        let before = document.clone();
+        assert!(document.remove_regions(&[1, 8]).is_err());
+        assert_eq!(document, before);
+
+        let removed = document.remove_regions(&[3, 1, 1]).unwrap();
+        assert_eq!(removed.iter().map(|region| region.text.as_str()).collect::<Vec<_>>(), vec!["line 1", "line 3"]);
+        assert_eq!(document.plain_text(), "line 0\\nline 2");
+        assert_eq!(document.regions.iter().map(|region| region.order).collect::<Vec<_>>(), vec![0, 1]);
+        assert!(document.validate().is_ok());
+    }
+
+    #[test]
     fn document_json_roundtrip_preserves_cjk_text_order_and_geometry() {
         let document = OcrDocument {
             image_width: 640,
