@@ -56,7 +56,7 @@ stdio JSON-RPC MCP 服务目前开放只读工具：`search_files`（模糊搜�
 
 ## 功能路线图
 
-当前范围、明确排除项、待确认方向与技术边界见 [docs/ROADMAP.md](docs/ROADMAP.md)。剪贴板真实桌面测试步骤见 [docs/CLIPBOARD_PLATFORM_QA.md](docs/CLIPBOARD_PLATFORM_QA.md)。
+当前范围、明确排除项、待确认方向与技术边界见 [docs/ROADMAP.md](docs/ROADMAP.md)。剪贴板真实桌面测试步骤见 [docs/CLIPBOARD_PLATFORM_QA.md](docs/CLIPBOARD_PLATFORM_QA.md)。多平台发布流程见 [docs/RELEASING.md](docs/RELEASING.md)。
 
 ## 开发
 
@@ -74,6 +74,7 @@ cargo run -p newtools-cli -- download list
 cargo run -p newtools-cli -- download show <id>
 cargo run -p newtools-cli -- download run <id> [2|4|8|16]
 cargo run -p newtools-cli -- download remove <id> [--keep-partial]
+cargo run -p newtools-cli -- ocr evaluate <model-directory> <dataset.json> [report.json]
 cargo build --release -p newtools3000 -p newtools-cli
 ```
 
