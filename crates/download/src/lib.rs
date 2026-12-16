@@ -824,6 +824,59 @@ mod tests {
     }
 
     #[test]
+    fn finalization_never_overwrites_an_existing_destination() {
+        let temp=tempfile::tempdir().unwrap();
+        let partial=temp.path().join("partial.part");
+        let destination=temp.path().join("final.bin");
+        fs::write(&partial,b"new-data").unwrap();
+        fs::write(&destination,b"existing-data").unwrap();
+        let error=finalize_partial_without_overwrite(&partial,&destination).unwrap_err();
+        assert_eq!(error.kind(),std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&partial).unwrap(),b"new-data");
+        assert_eq!(fs::read(&destination).unwrap(),b"existing-data");
+    }
+
+    #[test]
+    fn reopening_recovers_a_file_installed_before_completion_state_commit() {
+        let temp=tempfile::tempdir().unwrap();
+        let output=temp.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let database=temp.path().join("downloads.db");
+        let manager=DownloadManager::open(&database).unwrap();
+        let task=manager.enqueue("https://example.com/file.bin",&output).unwrap();
+        let partial=partial_path(&task);
+        fs::write(&partial,b"done").unwrap();
+        fs::write(&task.destination,b"done").unwrap();
+        manager.set_state(task.id,DownloadStatus::Downloading,4,Some(4),Some("Finalizing download".into())).unwrap();
+        drop(manager);
+
+        let reopened=DownloadManager::open(&database).unwrap();
+        let recovered=reopened.get(task.id).unwrap().unwrap();
+        assert_eq!(recovered.status,DownloadStatus::Completed);
+        assert!(!partial.exists());
+    }
+
+    #[test]
+    fn reopening_keeps_partial_when_finalization_never_installed_destination() {
+        let temp=tempfile::tempdir().unwrap();
+        let output=temp.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let database=temp.path().join("downloads.db");
+        let manager=DownloadManager::open(&database).unwrap();
+        let task=manager.enqueue("https://example.com/file.bin",&output).unwrap();
+        let partial=partial_path(&task);
+        fs::write(&partial,b"part").unwrap();
+        manager.set_state(task.id,DownloadStatus::Downloading,4,Some(4),Some("Finalizing download".into())).unwrap();
+        drop(manager);
+
+        let reopened=DownloadManager::open(&database).unwrap();
+        let recovered=reopened.get(task.id).unwrap().unwrap();
+        assert_eq!(recovered.status,DownloadStatus::Paused);
+        assert!(partial.exists());
+        assert!(recovered.error.unwrap().contains("available to resume"));
+    }
+
+    #[test]
     fn reopening_manager_recovers_interrupted_tasks_as_paused() {
         let temp = tempfile::tempdir().unwrap();
         let output = temp.path().join("out");
