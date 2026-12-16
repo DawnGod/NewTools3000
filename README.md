@@ -92,7 +92,8 @@ GPUI 处于 pre-1.0 活跃开发阶段，可能存在破坏性 API 变化；本�
 可使用本地 PP-OCRv6 small 模型和自有 JSON 语料清单运行离线评估；图片与参考文本不会上传：
 
 ```sh
-newtools3000-cli ocr validate <dataset.json>\nnewtools3000-cli ocr evaluate <model-directory> <dataset.json> [report.json]
+newtools3000-cli ocr validate <dataset.json>
+newtools3000-cli ocr evaluate <model-directory> <dataset.json> [report.json]
 ```
 
 不指定报告路径时，完整 JSON 报告输出到标准输出；指定路径时写入该文件。指标包括整段匹配率、CER、空白分词 WER、逐图耗时和置信度。模型目录应直接包含 `PP-OCRv6_small_det.mnn`、`PP-OCRv6_small_rec.mnn` 与 `ppocr_keys_v6_small.txt`。
