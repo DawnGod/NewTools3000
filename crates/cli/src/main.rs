@@ -24,7 +24,9 @@ fn main() -> Result<()> {
         _ => {
             eprintln!("NewTools3000 local CLI\n\nCommands:\n  search <query>  Search files under your home directory\n  download add <url> <directory>  Queue an HTTP/HTTPS download
   download list                   List persisted downloads
+  download show <id>              Show one download record
   download run <id> [connections] Run or resume one download (2/4/8/16 connections)
+  download remove <id> [--remove-partial] Remove a task; optionally delete partial data
   mcp                             Start the local stdio MCP server");
         }
     }
@@ -51,6 +53,32 @@ fn run_download(args: Vec<String>) -> Result<()> {
                 if let Some(error) = record.error { eprintln!("  {error}"); }
             }
         }
+        Some("show") if args.len() == 2 => {
+            let id = args[1].parse::<i64>()?;
+            let record = manager.get(id)?.ok_or_else(|| anyhow::anyhow!("Download task #{id} does not exist"))?;
+            println!("ID: {}", record.id);
+            println!("Status: {:?}", record.status);
+            println!("URL: {}", record.url);
+            println!("File name: {}", record.file_name);
+            println!("Destination: {}", record.destination.display());
+            println!("Progress: {} / {} bytes", record.downloaded_bytes,
+                record.total_bytes.map(|value| value.to_string()).unwrap_or_else(|| "?".to_owned()));
+            println!("Created at (Unix): {}", record.created_at);
+            if let Some(error) = record.error { println!("Error: {error}"); }
+        }
+        Some("remove") if (2..=3).contains(&args.len()) => {
+            let id = args[1].parse::<i64>()?;
+            let remove_partial = match args.get(2).map(String::as_str) {
+                None => false,
+                Some("--remove-partial") => true,
+                Some(other) => bail!("Unknown remove option: {other}"),
+            };
+            if manager.delete(id, remove_partial)? {
+                println!("Removed download task #{id}{}", if remove_partial { " and its partial data" } else { "; partial data was preserved" });
+            } else {
+                println!("Download task #{id} does not exist");
+            }
+        }
         Some("run") if (2..=3).contains(&args.len()) => {
             let id = args[1].parse::<i64>()?;
             let connections = args.get(2).map(|value| value.parse::<usize>()).transpose()?.unwrap_or(4);
@@ -65,7 +93,7 @@ fn run_download(args: Vec<String>) -> Result<()> {
             if record.status == DownloadStatus::Completed { println!("Completed: {}", record.destination.display()); }
             else { println!("Status: {:?}", record.status); }
         }
-        _ => bail!("Usage: newtools3000-cli download add <url> <directory> | list | run <id> [2|4|8|16]"),
+        _ => bail!("Usage: newtools3000-cli download add <url> <directory> | list | show <id> | run <id> [2|4|8|16] | remove <id> [--remove-partial]"),
     }
     Ok(())
 }

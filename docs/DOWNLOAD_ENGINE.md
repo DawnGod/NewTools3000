@@ -37,3 +37,17 @@ Implemented in the segmented-transfer increment: HTTP byte-range probing, four p
 Multi-task scheduling remains in the GPUI layer, with a persisted user-configurable limit of one to eight simultaneous tasks. Desktop completion/failure notifications are dispatched through the platform notification backend and respect the system-notification preference.
 
 The current implementation must be treated as an engine foundation, not as a completed user-facing download manager.
+
+
+## CLI task inspection and removal
+
+The local CLI supports:
+
+- `download add <url> <directory>`: enqueue an HTTP/HTTPS task.
+- `download list`: list up to 500 persisted tasks.
+- `download show <id>`: inspect URL, destination, state, byte progress, creation time, and the last error.
+- `download run <id> [2|4|8|16]`: run or resume using the selected segmented-download worker count (defaults to four).
+- `download remove <id>`: remove the database task while preserving partial data for recovery.
+- `download remove <id> --remove-partial`: explicitly remove the task and its partial/segment data.
+
+Removal is explicit: partial data is preserved unless the destructive option is supplied.
