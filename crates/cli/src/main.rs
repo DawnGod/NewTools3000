@@ -1,6 +1,7 @@
 use anyhow::{Result, bail};
 use newtools_search::{SearchOptions, search_files};
 use newtools_download::{DownloadManager, DownloadStatus, SegmentDownloadOptions};
+use newtools_ocr::{OcrModelFiles, OcrOptions, evaluate_dataset_with_options};
 use std::path::PathBuf;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
@@ -21,13 +22,14 @@ fn main() -> Result<()> {
         }
         Some("mcp") => run_mcp()?,
         Some("download") => run_download(args.collect())?,
+        Some("ocr") => run_ocr(args.collect())?,
         _ => {
             eprintln!("NewTools3000 local CLI\n\nCommands:\n  search <query>  Search files under your home directory\n  download add <url> <directory>  Queue an HTTP/HTTPS download
   download list                   List persisted downloads
   download show <id>              Show one download record
   download run <id> [connections] Run or resume one download (2/4/8/16 connections)
   download remove <id> [--keep-partial] Remove a task; optionally keep partial data
-  mcp                             Start the local stdio MCP server");
+  ocr evaluate <model-dir> <dataset.json> [report.json]  Evaluate an offline OCR corpus\n  mcp                             Start the local stdio MCP server");
         }
     }
     Ok(())
@@ -99,6 +101,36 @@ fn run_download(args: Vec<String>) -> Result<()> {
             else { println!("Status: {:?}", record.status); }
         }
         _ => bail!("Usage: newtools3000-cli download add <url> <directory> | list | show <id> | run <id> [2|4|8|16] | remove <id> [--keep-partial]"),
+    }
+    Ok(())
+}
+
+fn run_ocr(args: Vec<String>) -> Result<()> {
+    match args.first().map(String::as_str) {
+        Some("evaluate") if (3..=4).contains(&args.len()) => {
+            let models = OcrModelFiles::pp_ocr_v6_small(&args[1]);
+            let options = OcrOptions::default();
+            let report = evaluate_dataset_with_options(&models, &args[2], &options)?;
+            let output = serde_json::to_vec_pretty(&report)?;
+            if let Some(path) = args.get(3) {
+                std::fs::write(path, &output)
+                    .map_err(|error| anyhow::anyhow!("failed to write OCR evaluation report '{}': {error}", path))?;
+                println!("Wrote OCR evaluation report to {}", path);
+            } else {
+                println!("{}", String::from_utf8(output)?);
+            }
+            eprintln!(
+                "samples={} exact_match={}/{} ({:.2}%) CER={:.4} WER={:.4} avg_ms={:.1}",
+                report.sample_count,
+                report.exact_match_count,
+                report.sample_count,
+                report.exact_match_rate * 100.0,
+                report.character_error_rate,
+                report.word_error_rate,
+                report.average_inference_ms
+            );
+        }
+        _ => bail!("Usage: newtools3000-cli ocr evaluate <model-directory> <dataset.json> [report.json]"),
     }
     Ok(())
 }
