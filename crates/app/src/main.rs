@@ -1945,6 +1945,10 @@ impl RootView {
     }
 
     fn reset_ocr_for_new_capture(&mut self) {
+        if self.is_ocr_text_editing() {
+            self.input_field_editing = None;
+            self.restore_input_rule_field_text_state();
+        }
         if let Some(task) = self.ocr_task.take() {
             task.cancel();
         }
@@ -2690,6 +2694,10 @@ impl RootView {
 
     fn begin_input_rule_field_edit(&mut self, id: &str, field: InputRuleField) {
         if field == InputRuleField::OcrText {
+            if self.is_ocr_text_editing() {
+                self.ocr_status = "请先保存或取消当前文本编辑，再编辑其他识别区域。".to_owned();
+                return;
+            }
             if self.ocr_region_target.is_some()
                 && self.ocr_task.as_ref().is_some_and(|task| !task.is_finished())
             {
