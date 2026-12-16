@@ -8,7 +8,7 @@ use newtools_capture::annotation::{Annotation, AnnotationCanvasTransform, Annota
 use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, stitch_vertical_capture_files, DesktopPoint, DesktopSelectionSession, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
 use newtools_clipboard::{ClipboardCaptureOptions, ClipboardEntry, ClipboardGroup, ClipboardKind, ClipboardStore, get_clipboard_text, set_clipboard_text, watch_clipboard_with_options_and_callback};
 use newtools_download::{DownloadManager, DownloadRecord, DownloadStatus, SegmentDownloadOptions, spawn_download_with_options_and_speed_limit};
-use newtools_ocr::{ImageRect, OcrDocument, OcrModelBundleManifest, OcrModelFiles, OcrTask, OcrOptions, OcrRotation, PP_OCR_V6_SMALL_MODEL_ID, PP_OCR_V6_SMALL_MODEL_VERSION, download_and_install_model_bundle_with_manager, spawn_ocr_file_with_options, spawn_ocr_region_file_with_options};
+use newtools_ocr::{ImageRect, OcrDocument, OcrModelBundleManifest, OcrModelFiles, OcrTask, OcrOptions, OcrPreprocessOptions, OcrRotation, PP_OCR_V6_SMALL_MODEL_ID, PP_OCR_V6_SMALL_MODEL_VERSION, download_and_install_model_bundle_with_manager, spawn_ocr_file_with_options, spawn_ocr_region_file_with_options};
 use newtools_input::{RuleSet, RuleStore, TemplateContext, TextRule, TriggerEnd, TriggerMode, render_template};
 use newtools_input::platform::SystemInputAdapter;
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
@@ -2173,6 +2173,24 @@ impl RootView {
         self.ocr_model_install_task = Some(task);
     }
 
+    fn persist_ocr_options(&mut self) {
+        self.config.ocr_rotation = match self.ocr_options.rotation {
+            OcrRotation::None => "none",
+            OcrRotation::Clockwise90 => "clockwise90",
+            OcrRotation::HalfTurn => "halfturn",
+            OcrRotation::CounterClockwise90 => "counterclockwise90",
+        }.to_owned();
+        self.config.ocr_grayscale = self.ocr_options.preprocess.grayscale;
+        self.config.ocr_contrast = self.ocr_options.preprocess.contrast;
+        self.config.ocr_upscale = self.ocr_options.preprocess.upscale;
+        self.config.ocr_max_dimension = self.ocr_options.preprocess.max_dimension;
+        if let Some(store) = self.config_store.as_ref() {
+            if let Err(error) = store.save(&self.config) {
+                self.ocr_status = format!("OCR 参数已修改，但配置保存失败：{error}");
+            }
+        }
+    }
+
     fn cycle_ocr_rotation(&mut self) {
         self.ocr_options.rotation = match self.ocr_options.rotation {
             OcrRotation::None => OcrRotation::Clockwise90,
@@ -2180,26 +2198,30 @@ impl RootView {
             OcrRotation::HalfTurn => OcrRotation::CounterClockwise90,
             OcrRotation::CounterClockwise90 => OcrRotation::None,
         };
-        self.ocr_status = "已更新识别方向；下次识别生效。".to_owned();
+        self.persist_ocr_options();
+        self.ocr_status = "已更新识别方向并保存；下次识别生效。".to_owned();
     }
 
     fn toggle_ocr_grayscale(&mut self) {
         self.ocr_options.preprocess.grayscale = !self.ocr_options.preprocess.grayscale;
-        self.ocr_status = "已更新灰度预处理设置；下次识别生效。".to_owned();
+        self.persist_ocr_options();
+        self.ocr_status = "已更新并保存灰度预处理设置；下次识别生效。".to_owned();
     }
 
     fn cycle_ocr_contrast(&mut self) {
         self.ocr_options.preprocess.contrast = match self.ocr_options.preprocess.contrast as i32 {
             -20 => 0.0, 0 => 12.0, 12 => 25.0, _ => -20.0,
         };
-        self.ocr_status = "已更新对比度设置；下次识别生效。".to_owned();
+        self.persist_ocr_options();
+        self.ocr_status = "已更新并保存对比度设置；下次识别生效。".to_owned();
     }
 
     fn cycle_ocr_upscale(&mut self) {
         self.ocr_options.preprocess.upscale = match (self.ocr_options.preprocess.upscale * 10.0).round() as i32 {
             10 => 1.5, 15 => 2.0, _ => 1.0,
         };
-        self.ocr_status = "已更新小字放大设置；下次识别生效。".to_owned();
+        self.persist_ocr_options();
+        self.ocr_status = "已更新并保存小字放大设置；下次识别生效。".to_owned();
     }
 
     fn run_ocr(&mut self) {
@@ -4979,6 +5001,20 @@ fn main() {
                     "系统级输入监听已关闭".to_owned()
                 };
                 let input_adapter = if config.input_expansion_enabled { Some(input_adapter) } else { None };
+                let ocr_options = OcrOptions {
+                    rotation: match config.ocr_rotation.as_str() {
+                        "clockwise90" => OcrRotation::Clockwise90,
+                        "halfturn" => OcrRotation::HalfTurn,
+                        "counterclockwise90" => OcrRotation::CounterClockwise90,
+                        _ => OcrRotation::None,
+                    },
+                    preprocess: OcrPreprocessOptions {
+                        grayscale: config.ocr_grayscale,
+                        contrast: config.ocr_contrast,
+                        upscale: config.ocr_upscale,
+                        max_dimension: config.ocr_max_dimension,
+                    },
+                };
                 let mut view = RootView {
                     page: AppPage::Overview,
                     input_rules,
@@ -5060,7 +5096,7 @@ fn main() {
                     region_width: 640,
                     region_height: 360,
                     ocr_model_directory: PathBuf::from(&config_path).parent().unwrap_or_else(|| std::path::Path::new(".")).join("models").join("ocr").join(PP_OCR_V6_SMALL_MODEL_ID).join(PP_OCR_V6_SMALL_MODEL_VERSION),
-                    ocr_options: OcrOptions::default(),
+                    ocr_options,
                     ocr_model_available: false,
                     ocr_status: "尚未开始识别；需要先安装模型文件。".to_owned(),
                     ocr_progress: 0.0,
