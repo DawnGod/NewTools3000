@@ -183,8 +183,12 @@ impl DownloadManager {
         validator:Option<(&str,&str)>,stop:&AtomicBool)->Result<u64>{
         let expected=range.end-range.start+1;
         let raw_existing=fs::metadata(path).map(|m|m.len()).unwrap_or(0);
-        if raw_existing>expected { OpenOptions::new().write(true).open(path)?.set_len(0)?; }
-        let existing=raw_existing.min(expected);
+        let existing = if raw_existing > expected {
+            OpenOptions::new().write(true).open(path)?.set_len(0)?;
+            0
+        } else {
+            raw_existing
+        };
         if existing==expected{return Ok(existing);}
         let range_start=range.start+existing;
         let mut request=self.client.get(url).header(RANGE,format!("bytes={range_start}-{}",range.end));
