@@ -364,7 +364,7 @@ fn call_tool(params: &Value) -> Value {
             }};
             limit.and_then(|limit| {
                 DownloadManager::open(download_database_path().map_err(|error| error.to_string())?)
-                    .and_then(|manager| manager.list(limit).map_err(Into::into))
+                    .and_then(|manager| manager.list(limit))
                     .map(|records| {
                         let items = records.iter().map(download_record_summary).collect::<Vec<_>>();
                         mcp_text_result(&json!({"downloads": items, "count": items.len()}))
@@ -381,7 +381,7 @@ fn call_tool(params: &Value) -> Value {
             };
             id.and_then(|id| {
                 DownloadManager::open(download_database_path().map_err(|error| error.to_string())?)
-                    .and_then(|manager| manager.get(id).map_err(Into::into))
+                    .and_then(|manager| manager.get(id))
                     .map_err(|error| error.to_string())
                     .and_then(|record| record.ok_or_else(|| format!("Download task #{id} does not exist")))
                     .map(|record| mcp_text_result(&download_record_summary(&record)))
