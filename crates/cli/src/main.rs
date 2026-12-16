@@ -227,8 +227,8 @@ mod tests {
     #[test]
     fn download_connection_count_defaults_and_accepts_supported_values() {
         assert_eq!(parse_connection_count(None).unwrap(), 4);
-        for value in ["2", "4", "8", "16"] {
-            assert!(matches!(parse_connection_count(Some(value)).unwrap(), 2 | 4 | 8 | 16));
+        for (value, expected) in [("2", 2), ("4", 4), ("8", 8), ("16", 16)] {
+            assert_eq!(parse_connection_count(Some(value)).unwrap(), expected);
         }
     }
 
