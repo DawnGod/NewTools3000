@@ -715,7 +715,7 @@ mod tests {
         let paused=manager.enqueue("http://127.0.0.1:1/paused.bin",&output).unwrap();
         manager.set_state(paused.id,DownloadStatus::Paused,1,Some(10),None).unwrap();
         let mut checks=0;
-        let cancelled=manager.run(paused.id,||{checks+=1;checks>=2}, |_|{}).unwrap();
+        let cancelled=manager.run(paused.id,||{checks+=1;checks>=3}, |_|{}).unwrap();
         assert_eq!(cancelled.status,DownloadStatus::Paused);
         assert_eq!(manager.get(paused.id).unwrap().unwrap().status,DownloadStatus::Paused);
     }
