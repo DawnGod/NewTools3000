@@ -498,7 +498,10 @@ fn merge_segments_cancellable(
     let temp=whole.with_extension("merge");
     let backup=whole.with_extension("merge-backup");
     let result=(||->Result<bool>{
-        if cancelled() { return Ok(true); }
+        if cancelled() {
+            let _=fs::remove_file(&temp);
+            return Ok(true);
+        }
         if backup.exists() {
             if whole.exists() && fs::metadata(whole)?.len()==total {
                 // A crash may have happened after installing the new merged file
