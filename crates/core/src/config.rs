@@ -227,12 +227,13 @@ mod tests {
     fn invalid_ocr_preferences_are_normalized_on_load() {
         let dir = tempfile::tempdir().unwrap();
         let store = ConfigStore::in_directory(dir.path());
-        fs::write(store.path(), r#"{"schema_version":1,"ocr_rotation":"sideways","ocr_contrast":999.0,"ocr_upscale":9.0,"ocr_max_dimension":1}"#).unwrap();
+        fs::write(store.path(), r#"{"schema_version":1,"ocr_rotation":"sideways","ocr_contrast":999.0,"ocr_upscale":9.0,"ocr_max_dimension":1,"ocr_binarize_threshold":255}"#).unwrap();
         let config = store.load().unwrap();
         assert_eq!(config.ocr_rotation, "none");
         assert_eq!(config.ocr_contrast, 12.0);
         assert_eq!(config.ocr_upscale, 1.0);
         assert_eq!(config.ocr_max_dimension, 4096);
+        assert_eq!(config.ocr_binarize_threshold, None);
     }
 
     #[test]
