@@ -247,9 +247,16 @@ impl DownloadManager {
             self.set_state(id,DownloadStatus::Paused,downloaded,Some(probe.total),None)?;
             return self.get(id)?.ok_or_else(|| anyhow!("Download disappeared"));
         }
-        if let Err(error)=merge_segments(&whole,chunk_count,probe.total) {
-            self.set_state(id,DownloadStatus::Paused,downloaded,Some(probe.total),Some(error.to_string()))?;
-            return Err(error);
+        match merge_segments_cancellable(&whole,chunk_count,probe.total,&mut cancelled) {
+            Ok(true) => {
+                self.set_state(id,DownloadStatus::Paused,downloaded,Some(probe.total),None)?;
+                return self.get(id)?.ok_or_else(||anyhow!("Download disappeared"));
+            }
+            Ok(false) => {}
+            Err(error) => {
+                self.set_state(id,DownloadStatus::Paused,downloaded,Some(probe.total),Some(error.to_string()))?;
+                return Err(error);
+            }
         }
         if cancelled() {
             self.set_state(id,DownloadStatus::Paused,probe.total,Some(probe.total),None)?;
@@ -477,9 +484,21 @@ fn validate_segment_content_length(headers:&reqwest::header::HeaderMap,remaining
 }
 
 fn merge_segments(whole:&Path,count:usize,total:u64)->Result<()>{
+    let mut never_cancel=||false;
+    ensure!(!merge_segments_cancellable(whole,count,total,&mut never_cancel)?,"Merge cancelled");
+    Ok(())
+}
+
+fn merge_segments_cancellable(
+    whole:&Path,
+    count:usize,
+    total:u64,
+    cancelled:&mut impl FnMut()->bool,
+)->Result<bool>{
     let temp=whole.with_extension("merge");
     let backup=whole.with_extension("merge-backup");
-    let result=(||->Result<()>{
+    let result=(||->Result<bool>{
+        if cancelled() { return Ok(true); }
         if backup.exists() {
             if whole.exists() && fs::metadata(whole)?.len()==total {
                 // A crash may have happened after installing the new merged file
@@ -495,18 +514,45 @@ fn merge_segments(whole:&Path,count:usize,total:u64)->Result<()>{
         }
         let mut output=OpenOptions::new().create(true).write(true).truncate(true).open(&temp)?;
         let mut copied=0u64;
-        for index in 0..count{
+        let mut buffer=vec![0u8;BUFFER_SIZE];
+        for index in 0..count {
             let mut input=fs::File::open(segment_path(whole,index)).with_context(||format!("Missing segment {index}"))?;
-            copied=copied.checked_add(std::io::copy(&mut input,&mut output)?).context("Merged byte count overflow")?;
+            loop {
+                if cancelled() {
+                    output.flush()?;
+                    output.sync_all()?;
+                    drop(output);
+                    let _=fs::remove_file(&temp);
+                    return Ok(true);
+                }
+                let read=input.read(&mut buffer)?;
+                if read==0 { break; }
+                copied=copied.checked_add(read as u64).context("Merged byte count overflow")?;
+                ensure!(copied<=total,"Merged data exceeded the expected file size");
+                output.write_all(&buffer[..read])?;
+            }
         }
         output.flush()?;output.sync_all()?;
         ensure!(copied==total,"Merged file size mismatch");
+        if cancelled() {
+            drop(output);
+            let _=fs::remove_file(&temp);
+            return Ok(true);
+        }
+        drop(output);
 
         // Preserve a pre-existing partial until the new merged file is ready.
         // The backup also makes replacement work on platforms where rename
         // cannot overwrite an existing destination.
         let had_previous=whole.exists();
         if had_previous { fs::rename(whole,&backup).context("Unable to preserve the previous partial download")?; }
+        if cancelled() {
+            if had_previous {
+                fs::rename(&backup,whole).context("Merge cancelled and the previous partial could not be restored")?;
+            }
+            let _=fs::remove_file(&temp);
+            return Ok(true);
+        }
         if let Err(error)=fs::rename(&temp,whole) {
             if had_previous {
                 fs::rename(&backup,whole).context("Merge failed and the previous partial could not be restored")?;
@@ -514,12 +560,11 @@ fn merge_segments(whole:&Path,count:usize,total:u64)->Result<()>{
             return Err(error).context("Unable to install merged download");
         }
         if had_previous { fs::remove_file(&backup).context("Merged file is ready, but the previous partial backup could not be removed")?; }
-        Ok(())
+        Ok(false)
     })();
     if result.is_err() { let _=fs::remove_file(&temp); }
     result
 }
-
 
 pub(super) fn cleanup_segment_files(record: &DownloadRecord) {
     let whole=partial_path(record);
@@ -570,6 +615,22 @@ mod tests {
         merge_segments(&whole,1,12).unwrap();
         assert_eq!(fs::read(&whole).unwrap(),b"new-complete");
         assert!(!backup.exists());
+    }
+
+    #[test]
+    fn cancelling_merge_preserves_previous_partial_and_removes_temp() {
+        let dir=tempfile::tempdir().unwrap();
+        let whole=dir.path().join("download.part");
+        fs::write(&whole,b"old-partial").unwrap();
+        fs::write(segment_path(&whole,0),b"abc").unwrap();
+        fs::write(segment_path(&whole,1),b"def").unwrap();
+        let mut checks=0;
+        let cancelled=merge_segments_cancellable(&whole,2,6,&mut ||{checks+=1;checks>=3}).unwrap();
+        assert!(cancelled);
+        assert_eq!(fs::read(&whole).unwrap(),b"old-partial");
+        assert!(!whole.with_extension("merge").exists());
+        assert!(segment_path(&whole,0).exists());
+        assert!(segment_path(&whole,1).exists());
     }
 
     #[test]
