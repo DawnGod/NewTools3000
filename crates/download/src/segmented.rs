@@ -212,7 +212,7 @@ impl DownloadManager {
                     last_sample_bytes = current;
                     last_sample_at = now;
                     let eta_seconds = (speed > 0).then(|| probe.total.saturating_sub(current).div_ceil(speed));
-                    let _ = self.connection().and_then(|connection| {
+                    if let Err(error) = self.connection().and_then(|connection| {
                         let changed = connection.execute(
                             "UPDATE downloads SET downloaded_bytes=?1,total_bytes=?2 WHERE id=?3 AND status='downloading' AND lease_generation=?4",
                             params![
@@ -224,13 +224,17 @@ impl DownloadManager {
                         )?;
                         ensure!(changed == 1, "Download task ownership was lost before progress commit");
                         Ok(())
-                    });
-                    progress(DownloadProgress {
+                    }) {
+                        if first_error.is_none() { first_error = Some(error); }
+                        stop.store(true, Ordering::Release);
+                    } else {
+                        progress(DownloadProgress {
                         downloaded_bytes: current,
                         total_bytes: Some(probe.total),
                         speed_bytes_per_sec: speed,
                         eta_seconds,
-                    });
+                        });
+                    }
                 }
             }
             for handle in handles {
