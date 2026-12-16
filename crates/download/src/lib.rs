@@ -126,6 +126,32 @@ impl DownloadManager {
         Ok(connection)
     }
 
+    fn load_http_resume_validator(&self,id:i64)->Result<Option<HttpResumeValidator>>{
+        let row:Option<(Option<i64>,Option<String>,Option<String>)>=self.connection()?.query_row(
+            "SELECT total_bytes,validator_name,validator_value FROM download_http_meta WHERE download_id=?1",
+            [id],
+            |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
+        ).optional()?;
+        Ok(row.and_then(|(total,name,value)|Some(HttpResumeValidator{
+            total_bytes:total.map(|value|value.max(0) as u64),
+            name:name?,
+            value:value?,
+        })))
+    }
+
+    fn save_http_resume_validator(&self,id:i64,total:Option<u64>,validator:Option<(&str,&str)>)->Result<()>{
+        if let Some(total)=total {
+            ensure!(total<=i64::MAX as u64,"Remote resource is too large for the download database");
+        }
+        let (name,value)=validator.map(|(name,value)|(Some(name),Some(value))).unwrap_or((None,None));
+        self.connection()?.execute(
+            "INSERT INTO download_http_meta(download_id,total_bytes,validator_name,validator_value) VALUES (?1,?2,?3,?4)
+             ON CONFLICT(download_id) DO UPDATE SET total_bytes=excluded.total_bytes,validator_name=excluded.validator_name,validator_value=excluded.validator_value",
+            params![id,total.map(|value|value as i64),name,value],
+        )?;
+        Ok(())
+    }
+
     fn recover_finalized_downloads(&self) -> Result<()> {
         let ids = {
             let connection = self.connection()?;
@@ -484,6 +510,13 @@ impl DownloadManager {
             params![status.as_str(), bytes.min(i64::MAX as u64) as i64, total.map(|v| v.min(i64::MAX as u64) as i64), error, id])?;
         Ok(())
     }
+}
+
+#[derive(Clone,Debug)]
+struct HttpResumeValidator {
+    total_bytes:Option<u64>,
+    name:String,
+    value:String,
 }
 
 enum Transfer { Complete(u64, Option<u64>), Paused(u64, Option<u64>) }
