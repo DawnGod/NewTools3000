@@ -11,6 +11,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+mod segmented;
+pub use segmented::SegmentDownloadOptions;
+
 const BUFFER_SIZE: usize = 64 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,7 +224,7 @@ impl DownloadManager {
         progress: impl FnMut(DownloadProgress),
     ) -> Result<DownloadRecord> {
         self.set_global_speed_limit(speed_limit_bytes_per_sec)?;
-        self.run_inner(id, None, None, cancelled, progress)
+        self.run_inner(id, None, cancelled, progress)
     }
 
     fn run_inner(
