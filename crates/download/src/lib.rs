@@ -120,6 +120,7 @@ impl DownloadManager {
             [],
         )?;
         manager.recover_finalized_downloads()?;
+        manager.cleanup_stale_artifacts()?;
         Ok(manager)
     }
 
@@ -152,6 +153,49 @@ impl DownloadManager {
              ON CONFLICT(download_id) DO UPDATE SET total_bytes=excluded.total_bytes,validator_name=excluded.validator_name,validator_value=excluded.validator_value",
             params![id,total.map(|value|value as i64),name,value],
         )?;
+        Ok(())
+    }
+
+    /// Remove only artifacts that are provably disposable after startup recovery.
+    /// Merge backups for resumable tasks are deliberately retained: they may be
+    /// the only copy of a pre-merge partial after a crash during replacement.
+    fn cleanup_stale_artifacts(&self) -> Result<()> {
+        let records = {
+            let connection = self.connection()?;
+            let mut statement = connection.prepare(
+                "SELECT id,url,file_name,destination,status,downloaded_bytes,total_bytes,error,created_at FROM downloads"
+            )?;
+            let rows = statement.query_map([], map_record)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let connection = self.connection()?;
+        let segment_table_exists: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='download_segment_meta')",
+            [],
+            |row| row.get(0),
+        )?;
+
+        for record in records {
+            let partial = partial_path(&record);
+            // A .merge file is never a recovery source; merge writes are staged
+            // there and the durable previous partial is held separately.
+            let _ = fs::remove_file(partial.with_extension("merge"));
+
+            if record.status == DownloadStatus::Completed {
+                let _ = fs::remove_file(&partial);
+                segmented::cleanup_segment_files(&record);
+                connection.execute(
+                    "DELETE FROM download_http_meta WHERE download_id=?1",
+                    [record.id],
+                )?;
+                if segment_table_exists {
+                    connection.execute(
+                        "DELETE FROM download_segment_meta WHERE download_id=?1",
+                        [record.id],
+                    )?;
+                }
+            }
+        }
         Ok(())
     }
 
