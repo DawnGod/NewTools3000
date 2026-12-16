@@ -398,43 +398,70 @@ impl DownloadManager {
         if cancelled() {
             return Ok(Transfer::Paused(existing,record.total_bytes));
         }
-        let mut request = self.client.get(&record.url);
-        if existing > 0 { request = request.header(RANGE, format!("bytes={existing}-")); }
-        let mut response = request.send().context("HTTP request failed")?;
+        let saved_validator=if existing>0 {
+            self.load_http_resume_validator(record.id)?
+        } else { None };
+        // Without a persisted strong validator, never append old bytes to a
+        // possibly changed representation. Restart from byte zero instead.
+        let resume_offset=if saved_validator.is_some(){existing}else{0};
+        let mut request=self.client.get(&record.url);
+        if let Some(validator)=saved_validator.as_ref().filter(|_|resume_offset>0) {
+            request=request
+                .header(RANGE,format!("bytes={resume_offset}-"))
+                .header(reqwest::header::IF_RANGE,&validator.value);
+        }
+        let mut response=request.send().context("HTTP request failed")?;
         if cancelled() {
             return Ok(Transfer::Paused(existing,record.total_bytes));
         }
-        ensure!(response.status().is_success(), "HTTP server returned {}", response.status());
-        let is_partial = response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
-        ensure!(existing > 0 || !is_partial, "Server returned an unsolicited partial response");
-        let append = existing > 0 && is_partial;
-        let mut expected_response_end = None;
+        ensure!(response.status().is_success(),"HTTP server returned {}",response.status());
+        let is_partial=response.status()==reqwest::StatusCode::PARTIAL_CONTENT;
+        ensure!(resume_offset>0 || !is_partial,"Server returned an unsolicited partial response");
+        let append=resume_offset>0 && is_partial;
+        let mut expected_response_end=None;
+        let mut total;
+        let response_validator;
         if append {
-            let content_range = response.headers().get(CONTENT_RANGE)
-                .and_then(|value| value.to_str().ok())
-                .ok_or_else(|| anyhow!("Server returned partial content without Content-Range"))?;
-            let (range_start, range_end, range_total) = parse_content_range(content_range)?;
-            ensure!(range_start == existing, "Server resumed at byte {range_start}, expected {existing}");
-            let expected_length = range_end - range_start + 1;
-            expected_response_end = Some(range_end.checked_add(1).context("Content-Range end overflow")?);
-            if let Some(header_length)=parse_content_length(response.headers())? {
-                ensure!(header_length == expected_length, "Partial response length does not match Content-Range");
+            let validator=saved_validator.as_ref().context("Missing saved validator for resumed response")?;
+            let content_range=response.headers().get(CONTENT_RANGE)
+                .and_then(|value|value.to_str().ok())
+                .ok_or_else(||anyhow!("Server returned partial content without Content-Range"))?;
+            let (range_start,range_end,range_total)=parse_content_range(content_range)?;
+            ensure!(range_start==resume_offset,"Server resumed at byte {range_start}, expected {resume_offset}");
+            if let Some(previous_total)=validator.total_bytes {
+                ensure!(range_total==Some(previous_total),"Remote resource size changed during single-stream resume");
             }
-            ensure!(range_total.is_none_or(|total| range_end < total), "Content-Range exceeds the declared file size");
+            let header_name=if validator.name=="etag" { &reqwest::header::ETAG } else { &reqwest::header::LAST_MODIFIED };
+            ensure!(
+                segmented::single_header_value(response.headers(),header_name)==Some(validator.value.as_str()),
+                "Remote resource validator changed during single-stream resume"
+            );
+            let expected_length=range_end-range_start+1;
+            expected_response_end=Some(range_end.checked_add(1).context("Content-Range end overflow")?);
+            if let Some(header_length)=parse_content_length(response.headers())? {
+                ensure!(header_length==expected_length,"Partial response length does not match Content-Range");
+            }
+            ensure!(range_total.is_none_or(|value|range_end<value),"Content-Range exceeds the declared file size");
+            total=range_total;
+            response_validator=None;
+        } else {
+            let length=parse_content_length(response.headers())?;
+            expected_response_end=length;
+            total=length;
+            response_validator=segmented::response_validator(response.headers());
         }
-        let offset = if append { existing } else { 0 };
-        let length = parse_content_length(response.headers())?;
-        if !append { expected_response_end = length; }
-        let total = if append {
-            response.headers().get(CONTENT_RANGE).and_then(|value| value.to_str().ok())
-                .and_then(|value| parse_content_range(value).ok())
-                .and_then(|(_, _, total)| total)
-        } else { length };
-        if let Some(limit) = max_bytes {
-            ensure!(total.is_none_or(|total| total <= limit), "Download exceeds the configured size limit");
-            ensure!(existing <= limit, "Existing partial download exceeds the size limit");
+        let offset=if append { resume_offset } else { 0 };
+        if let Some(limit)=max_bytes {
+            ensure!(total.is_none_or(|value|value<=limit),"Download exceeds the configured size limit");
+            ensure!(offset<=limit,"Existing partial download exceeds the size limit");
         }
-        let mut file = if append {
+        let validator_for_save=if append {
+            saved_validator.as_ref().map(|validator|(validator.name.as_str(),validator.value.as_str()))
+        } else {
+            response_validator.as_ref().map(|(name,value)|(*name,value.as_str()))
+        };
+        self.save_http_resume_validator(record.id,total,validator_for_save)?;
+        let mut file=if append {
             OpenOptions::new().create(true).append(true).open(partial)?
         } else {
             OpenOptions::new().create(true).write(true).truncate(true).open(partial)?
