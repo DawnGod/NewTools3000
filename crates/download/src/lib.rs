@@ -338,7 +338,7 @@ impl DownloadManager {
             let elapsed = transfer_started.elapsed().as_secs_f64().max(0.001);
             let speed = (bytes.saturating_sub(offset) as f64 / elapsed).round() as u64;
             let eta_seconds = total.map(|total| total.saturating_sub(bytes))
-                .filter(|remaining| speed > 0)
+                .filter(|_| speed > 0)
                 .map(|remaining| remaining.div_ceil(speed));
             progress(DownloadProgress { downloaded_bytes: bytes, total_bytes: total, speed_bytes_per_sec: speed, eta_seconds });
         }
