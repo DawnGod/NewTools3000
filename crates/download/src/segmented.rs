@@ -60,12 +60,7 @@ impl DownloadManager {
         // Keep several more durable chunks than workers. A fast worker can
         // claim additional ranges while a slow worker is still transferring
         // its current chunk, avoiding the fixed-segment tail bottleneck.
-        const TARGET_CHUNK_BYTES: u64 = 8 * 1024 * 1024;
-        const MAX_CHUNKS: usize = 8192;
-        let chunk_count = (probe.total.div_ceil(TARGET_CHUNK_BYTES) as usize)
-            .max(options.connections.saturating_mul(4))
-            .min(MAX_CHUNKS);
-        let chunk_len = probe.total.div_ceil(chunk_count as u64);
+        let (chunk_count, chunk_len) = chunk_layout(probe.total, options.connections);
         let worker_count = options.connections.min(chunk_count);
         self.ensure_segment_metadata(id, &probe, chunk_count)?;
         let whole = partial_path(&record);
@@ -307,6 +302,16 @@ impl DownloadManager {
     }
 }
 
+fn chunk_layout(total: u64, workers: usize) -> (usize, u64) {
+    const TARGET_CHUNK_BYTES: u64 = 8 * 1024 * 1024;
+    const MAX_CHUNKS: usize = 8192;
+    let count = (total.div_ceil(TARGET_CHUNK_BYTES) as usize)
+        .max(workers.saturating_mul(4))
+        .min(MAX_CHUNKS)
+        .max(1);
+    (count, total.div_ceil(count as u64))
+}
+
 fn segment_path(whole:&Path,index:usize)->PathBuf{
     whole.with_file_name(format!("{}.segment-{index:05}",whole.file_name().and_then(|v|v.to_str()).unwrap_or("download")))
 }
@@ -341,6 +346,16 @@ fn merge_segments(whole:&Path,count:usize,total:u64)->Result<()>{
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chunk_layout_keeps_multiple_work_items_per_worker() {
+        let (count, length) = chunk_layout(36, 4);
+        assert_eq!(count, 16);
+        assert_eq!(length, 3);
+        let (large_count, large_length) = chunk_layout(64 * 1024 * 1024, 4);
+        assert_eq!(large_count, 8);
+        assert_eq!(large_length, 8 * 1024 * 1024);
+    }
+
     #[test]
     fn segmented_file_names_are_stable_and_distinct() {
         let base=Path::new("/tmp/.newtools-download-42.part");
