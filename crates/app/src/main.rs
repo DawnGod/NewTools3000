@@ -7,7 +7,7 @@ use newtools_capture::annotation::{Annotation, AnnotationCanvasTransform, Annota
 use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, stitch_vertical_capture_files, DesktopPoint, DesktopSelectionSession, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
 use newtools_clipboard::{ClipboardCaptureOptions, ClipboardEntry, ClipboardGroup, ClipboardStore, get_clipboard_text, set_clipboard_text, watch_clipboard_with_options_and_callback};
 use newtools_download::{DownloadManager, DownloadRecord, DownloadStatus, SegmentDownloadOptions, spawn_download_with_options_and_speed_limit};
-use newtools_ocr::{OcrDocument, OcrModelBundleManifest, OcrModelFiles, OcrTask, PP_OCR_V6_SMALL_MODEL_ID, PP_OCR_V6_SMALL_MODEL_VERSION, download_and_install_model_bundle_with_manager, spawn_ocr_file, spawn_ocr_region_file};
+use newtools_ocr::{ImageRect, OcrDocument, OcrModelBundleManifest, OcrModelFiles, OcrTask, PP_OCR_V6_SMALL_MODEL_ID, PP_OCR_V6_SMALL_MODEL_VERSION, download_and_install_model_bundle_with_manager, spawn_ocr_file, spawn_ocr_region_file};
 use newtools_input::{RuleSet, RuleStore, TemplateContext, TextRule, TriggerEnd, TriggerMode, render_template};
 use newtools_input::platform::SystemInputAdapter;
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
@@ -177,8 +177,25 @@ struct RootView {
     ocr_task: Option<OcrTask>,
     ocr_task_id: Option<u64>,
     ocr_region_target: Option<usize>,
+    ocr_region_append: bool,
+    ocr_selection_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    ocr_selection_armed: bool,
+    ocr_selection_start: Option<(u32, u32)>,
+    ocr_selection_current: Option<(u32, u32)>,
+    ocr_selection_rect: Option<ImageRect>,
     ocr_model_install_task: Option<TaskHandle>,
     ocr_model_install_task_id: Option<u64>,
+}
+
+fn selection_image_rect(start: (u32, u32), end: (u32, u32)) -> ImageRect {
+    let x = start.0.min(end.0);
+    let y = start.1.min(end.1);
+    ImageRect {
+        x,
+        y,
+        width: start.0.abs_diff(end.0).saturating_add(1),
+        height: start.1.abs_diff(end.1).saturating_add(1),
+    }
 }
 
 #[derive(Clone, Default)]
@@ -1872,12 +1889,129 @@ impl RootView {
         }
         self.ocr_task_id = None;
         self.ocr_region_target = None;
+        self.ocr_region_append = false;
+        self.ocr_selection_armed = false;
+        self.ocr_selection_start = None;
+        self.ocr_selection_current = None;
+        self.ocr_selection_rect = None;
         self.ocr_document = None;
         self.ocr_selected_region = None;
         self.ocr_progress = 0.0;
         self.ocr_status = "图片已更新，请重新识别。".to_owned();
     }
 
+
+    fn ocr_preview_point(&self, point: (f32, f32)) -> Option<(u32, u32)> {
+        let document = self.ocr_document.as_ref()?;
+        let bounds = self.ocr_selection_bounds.borrow().as_ref().copied()?;
+        let width = bounds.size.width.as_f32();
+        let height = bounds.size.height.as_f32();
+        if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 { return None; }
+        let local_x = point.0 - bounds.origin.x.as_f32();
+        let local_y = point.1 - bounds.origin.y.as_f32();
+        if !local_x.is_finite() || !local_y.is_finite() || local_x < 0.0 || local_y < 0.0 || local_x > width || local_y > height {
+            return None;
+        }
+        let x = ((local_x / width) * document.image_width as f32).floor()
+            .clamp(0.0, document.image_width.saturating_sub(1) as f32) as u32;
+        let y = ((local_y / height) * document.image_height as f32).floor()
+            .clamp(0.0, document.image_height.saturating_sub(1) as f32) as u32;
+        Some((x, y))
+    }
+
+    fn arm_ocr_region_selection(&mut self) {
+        if self.ocr_task.as_ref().is_some_and(|task| !task.is_finished()) {
+            self.ocr_status = "OCR 任务执行期间不能更改选区。".to_owned();
+            return;
+        }
+        if self.ocr_document.is_none() || self.latest_capture_path.is_none() {
+            self.ocr_status = "请先完成一次 OCR 识别，再框选需要补充识别的区域。".to_owned();
+            return;
+        }
+        if self.input_field_editing.as_ref().is_some_and(|(_, field)| *field == InputRuleField::OcrText) {
+            self.ocr_status = "请先保存或取消当前文本编辑，再框选区域。".to_owned();
+            return;
+        }
+        self.ocr_selection_armed = true;
+        self.ocr_selection_start = None;
+        self.ocr_selection_current = None;
+        self.ocr_selection_rect = None;
+        self.ocr_status = "请在原图预览中按住鼠标并拖动，框选需要识别的区域。".to_owned();
+    }
+
+    fn ocr_selection_pointer_down(&mut self, point: (f32, f32)) {
+        if !self.ocr_selection_armed { return; }
+        let Some(mapped) = self.ocr_preview_point(point) else {
+            self.ocr_status = "选区起点必须位于原图预览内部。".to_owned();
+            return;
+        };
+        self.ocr_selection_start = Some(mapped);
+        self.ocr_selection_current = Some(mapped);
+        self.ocr_selection_rect = None;
+        self.ocr_status = "正在框选 OCR 区域…".to_owned();
+    }
+
+    fn ocr_selection_pointer_move(&mut self, point: (f32, f32)) -> bool {
+        let Some(start) = self.ocr_selection_start else { return false; };
+        let Some(current) = self.ocr_preview_point(point) else { return false; };
+        self.ocr_selection_current = Some(current);
+        self.ocr_selection_rect = Some(selection_image_rect(start, current));
+        true
+    }
+
+    fn ocr_selection_pointer_up(&mut self, point: (f32, f32)) {
+        let Some(start) = self.ocr_selection_start.take() else { return; };
+        let Some(end) = self.ocr_preview_point(point).or(self.ocr_selection_current) else {
+            self.ocr_selection_current = None;
+            self.ocr_selection_rect = None;
+            self.ocr_selection_armed = false;
+            self.ocr_status = "选区未完成，请重新框选。".to_owned();
+            return;
+        };
+        let rect = selection_image_rect(start, end);
+        self.ocr_selection_current = None;
+        self.ocr_selection_armed = false;
+        if rect.width < 4 || rect.height < 4 {
+            self.ocr_selection_rect = None;
+            self.ocr_status = "选区太小，请至少框选 4×4 像素。".to_owned();
+            return;
+        }
+        self.ocr_selection_rect = Some(rect);
+        self.ocr_status = format!("已选择区域：x={} y={} · {}×{}，可以开始识别。", rect.x, rect.y, rect.width, rect.height);
+    }
+
+    fn run_ocr_selection(&mut self) {
+        if self.input_field_editing.as_ref().is_some_and(|(_, field)| *field == InputRuleField::OcrText) {
+            self.ocr_status = "请先保存或取消当前文本编辑，再识别选区。".to_owned();
+            return;
+        }
+        let Some(bounds) = self.ocr_selection_rect else {
+            self.ocr_status = "请先在原图预览中框选一个区域。".to_owned();
+            return;
+        };
+        let Some(image_path) = self.latest_capture_path.as_ref().map(|path| path.to_path_buf()) else {
+            self.ocr_status = "找不到本次识别对应的原始图片。".to_owned();
+            return;
+        };
+        if self.ocr_task.as_ref().is_some_and(|task| !task.is_finished()) {
+            self.ocr_status = "当前已有 OCR 任务正在执行。".to_owned();
+            return;
+        }
+        let models = OcrModelFiles::pp_ocr_v6_small(&self.ocr_model_directory);
+        if let Err(error) = models.validate() {
+            self.ocr_model_available = false;
+            self.ocr_status = format!("模型未就绪：{error}");
+            return;
+        }
+        self.ocr_model_available = true;
+        self.ocr_region_target = None;
+        self.ocr_region_append = true;
+        self.ocr_progress = 0.0;
+        self.ocr_status = "正在识别所选区域，结果将追加到当前列表…".to_owned();
+        let task = spawn_ocr_region_file(&self.runtime, models, image_path, bounds);
+        self.ocr_task_id = Some(task.id());
+        self.ocr_task = Some(task);
+    }
 
     fn install_ocr_model_bundle(&mut self) {
         let Some(manifest_path) = rfd::FileDialog::new()
@@ -1979,6 +2113,9 @@ impl RootView {
         }
         self.ocr_model_available = true;
         self.ocr_region_target = None;
+        self.ocr_region_append = false;
+        self.ocr_selection_rect = None;
+        self.ocr_selection_armed = false;
         self.ocr_document = None;
         self.ocr_selected_region = None;
         self.ocr_progress = 0.0;
@@ -2015,6 +2152,7 @@ impl RootView {
         }
         self.ocr_model_available = true;
         self.ocr_region_target = Some(index);
+        self.ocr_region_append = false;
         self.ocr_selected_region = Some(index);
         self.ocr_progress = 0.0;
         self.ocr_status = format!("正在重新识别第 {} 个文本区域…", index + 1);
@@ -4496,6 +4634,12 @@ fn main() {
                     ocr_task: None,
                     ocr_task_id: None,
                     ocr_region_target: None,
+                     ocr_region_append: false,
+                     ocr_selection_bounds: Rc::new(RefCell::new(None)),
+                     ocr_selection_armed: false,
+                     ocr_selection_start: None,
+                     ocr_selection_current: None,
+                     ocr_selection_rect: None,
                     ocr_model_install_task: None,
                     ocr_model_install_task_id: None,
                 };
