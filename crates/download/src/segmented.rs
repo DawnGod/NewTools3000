@@ -305,10 +305,12 @@ impl DownloadManager {
 fn chunk_layout(total: u64, workers: usize) -> (usize, u64) {
     const TARGET_CHUNK_BYTES: u64 = 8 * 1024 * 1024;
     const MAX_CHUNKS: usize = 8192;
-    let count = (total.div_ceil(TARGET_CHUNK_BYTES) as usize)
+    let desired = (total.div_ceil(TARGET_CHUNK_BYTES).min(MAX_CHUNKS as u64) as usize)
         .max(workers.saturating_mul(4))
-        .min(MAX_CHUNKS)
-        .max(1);
+        .min(MAX_CHUNKS);
+    // Never create empty ranges: for very small resources the chunk count
+    // cannot exceed the number of bytes in the resource.
+    let count = desired.min(usize::try_from(total).unwrap_or(usize::MAX)).max(1);
     (count, total.div_ceil(count as u64))
 }
 
@@ -351,6 +353,7 @@ mod tests {
         let (count, length) = chunk_layout(36, 4);
         assert_eq!(count, 16);
         assert_eq!(length, 3);
+        assert_eq!(chunk_layout(4, 4), (4, 1));
         let (large_count, large_length) = chunk_layout(64 * 1024 * 1024, 4);
         assert_eq!(large_count, 16);
         assert_eq!(large_length, 4 * 1024 * 1024);
