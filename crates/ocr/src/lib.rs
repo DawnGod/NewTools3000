@@ -380,15 +380,18 @@ impl OcrDocument {
 
     /// Remove multiple selected regions atomically and normalize their order.
     pub fn remove_regions(&mut self, indices: &[usize]) -> Result<Vec<OcrTextRegion>> {
+        self.validate()?;
         let mut selected = indices.to_vec();
         selected.sort_unstable();
         selected.dedup();
         ensure!(selected.iter().all(|index| *index < self.regions.len()), "OCR selection contains an unknown region");
+        let mut candidate = self.clone();
         let mut removed = Vec::with_capacity(selected.len());
-        for index in selected.into_iter().rev() { removed.push(self.regions.remove(index)); }
+        for index in selected.into_iter().rev() { removed.push(candidate.regions.remove(index)); }
         removed.reverse();
-        for (order, region) in self.regions.iter_mut().enumerate() { region.order = order; }
-        self.validate()?;
+        for (order, region) in candidate.regions.iter_mut().enumerate() { region.order = order; }
+        candidate.validate()?;
+        *self = candidate;
         Ok(removed)
     }
 
