@@ -1,8 +1,8 @@
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use newtools_search::{SearchOptions, search_files};
 use newtools_download::{DownloadManager, DownloadStatus, SegmentDownloadOptions};
 use newtools_ocr::{OcrModelFiles, OcrOptions, evaluate_dataset_with_options, load_evaluation_dataset};
-use std::path::PathBuf;
+use std::fs::OpenOptions;\nuse std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 
@@ -124,8 +124,7 @@ fn run_ocr(args: Vec<String>) -> Result<()> {
             let report = evaluate_dataset_with_options(&models, &args[2], &options)?;
             let output = serde_json::to_vec_pretty(&report)?;
             if let Some(path) = args.get(3) {
-                std::fs::write(path, &output)
-                    .map_err(|error| anyhow::anyhow!("failed to write OCR evaluation report '{}': {error}", path))?;
+                write_new_report(path, &output)?;
                 println!("Wrote OCR evaluation report to {}", path);
             } else {
                 println!("{}", String::from_utf8(output)?);
@@ -142,6 +141,22 @@ fn run_ocr(args: Vec<String>) -> Result<()> {
             );
         }
         _ => bail!("Usage: newtools3000-cli ocr validate <dataset.json> | evaluate <model-directory> <dataset.json> [report.json]"),
+    }
+    Ok(())
+}
+
+/// Write a report without ever replacing an existing user file.
+fn write_new_report(path: impl AsRef<Path>, bytes: &[u8]) -> Result<()> {
+    let path = path.as_ref();
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .with_context(|| format!("cannot create OCR report without overwriting an existing file: {}", path.display()))?;
+    if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(error).with_context(|| format!("failed to write OCR evaluation report: {}", path.display()));
     }
     Ok(())
 }
@@ -442,6 +457,26 @@ fn call_tool(params: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ocr_report_writer_never_overwrites_existing_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("report.json");
+        std::fs::write(&path, b"keep me").unwrap();
+
+        assert!(write_new_report(&path, b"replacement").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"keep me");
+    }
+
+    #[test]
+    fn ocr_report_writer_creates_new_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("report.json");
+
+        write_new_report(&path, b"{\"ok\":true}").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"{\"ok\":true}");
+        assert!(write_new_report(&path, b"second").is_err());
+    }
 
     #[test]
     fn ocr_cli_requires_the_evaluate_subcommand_and_arguments() {
