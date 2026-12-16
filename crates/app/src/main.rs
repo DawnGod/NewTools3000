@@ -6,12 +6,33 @@ use gpui::prelude::*;
 use gpui_platform::application;
 use newtools_capture::annotation::{Annotation, AnnotationCanvasTransform, AnnotationDocument, AnnotationEditor, AnnotationTool, TextAlignment, TextEmphasis, TextFontFamily};
 use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, stitch_vertical_capture_files, DesktopPoint, DesktopSelectionSession, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
-use newtools_clipboard::{ClipboardCaptureOptions, ClipboardEntry, ClipboardGroup, ClipboardStore, get_clipboard_text, set_clipboard_text, watch_clipboard_with_options_and_callback};
+use newtools_clipboard::{ClipboardCaptureOptions, ClipboardEntry, ClipboardGroup, ClipboardKind, ClipboardStore, get_clipboard_text, set_clipboard_text, watch_clipboard_with_options_and_callback};
 use newtools_download::{DownloadManager, DownloadRecord, DownloadStatus, SegmentDownloadOptions, spawn_download_with_options_and_speed_limit};
 use newtools_ocr::{ImageRect, OcrDocument, OcrModelBundleManifest, OcrModelFiles, OcrTask, PP_OCR_V6_SMALL_MODEL_ID, PP_OCR_V6_SMALL_MODEL_VERSION, download_and_install_model_bundle_with_manager, spawn_ocr_file, spawn_ocr_region_file};
 use newtools_input::{RuleSet, RuleStore, TemplateContext, TextRule, TriggerEnd, TriggerMode, render_template};
 use newtools_input::platform::SystemInputAdapter;
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
+
+fn clipboard_file_icon(path: &str) -> &'static str {
+    let extension = std::path::Path::new(path)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "heic" => "🖼",
+        "mp4" | "mkv" | "mov" | "avi" | "webm" => "🎬",
+        "mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a" => "🎵",
+        "pdf" => "📕",
+        "doc" | "docx" | "odt" | "rtf" => "📝",
+        "xls" | "xlsx" | "csv" | "ods" => "📊",
+        "ppt" | "pptx" | "odp" => "📽",
+        "zip" | "7z" | "rar" | "tar" | "gz" | "xz" => "🗜",
+        "rs" | "c" | "h" | "cpp" | "hpp" | "py" | "js" | "ts" | "go" | "java" | "kt" | "json" | "toml" | "yaml" | "yml" | "xml" | "html" | "css" | "md" | "sh" | "bat" | "ps1" => "💻",
+        "exe" | "msi" | "dmg" | "app" | "deb" | "rpm" | "apk" => "⚙",
+        _ => "📄",
+    }
+}
 
 fn show_system_notification(summary: String, body: String) {
     std::thread::spawn(move || {
@@ -4140,7 +4161,21 @@ impl Render for RootView {
                                                     let path = Arc::<std::path::Path>::from(entry.thumbnail_path.clone().unwrap());
                                                     card.child(img(path).w(px(192.0)).h(px(128.0)))
                                                 })
-                                                .child(entry.preview.clone())
+                                                .when(entry.kind == ClipboardKind::Files, |card| {
+                                                    let paths = entry.preview.lines().collect::<Vec<_>>();
+                                                    card.child(div().gap_1().children(paths.iter().take(6).map(|path| {
+                                                        let name = std::path::Path::new(path).file_name()
+                                                            .map(|name| name.to_string_lossy().into_owned())
+                                                            .filter(|name| !name.is_empty())
+                                                            .unwrap_or_else(|| (*path).to_owned());
+                                                        div().flex().gap_2().items_center()
+                                                            .child(div().text_color(secondary).child(clipboard_file_icon(path)))
+                                                            .child(div().text_sm().child(name))
+                                                    })))
+                                                    .when(paths.len() > 6, |list| list.child(div().text_xs().text_color(muted)
+                                                        .child(format!("另有 {} 个文件", paths.len() - 6))))
+                                                })
+                                                .when(entry.kind != ClipboardKind::Files, |card| card.child(entry.preview.clone()))
                                                 .child(div().text_xs().text_color(muted).child(format!(
                                                     "{} · {} 字符 · {} · {}{}",
                                                     entry.kind.label(),
