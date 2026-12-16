@@ -2323,13 +2323,8 @@ impl RootView {
 
     fn copy_selected_ocr_regions(&mut self) {
         let Some(document) = self.ocr_document.as_ref() else { return; };
-        let mut indices = self.ocr_selected_regions.iter().copied().collect::<Vec<_>>();
-        indices.sort_unstable();
-        let text = indices.into_iter()
-            .filter_map(|index| document.regions.get(index))
-            .map(|region| region.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
+        let indices = self.ocr_selected_regions.iter().copied().collect::<Vec<_>>();
+        let text = document.selected_text(&indices);
         if text.is_empty() {
             self.ocr_status = "请先选择要复制的识别文本。".to_owned();
             return;
@@ -2347,21 +2342,14 @@ impl RootView {
             self.ocr_status = "区域识别期间暂不能批量删除结果。".to_owned();
             return;
         }
-        let mut indices = self.ocr_selected_regions.iter().copied().collect::<Vec<_>>();
+        let indices = self.ocr_selected_regions.iter().copied().collect::<Vec<_>>();
         if indices.is_empty() {
             self.ocr_status = "请先选择要删除的识别文本。".to_owned();
             return;
         }
-        indices.sort_unstable_by(|left, right| right.cmp(left));
         let result = (|| -> anyhow::Result<usize> {
             let document = self.ocr_document.as_mut().context("OCR 结果已清空")?;
-            let mut removed = 0;
-            for index in indices {
-                if index < document.regions.len() {
-                    document.remove_region(index)?;
-                    removed += 1;
-                }
-            }
+            let removed = document.remove_regions(&indices)?.len();
             Ok(removed)
         })();
         match result {
@@ -4318,7 +4306,7 @@ impl Render for RootView {
                                         .when(self.ocr_document.is_some(), |panel_content| {
                                             let document = self.ocr_document.as_ref().expect("checked above");
                                             panel_content
-                                                .child(format!("识别完成：{}×{}，{} 条文本", document.image_width, document.image_height, document.regions.len()))
+                                                .child(format!("识别完成：{}×{}，{} 条文本 · 平均置信度 {:.1}%", document.image_width, document.image_height, document.regions.len(), document.average_confidence().unwrap_or(0.0) * 100.0))
                                                 .when(self.latest_capture_path.is_some(), |panel| {
                                                     let path = self.latest_capture_path.as_ref().expect("checked above").clone();
                                                     let scale = (560.0_f32 / document.image_width.max(1) as f32)
