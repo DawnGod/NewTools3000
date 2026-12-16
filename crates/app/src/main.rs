@@ -3940,10 +3940,47 @@ impl Render for RootView {
                                                         .min(420.0_f32 / document.image_height.max(1) as f32);
                                                     let preview_width = document.image_width as f32 * scale;
                                                     let preview_height = document.image_height as f32 * scale;
+                                                    let bounds_store = self.ocr_selection_bounds.clone();
                                                     let mut preview = div().relative()
                                                         .w(px(preview_width)).h(px(preview_height))
                                                         .bg(rgb(0x080b10))
-                                                        .child(img(path).w(px(preview_width)).h(px(preview_height)));
+                                                        .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                                            this.ocr_selection_pointer_down((event.position.x.as_f32(), event.position.y.as_f32()));
+                                                            cx.notify();
+                                                        }))
+                                                        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                                                            if this.ocr_selection_pointer_move((event.position.x.as_f32(), event.position.y.as_f32())) { cx.notify(); }
+                                                        }))
+                                                        .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                                                            this.ocr_selection_pointer_up((event.position.x.as_f32(), event.position.y.as_f32()));
+                                                            cx.notify();
+                                                        }))
+                                                        .on_mouse_up_out(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                                                            this.ocr_selection_pointer_up((event.position.x.as_f32(), event.position.y.as_f32()));
+                                                            cx.notify();
+                                                        }))
+                                                        .child(img(path).w(px(preview_width)).h(px(preview_height)))
+                                                        .child(
+                                                            canvas(
+                                                                move |bounds, _, _| { *bounds_store.borrow_mut() = Some(bounds); },
+                                                                |_, _, _, _| {},
+                                                            )
+                                                            .absolute().top_0().left_0().size_full()
+                                                        );
+                                                    if let Some(bounds) = self.ocr_selection_rect.or_else(|| {
+                                                        self.ocr_selection_start.zip(self.ocr_selection_current)
+                                                            .map(|(start, current)| selection_image_rect(start, current))
+                                                    }) {
+                                                        preview = preview.child(
+                                                            div().absolute()
+                                                                .left(px(bounds.x as f32 * scale))
+                                                                .top(px(bounds.y as f32 * scale))
+                                                                .w(px(bounds.width as f32 * scale))
+                                                                .h(px(bounds.height as f32 * scale))
+                                                                .border_2().border_color(rgb(0x22c55e))
+                                                                .bg(rgba(0x2222c55e))
+                                                        );
+                                                    }
                                                     if let Some(bounds) = self.ocr_selected_region
                                                         .and_then(|index| document.regions.get(index))
                                                         .map(|region| region.bounds)
@@ -3958,7 +3995,15 @@ impl Render for RootView {
                                                         );
                                                     }
                                                     panel.child(div().gap_2()
-                                                        .child("原图区域定位（选择下方文本的“定位原图”可高亮对应区域）")
+                                                        .child("原图区域定位与补充识别（可拖动框选任意区域；新识别结果会追加到当前列表）")
+                                                        .child(div().flex().gap_2()
+                                                            .child(div().id("ocr-arm-region-selection").px_3().py_2().rounded_md().bg(if self.ocr_selection_armed { accent } else { panel_border }).child(if self.ocr_selection_armed { "请在原图中拖动框选…" } else { "框选识别区域" })
+                                                                .on_click(cx.listener(|this, _, _, cx| { this.arm_ocr_region_selection(); cx.notify(); })))
+                                                            .when(self.ocr_selection_rect.is_some(), |controls| controls
+                                                                .child(div().id("ocr-run-selected-region").px_3().py_2().rounded_md().bg(accent).child("识别选区并追加")
+                                                                    .on_click(cx.listener(|this, _, _, cx| { this.run_ocr_selection(); cx.notify(); })))
+                                                                .child(div().id("ocr-clear-region-selection").px_3().py_2().rounded_md().bg(panel_border).child("清除选区")
+                                                                    .on_click(cx.listener(|this, _, _, cx| { this.ocr_selection_rect = None; this.ocr_status = "已清除选区。".to_owned(); cx.notify(); })))))
                                                         .child(preview))
                                                 })
                                                 .when(self.input_field_editing.as_ref().is_some_and(|(_, field)| *field == InputRuleField::OcrText), |ocr_content| {
@@ -4922,6 +4967,21 @@ fn main() {
                                                                 view.ocr_status = "原文本区域已变化，未应用重新识别结果".to_owned();
                                                             }
                                                         }
+                                                    } else if view.ocr_region_append {
+                                                        view.ocr_region_append = false;
+                                                        if let Some(existing) = view.ocr_document.as_mut() {
+                                                            let added = document.regions.len();
+                                                            match existing.append_document(document) {
+                                                                Ok(start) => {
+                                                                    view.ocr_selected_region = (added > 0).then_some(start);
+                                                                    view.ocr_status = format!("选区识别完成，追加了 {added} 条文本。");
+                                                                }
+                                                                Err(error) => view.ocr_status = format!("无法追加选区识别结果：{error}"),
+                                                            }
+                                                        } else {
+                                                            view.ocr_document = Some(document);
+                                                            view.ocr_status = "选区识别完成".to_owned();
+                                                        }
                                                     } else {
                                                         view.ocr_document = Some(document);
                                                         view.ocr_status = "识别完成".to_owned();
@@ -4931,6 +4991,7 @@ fn main() {
                                                 Err(error) => view.ocr_status = format!("解析识别结果失败：{error}"),
                                             }
                                         } else if let Some(error) = message.strip_prefix("ocr-error:") {
+                                            view.ocr_region_append = false;
                                             view.ocr_status = format!("识别失败：{error}");
                                         } else {
                                             view.ocr_status = message;
@@ -5078,6 +5139,7 @@ fn main() {
                                         refresh_downloads = true;
                                     }
                                     CoreEvent::TaskCancelled { id } if view.ocr_task_id == Some(id) => {
+                                        view.ocr_region_append = false;
                                         view.ocr_status = "识别任务已取消".to_owned();
                                         view.ocr_task = None;
                                         view.ocr_task_id = None;
