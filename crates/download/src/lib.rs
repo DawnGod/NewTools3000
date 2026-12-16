@@ -698,6 +698,26 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_does_not_claim_or_start_single_stream_download() {
+        let temp=tempfile::tempdir().unwrap();
+        let output=temp.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let manager=DownloadManager::open(temp.path().join("downloads.db")).unwrap();
+
+        let queued=manager.enqueue("http://127.0.0.1:1/queued.bin",&output).unwrap();
+        manager.set_state(queued.id,DownloadStatus::Queued,1,Some(10),None).unwrap();
+        let unchanged=manager.run(queued.id,||true, |_|{}).unwrap();
+        assert_eq!(unchanged.status,DownloadStatus::Queued);
+
+        let paused=manager.enqueue("http://127.0.0.1:1/paused.bin",&output).unwrap();
+        manager.set_state(paused.id,DownloadStatus::Paused,1,Some(10),None).unwrap();
+        let mut checks=0;
+        let cancelled=manager.run(paused.id,||{checks+=1;checks>=2}, |_|{}).unwrap();
+        assert_eq!(cancelled.status,DownloadStatus::Paused);
+        assert_eq!(manager.get(paused.id).unwrap().unwrap().status,DownloadStatus::Paused);
+    }
+
+    #[test]
     fn reopening_manager_recovers_interrupted_tasks_as_paused() {
         let temp = tempfile::tempdir().unwrap();
         let output = temp.path().join("out");
