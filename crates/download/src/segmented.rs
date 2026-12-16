@@ -56,8 +56,22 @@ impl DownloadManager {
                 let validator_name = probe.validator_name;
                 let validator = probe.validator.clone();
                 handles.push(scope.spawn(move || {
-                    let result = manager.download_segment(&url, &path, SegmentRange { start, end, total: probe.total },
-                        validator_name.zip(validator.as_deref()), &stop);
+                    let result = (|| {
+                        let mut last_error = None;
+                        for attempt in 0..3 {
+                            match manager.download_segment(&url, &path, SegmentRange { start, end, total: probe.total },
+                                validator_name.zip(validator.as_deref()), &stop) {
+                                Ok(bytes) => return Ok(bytes),
+                                Err(error) => {
+                                    last_error = Some(error);
+                                    if attempt < 2 && !stop.load(Ordering::Acquire) {
+                                        std::thread::sleep(Duration::from_millis(200 * (attempt + 1)));
+                                    } else { break; }
+                                }
+                            }
+                        }
+                        Err(last_error.unwrap_or_else(|| anyhow!("Segment stopped before completion")))
+                    })();
                     let _ = tx.send(result.map(|bytes| (index, bytes)).map_err(|e| e.to_string()));
                 }));
             }
