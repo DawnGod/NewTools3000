@@ -403,12 +403,9 @@ fn remove_segment_files(whole: &Path) {
 }
 
 fn validate_segment_content_length(headers:&reqwest::header::HeaderMap,remaining:u64)->Result<()>{
-    let mut values=headers.get_all(CONTENT_LENGTH).iter();
-    let Some(value)=values.next() else { return Ok(()); };
-    ensure!(values.next().is_none(),"Multiple segment Content-Length headers are not allowed");
-    let text=value.to_str().context("Invalid segment Content-Length header encoding")?;
-    let length=text.parse::<u64>().context("Invalid segment Content-Length header value")?;
-    ensure!(length==remaining,"Segment Content-Length does not match the requested byte range");
+    if let Some(length)=parse_content_length(headers)? {
+        ensure!(length==remaining,"Segment Content-Length does not match the requested byte range");
+    }
     Ok(())
 }
 
