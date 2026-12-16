@@ -18,6 +18,8 @@ use ocr_rs::{OcrEngine as PaddleOcrEngine, OcrEngineConfig};
 use serde::{Deserialize, Serialize};
 
 pub mod model;
+pub mod options;
+pub use options::{OcrOptions, OcrPreprocessOptions, OcrRotation};
 pub use model::{download_and_install_model_bundle, download_and_install_model_bundle_with_manager, install_model_bundle, verify_model_bundle, OcrModelArtifact, OcrModelBundleManifest};
 
 /// Stable directory identity for the bundled PP-OCRv6 small model.
@@ -367,6 +369,46 @@ impl OcrDocument {
         Ok(start)
     }
 
+    /// Return selected text in document order. Invalid indices are ignored and duplicates are removed.
+    pub fn selected_text(&self, indices: &[usize]) -> String {
+        let mut selected = indices.to_vec();
+        selected.sort_unstable();
+        selected.dedup();
+        selected.into_iter().filter_map(|index| self.regions.get(index))
+            .map(|region| region.text.as_str()).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Remove multiple selected regions atomically and normalize their order.
+    pub fn remove_regions(&mut self, indices: &[usize]) -> Result<Vec<OcrTextRegion>> {
+        let mut selected = indices.to_vec();
+        selected.sort_unstable();
+        selected.dedup();
+        ensure!(selected.iter().all(|index| *index < self.regions.len()), "OCR selection contains an unknown region");
+        let mut removed = Vec::with_capacity(selected.len());
+        for index in selected.into_iter().rev() { removed.push(self.regions.remove(index)); }
+        removed.reverse();
+        for (order, region) in self.regions.iter_mut().enumerate() { region.order = order; }
+        self.validate()?;
+        Ok(removed)
+    }
+
+    /// Find the topmost result region containing an original-image pixel coordinate.
+    pub fn region_at(&self, x: u32, y: u32) -> Option<usize> {
+        self.regions.iter().enumerate().rev().find_map(|(index, region)| {
+            let bounds = region.bounds;
+            (x >= bounds.x && y >= bounds.y
+                && x < bounds.x.saturating_add(bounds.width)
+                && y < bounds.y.saturating_add(bounds.height)).then_some(index)
+        })
+    }
+
+    /// Average confidence of all recognized regions; no text returns None.
+    pub fn average_confidence(&self) -> Option<f32> {
+        (!self.regions.is_empty()).then(|| {
+            self.regions.iter().map(|region| region.confidence).sum::<f32>() / self.regions.len() as f32
+        })
+    }
+
     /// Combine the current, possibly edited region text in display order.
     pub fn plain_text(&self) -> String {
         self.regions.iter().map(|region| region.text.as_str()).collect::<Vec<_>>().join("\n")
@@ -507,6 +549,77 @@ pub fn spawn_ocr_file(
     OcrTask { task, result: receiver }
 }
 
+/// Spawn OCR using explicit rotation and preprocessing settings.
+pub fn spawn_ocr_file_with_options(runtime: &CoreRuntime, models: OcrModelFiles, image_path: impl Into<PathBuf>, options: OcrOptions) -> OcrTask {
+    let image_path = image_path.into();
+    let (sender, receiver) = mpsc::channel();
+    let task = runtime.spawn("offline-ocr-configured", move |context| {
+        let result = (|| -> Result<OcrDocument> {
+            options.validate()?;
+            ensure!(!context.is_cancelled(), "OCR task cancelled");
+            context.report_progress(0.05, "正在读取图片");
+            let image = load_ocr_image(&image_path)?;
+            ensure!(!context.is_cancelled(), "OCR task cancelled");
+            context.report_progress(0.2, "正在加载离线识别模型");
+            let engine = OcrEngine::load(&models)?;
+            ensure!(!context.is_cancelled(), "OCR task cancelled");
+            context.report_progress(0.4, "正在预处理图片");
+            let (image_width, image_height) = image.dimensions();
+            let prepared = options::PreparedOcrImage::new(&image, &options)?;
+            context.report_progress(0.55, "正在识别文字");
+            let mut regions = engine.recognize_prepared(&prepared.image)?;
+            prepared.restore_regions(&mut regions);
+            ensure!(!context.is_cancelled(), "OCR task cancelled");
+            let document = OcrDocument { image_width, image_height, regions };
+            document.validate()?;
+            Ok(document)
+        })().map_err(|error| error.to_string());
+        match &result {
+            Ok(document) => if let Ok(payload) = serde_json::to_string(document) { context.report_progress(1.0, format!("ocr-result:{payload}")); },
+            Err(error) => context.report_progress(1.0, format!("ocr-error:{error}")),
+        }
+        let _ = sender.send(result);
+    });
+    OcrTask { task, result: receiver }
+}
+
+/// Spawn recognition for a crop while preserving original-image coordinates.
+pub fn spawn_ocr_region_file_with_options(runtime: &CoreRuntime, models: OcrModelFiles, image_path: impl Into<PathBuf>, bounds: ImageRect, options: OcrOptions) -> OcrTask {
+    let image_path = image_path.into();
+    let (sender, receiver) = mpsc::channel();
+    let task = runtime.spawn("offline-ocr-region-configured", move |context| {
+        let result = (|| -> Result<OcrDocument> {
+            options.validate()?;
+            ensure!(!context.is_cancelled(), "OCR task cancelled");
+            context.report_progress(0.05, "正在读取待识别区域");
+            let image = load_ocr_image(&image_path)?;
+            let (image_width, image_height) = image.dimensions();
+            validate_region_bounds(bounds, image_width, image_height)?;
+            let crop = image.crop_imm(bounds.x, bounds.y, bounds.width, bounds.height);
+            ensure!(!context.is_cancelled(), "OCR task cancelled");
+            context.report_progress(0.2, "正在加载离线识别模型");
+            let engine = OcrEngine::load(&models)?;
+            ensure!(!context.is_cancelled(), "OCR task cancelled");
+            context.report_progress(0.4, "正在预处理图片");
+            let prepared = options::PreparedOcrImage::new(&crop, &options)?;
+            context.report_progress(0.55, "正在重新识别区域");
+            let mut regions = engine.recognize_prepared(&prepared.image)?;
+            prepared.restore_regions(&mut regions);
+            for region in &mut regions { region.bounds.x = region.bounds.x.saturating_add(bounds.x); region.bounds.y = region.bounds.y.saturating_add(bounds.y); }
+            ensure!(!context.is_cancelled(), "OCR task cancelled");
+            let document = OcrDocument { image_width, image_height, regions };
+            document.validate()?;
+            Ok(document)
+        })().map_err(|error| error.to_string());
+        match &result {
+            Ok(document) => if let Ok(payload) = serde_json::to_string(document) { context.report_progress(1.0, format!("ocr-result:{payload}")); },
+            Err(error) => context.report_progress(1.0, format!("ocr-error:{error}")),
+        }
+        let _ = sender.send(result);
+    });
+    OcrTask { task, result: receiver }
+}
+
 /// A loaded PP-OCR engine.
 ///
 /// Construct this inside a dedicated background worker and serialize calls to
@@ -539,8 +652,20 @@ impl OcrEngine {
         })
     }
 
+    /// Recognize with explicit rotation and preprocessing settings; map boxes to source coordinates.
+    pub fn recognize_with_options(&self, image: &DynamicImage, options: &OcrOptions) -> Result<Vec<OcrTextRegion>> {
+        let prepared = options::PreparedOcrImage::new(image, options)?;
+        let mut regions = self.recognize_prepared(&prepared.image)?;
+        prepared.restore_regions(&mut regions);
+        Ok(regions)
+    }
+
     /// Recognize text while keeping bounding boxes in original image pixels.
     pub fn recognize(&self, image: &DynamicImage) -> Result<Vec<OcrTextRegion>> {
+        self.recognize_with_options(image, &OcrOptions::default())
+    }
+
+    fn recognize_prepared(&self, image: &DynamicImage) -> Result<Vec<OcrTextRegion>> {
         let (image_width, image_height) = image.dimensions();
         ensure!(
             image_width > 0 && image_height > 0,
