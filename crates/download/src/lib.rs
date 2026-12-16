@@ -618,10 +618,11 @@ mod tests {
     #[test]
     fn parses_content_disposition_filename_and_rfc5987() {
         assert_eq!(content_disposition_filename("attachment; filename=\"report final.pdf\"").as_deref(), Some("report final.pdf"));
-        assert_eq!(content_disposition_filename("attachment; filename=plain.txt; filename*=UTF-8''%E6%B5%8B%E8%AF%95.txt").as_deref(), Some("测试.txt"));
+        assert_eq!(content_disposition_filename("attachment; filename=plain.txt; filename*=UTF-8'en'%E6%B5%8B%E8%AF%95.txt").as_deref(), Some("测试.txt"));
         assert_eq!(content_disposition_filename("inline; filename=\"a;b.txt\"").as_deref(), Some("a;b.txt"));
         assert_eq!(content_disposition_filename("attachment").as_deref(), None);
         assert_eq!(content_disposition_filename("attachment; filename*=UTF-8''bad%ZZ"), None);
+        assert_eq!(content_disposition_filename("attachment; filename=backup.txt; filename*=UTF-8''bad%ZZ").as_deref(), Some("backup.txt"));
     }
 
     #[test]
