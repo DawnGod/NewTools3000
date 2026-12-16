@@ -397,7 +397,7 @@ mod tests {
                 }
                 if request.starts_with("HEAD ") {
                     let stream=reader.get_mut();
-                    write!(stream,"HTTP/1.1 200 OK\\r\\nContent-Length: {}\\r\\nAccept-Ranges: bytes\\r\\nETag: \\"v1\\"\\r\\nConnection: close\\r\\n\\r\\n",expected.len()).unwrap();
+                    write!(stream,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n",expected.len()).unwrap();
                     continue;
                 }
                 let range=request.lines().find_map(|line| {
