@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "samples": [
+    {
+      "id": "zh-screenshot-001",
+      "image_path": "samples/zh-screenshot-001.png",
+      "expected_text": "请在这里填写人工校对后的完整文本"
+    },
+    {
+      "id": "en-screenshot-001",
+      "image_path": "samples/en-screenshot-001.jpg",
+      "expected_text": "Replace this with the verified English transcription."
+    },
+    {
+      "id": "ja-screenshot-001",
+      "image_path": "samples/ja-screenshot-001.png",
+      "expected_text": "ここに人手で確認した全文を入力します"
+    }
+  ]
+}
