@@ -5582,6 +5582,23 @@ fn main() {
 }
 
 #[cfg(test)]
+mod clipboard_file_icon_tests {
+    use super::*;
+
+    #[test]
+    fn file_history_icons_cover_common_file_categories() {
+        assert_eq!(clipboard_file_icon("photo.JPEG"), "🖼");
+        assert_eq!(clipboard_file_icon("movie.mp4"), "🎬");
+        assert_eq!(clipboard_file_icon("track.flac"), "🎵");
+        assert_eq!(clipboard_file_icon("report.pdf"), "📕");
+        assert_eq!(clipboard_file_icon("archive.tar.gz"), "🗜");
+        assert_eq!(clipboard_file_icon("main.rs"), "💻");
+        assert_eq!(clipboard_file_icon("unknown.custom"), "📄");
+        assert_eq!(clipboard_file_icon("README"), "📄");
+    }
+}
+
+#[cfg(test)]
 mod annotation_text_input_tests {
     use super::*;
 
