@@ -15,6 +15,9 @@ impl Default for SegmentDownloadOptions {
 #[derive(Clone, Debug)]
 struct Probe { total: u64, validator_name: Option<&'static str>, validator: Option<String> }
 
+#[derive(Clone, Copy, Debug)]
+struct SegmentRange { start: u64, end: u64, total: u64 }
+
 impl DownloadManager {
     /// Download using independent HTTP byte ranges. Each range is stored in a
     /// task-specific file, so process restarts resume only missing bytes.
@@ -53,8 +56,8 @@ impl DownloadManager {
                 let validator_name = probe.validator_name;
                 let validator = probe.validator.clone();
                 handles.push(scope.spawn(move || {
-                    let result = manager.download_segment(&url, &path, index, start, end, probe.total,
-                        validator_name, validator.as_deref(), &stop);
+                    let result = manager.download_segment(&url, &path, SegmentRange { start, end, total: probe.total },
+                        validator_name.zip(validator.as_deref()), &stop);
                     let _ = tx.send(result.map(|bytes| (index, bytes)).map_err(|e| e.to_string()));
                 }));
             }
@@ -151,23 +154,23 @@ impl DownloadManager {
         Ok(total)
     }
 
-    fn download_segment(&self,url:&str,path:&Path,_index:usize,start:u64,end:u64,total:u64,
-        validator_name:Option<&str>,validator:Option<&str>,stop:&AtomicBool)->Result<u64>{
-        let expected=end-start+1;
+    fn download_segment(&self,url:&str,path:&Path,range:SegmentRange,
+        validator:Option<(&str,&str)>,stop:&AtomicBool)->Result<u64>{
+        let expected=range.end-range.start+1;
         let raw_existing=fs::metadata(path).map(|m|m.len()).unwrap_or(0);
         if raw_existing>expected { OpenOptions::new().write(true).open(path)?.set_len(0)?; }
         let existing=raw_existing.min(expected);
         if existing==expected{return Ok(existing);}
-        let range_start=start+existing;
-        let mut request=self.client.get(url).header(RANGE,format!("bytes={range_start}-{end}"));
+        let range_start=range.start+existing;
+        let mut request=self.client.get(url).header(RANGE,format!("bytes={range_start}-{}",range.end));
         if let Some(value)=validator { request=request.header(IF_RANGE,value); }
         let mut response=request.send()?;
         ensure!(response.status()==reqwest::StatusCode::PARTIAL_CONTENT,"Server stopped honoring byte ranges");
         let content_range=response.headers().get(CONTENT_RANGE).and_then(|v|v.to_str().ok()).context("Missing Content-Range")?;
         let (actual_start,actual_end,actual_total)=parse_content_range(content_range)?;
-        ensure!(actual_start==range_start && actual_end==end && actual_total==Some(total),"Range response does not match requested segment");
-        if let Some(value)=validator {
-            let header=if validator_name==Some("etag"){ETAG}else{LAST_MODIFIED};
+        ensure!(actual_start==range_start && actual_end==range.end && actual_total==Some(range.total),"Range response does not match requested segment");
+        if let Some((validator_name,value))=validator {
+            let header=if validator_name=="etag"{ETAG}else{LAST_MODIFIED};
             ensure!(response.headers().get(header).and_then(|v|v.to_str().ok())==Some(value),"Remote resource changed during segmented download");
         }
         let mut file=OpenOptions::new().create(true).append(true).open(path)?;
@@ -301,8 +304,8 @@ mod tests {
         fs::write(&path,b"012").unwrap();
         let manager=DownloadManager::open(dir.path().join("downloads.db")).unwrap();
         let stop=AtomicBool::new(false);
-        let size=manager.download_segment(&format!("http://{address}/file"),&path,0,0,9,10,
-            Some("etag"),Some("\"v1\""),&stop).unwrap();
+        let size=manager.download_segment(&format!("http://{address}/file"),&path,SegmentRange{start:0,end:9,total:10},
+            Some(("etag","\"v1\"")),&stop).unwrap();
         server.join().unwrap();
         assert_eq!(size,10);
         assert_eq!(fs::read(path).unwrap(),b"0123456789");
