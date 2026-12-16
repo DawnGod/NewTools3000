@@ -633,6 +633,17 @@ impl DownloadManager {
         Ok(())
     }
 
+    pub(super) fn ensure_worker_lease(&self, id: i64, generation: i64) -> Result<()> {
+        let now = unix_time_seconds()?;
+        let valid: bool = self.connection()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM downloads WHERE id=?1 AND status='downloading' AND lease_generation=?2 AND lease_until>=?3)",
+            params![id, generation, now],
+            |row| row.get(0),
+        )?;
+        ensure!(valid, "Download task ownership was lost to a newer worker");
+        Ok(())
+    }
+
     fn set_worker_state(&self, id: i64, generation: i64, status: DownloadStatus, bytes: u64, total: Option<u64>, error: Option<String>) -> Result<()> {
         let changed = self.connection()?.execute(
             "UPDATE downloads SET status=?1,downloaded_bytes=?2,total_bytes=?3,error=?4,
