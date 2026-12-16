@@ -273,6 +273,57 @@ mod tests {
         assert_eq!(fs::read(result.destination).unwrap(),body);
     }
 
+
+    #[test]
+    fn resumes_a_segment_from_its_saved_byte_offset() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let address=listener.local_addr().unwrap();
+        let server=std::thread::spawn(move || {
+            let (stream,_)=listener.accept().unwrap();
+            let mut reader=BufReader::new(stream);
+            let mut request=String::new();
+            loop {
+                let mut line=String::new();
+                if reader.read_line(&mut line).unwrap()==0 {break;}
+                if line=="\r\n" {break;}
+                request.push_str(&line);
+            }
+            assert!(request.to_ascii_lowercase().contains("range: bytes=3-9"));
+            let body=b"3456789";
+            let stream=reader.get_mut();
+            write!(stream,"HTTP/1.1 206 Partial Content\r\nContent-Length: 7\r\nContent-Range: bytes 3-9/10\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n").unwrap();
+            stream.write_all(body).unwrap();
+        });
+        let dir=tempfile::tempdir().unwrap();
+        let path=dir.path().join("segment.part");
+        fs::write(&path,b"012").unwrap();
+        let manager=DownloadManager::open(dir.path().join("downloads.db")).unwrap();
+        let stop=AtomicBool::new(false);
+        let size=manager.download_segment(&format!("http://{address}/file"),&path,0,0,9,10,
+            Some("etag"),Some("\"v1\""),&stop).unwrap();
+        server.join().unwrap();
+        assert_eq!(size,10);
+        assert_eq!(fs::read(path).unwrap(),b"0123456789");
+    }
+
+    #[test]
+    fn changed_resource_validator_discards_old_segments() {
+        let dir=tempfile::tempdir().unwrap();
+        let output=dir.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let manager=DownloadManager::open(dir.path().join("downloads.db")).unwrap();
+        let task=manager.enqueue("https://example.com/file.bin",&output).unwrap();
+        let whole=partial_path(&task);
+        let old=Probe{total:20,validator_name:Some("etag"),validator:Some("\"v1\"".into())};
+        manager.ensure_segment_metadata(task.id,&old,4).unwrap();
+        fs::write(segment_path(&whole,0),b"old-data").unwrap();
+        let changed=Probe{total:20,validator_name:Some("etag"),validator:Some("\"v2\"".into())};
+        manager.ensure_segment_metadata(task.id,&changed,4).unwrap();
+        assert!(!segment_path(&whole,0).exists());
+    }
+
     #[test]
     fn rejects_segment_counts_outside_supported_bounds() {
         let dir=tempfile::tempdir().unwrap();
