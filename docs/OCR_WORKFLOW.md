@@ -83,6 +83,18 @@ std::fs::write(
 - 识别耗时、峰值内存和取消响应时间。
 - 竖排、低对比度、小字号、复杂背景和多栏版式。
 
-模型置信度不能替代上述语料指标。未进行真实设备基准测试前，不对准确率、速度或内存作量化承诺。\n\n### 语料清单预检\n\n无需加载模型即可检查清单结构和本地图片路径：\n\n```sh\nnewtools3000-cli ocr validate path/to/dataset.json\n```\n
+模型置信度不能替代上述语料指标。未进行真实设备基准测试前，不对准确率、速度或内存作量化承诺。\n\n### CLI 语料预检与评估
 
-CLI 报告采用独占创建方式：目标文件已存在时会报错，不会覆盖已有报告或用户文件。
+无需加载模型即可检查清单结构和本地图片路径：
+
+```sh
+newtools3000-cli ocr validate path/to/dataset.json
+```
+
+可通过 JSON 文件为评估器指定与应用一致的预处理参数：
+
+```sh
+newtools3000-cli ocr evaluate path/to/model path/to/dataset.json report.json --options docs/OCR_OPTIONS.example.json
+```
+
+选项格式示例见 [OCR_OPTIONS.example.json](OCR_OPTIONS.example.json)。支持方向旋转、灰度、对比度、小字放大、最大处理边长和二值化阈值；评估报告会记录实际使用的选项，便于复现实验。CLI 报告采用独占创建方式：目标文件已存在时会报错，不会覆盖已有报告或用户文件。
