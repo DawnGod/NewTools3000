@@ -9,7 +9,7 @@ The first engine increment supports ordinary HTTP and HTTPS file downloads. It i
 - Queue metadata is stored in a local SQLite database.
 - A task records its source URL, sanitized display filename, final destination, byte counters, status, and last error.
 - Download bytes are streamed to a task-specific hidden partial file in the destination directory.
-- Cancellation is checked between reads. The partial file is flushed and synced, and the task becomes paused without losing received bytes.
+- Cancellation is checked before task claim, before and after HTTP probes, between response reads, during retry backoff, and before segmented merge/finalization. Workers are signaled together and joined before the task is marked paused. The partial files are flushed and synced, preserving received bytes. A currently blocked synchronous socket read cannot be interrupted by the cancellation flag; it is released when the configured HTTP request timeout expires (up to 60 seconds).
 - When resuming, the engine sends an HTTP Range request. If the server does not honor the range and returns a normal successful response, the partial file is truncated and the response restarts from byte zero.
 - A successful transfer is finalized only when the byte count matches Content-Length when the server supplies it.
 - Existing destination files are never intentionally overwritten. Names are made unique when a task is queued, and finalization checks the destination again.
@@ -23,7 +23,8 @@ The first engine increment supports ordinary HTTP and HTTPS file downloads. It i
 - URL path filenames are treated as untrusted input and stripped of path separators, control characters, and platform-reserved characters.
 - The caller chooses an existing destination directory; the engine does not write arbitrary paths supplied by the server.
 - Destination reservations compare normalized, case-insensitive paths to avoid collisions on common case-insensitive filesystems; exhausted unique-name candidates return an error rather than an unreserved fallback.
-- Segmented responses must match the requested `Content-Range`; a supplied `Content-Length` must be a valid unsigned integer equal to the remaining requested range. Streaming writes are capped at the requested range length even when the server uses chunked transfer encoding.\n- Segment merging is staged in a synced temporary file. A pre-existing partial is preserved through replacement, and a merge backup is recovered on the next attempt after an interrupted replacement. Merge or finalization failures leave the task paused with its partial data available for retry instead of leaving a stale `downloading` state.
+- Segmented responses must match the requested `Content-Range`; a supplied `Content-Length` must be a valid unsigned integer equal to the remaining requested range. Streaming writes are capped at the requested range length even when the server uses chunked transfer encoding.
+- Segment merging is staged in a synced temporary file. A pre-existing partial is preserved through replacement, and a merge backup is recovered on the next attempt after an interrupted replacement. Merge or finalization failures leave the task paused with its partial data available for retry instead of leaving a stale `downloading` state.
 - The engine has no GUI dependency. `spawn_download` bridges execution to `CoreRuntime`, forwarding progress and cancellation through the shared task event stream. Callers own queue scheduling and concurrency.
 
 ## Current boundary
