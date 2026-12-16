@@ -536,8 +536,13 @@ impl DownloadManager {
         self.save_http_resume_validator(record.id,total,validator_for_save)?;
         let mut bytes = offset;
         let transfer_started = Instant::now();
+        let mut last_lease_renewal = Instant::now();
         let mut buffer = vec![0_u8; BUFFER_SIZE];
         loop {
+            if last_lease_renewal.elapsed() >= Duration::from_secs(30) {
+                self.renew_download_lease(record.id)?;
+                last_lease_renewal = Instant::now();
+            }
             if cancelled() { file.flush()?; file.sync_all()?; return Ok(Transfer::Paused(bytes, total)); }
             let count = match response.read(&mut buffer) {
                 Ok(count) => count,
@@ -974,6 +979,40 @@ mod tests {
         assert!(safe.len() <= 180);
         assert!(safe.chars().count() <= 60);
         assert!(safe.chars().all(|character| character == '界'));
+    }
+
+    #[test]
+    fn opening_second_manager_does_not_pause_a_live_download_lease() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let db = temp.path().join("downloads.db");
+        let manager = DownloadManager::open(&db).unwrap();
+        let task = manager.enqueue("https://example.com/file.bin", &output).unwrap();
+        manager.claim_download(task.id, 0, None).unwrap();
+
+        let second_manager = DownloadManager::open(&db).unwrap();
+        let current = second_manager.get(task.id).unwrap().unwrap();
+        assert_eq!(current.status, DownloadStatus::Downloading);
+    }
+
+    #[test]
+    fn opening_manager_recovers_expired_download_lease() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let db = temp.path().join("downloads.db");
+        let manager = DownloadManager::open(&db).unwrap();
+        let task = manager.enqueue("https://example.com/file.bin", &output).unwrap();
+        manager.claim_download(task.id, 0, None).unwrap();
+        manager.connection().unwrap().execute(
+            "UPDATE downloads SET lease_until=0 WHERE id=?1",
+            [task.id],
+        ).unwrap();
+
+        let recovered = DownloadManager::open(&db).unwrap().get(task.id).unwrap().unwrap();
+        assert_eq!(recovered.status, DownloadStatus::Paused);
+        assert_eq!(recovered.error.as_deref(), Some("Interrupted download recovered after lease expiry"));
     }
 
     #[test]
