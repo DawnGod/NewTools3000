@@ -47,7 +47,10 @@ The local CLI supports:
 - `download list`: list up to 500 persisted tasks.
 - `download show <id>`: inspect URL, destination, state, byte progress, creation time, and the last error.
 - `download run <id> [2|4|8|16]`: run or resume using the selected segmented-download worker count (defaults to four).
-- `download remove <id>`: remove the database task while preserving partial data for recovery.
-- `download remove <id> --remove-partial`: explicitly remove the task and its partial/segment data.
+- `download remove <id>`: remove the task and its partial/segment data.
+- `download remove <id> --keep-partial`: remove the database task but leave partial files for manual recovery; they can no longer be resumed through the task queue.
 
-Removal is explicit: partial data is preserved unless the destructive option is supplied.
+The default removes orphan-prone partial data together with the task. Keeping partial files is an explicit opt-in.
+
+
+The GPUI delete action also handles active transfers: it requests cancellation first, waits for the worker's terminal event, then removes the paused task and its partial data. A running task is never deleted out from under its worker.

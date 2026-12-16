@@ -26,7 +26,7 @@ fn main() -> Result<()> {
   download list                   List persisted downloads
   download show <id>              Show one download record
   download run <id> [connections] Run or resume one download (2/4/8/16 connections)
-  download remove <id> [--remove-partial] Remove a task; optionally delete partial data
+  download remove <id> [--keep-partial] Remove a task; optionally keep partial data
   mcp                             Start the local stdio MCP server");
         }
     }
@@ -68,13 +68,13 @@ fn run_download(args: Vec<String>) -> Result<()> {
         }
         Some("remove") if (2..=3).contains(&args.len()) => {
             let id = args[1].parse::<i64>()?;
-            let remove_partial = match args.get(2).map(String::as_str) {
+            let keep_partial = match args.get(2).map(String::as_str) {
                 None => false,
-                Some("--remove-partial") => true,
+                Some("--keep-partial") => true,
                 Some(other) => bail!("Unknown remove option: {other}"),
             };
-            if manager.delete(id, remove_partial)? {
-                println!("Removed download task #{id}{}", if remove_partial { " and its partial data" } else { "; partial data was preserved" });
+            if manager.delete(id, !keep_partial)? {
+                println!("Removed download task #{id}{}", if keep_partial { "; partial data was preserved for manual recovery" } else { " and its partial data" });
             } else {
                 println!("Download task #{id} does not exist");
             }
@@ -93,7 +93,7 @@ fn run_download(args: Vec<String>) -> Result<()> {
             if record.status == DownloadStatus::Completed { println!("Completed: {}", record.destination.display()); }
             else { println!("Status: {:?}", record.status); }
         }
-        _ => bail!("Usage: newtools3000-cli download add <url> <directory> | list | show <id> | run <id> [2|4|8|16] | remove <id> [--remove-partial]"),
+        _ => bail!("Usage: newtools3000-cli download add <url> <directory> | list | show <id> | run <id> [2|4|8|16] | remove <id> [--keep-partial]"),
     }
     Ok(())
 }
