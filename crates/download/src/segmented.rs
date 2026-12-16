@@ -262,7 +262,30 @@ impl DownloadManager {
             self.set_worker_state(id,generation,DownloadStatus::Paused,downloaded,Some(probe.total),None)?;
             return self.get(id)?.ok_or_else(|| anyhow!("Download disappeared"));
         }
-        match merge_segments_cancellable(&whole,chunk_count,probe.total,&mut cancelled) {
+        let mut merge_lease_lost = false;
+        let mut last_merge_lease_renewal = Instant::now();
+        let mut merge_cancelled = || {
+            if cancelled() {
+                return true;
+            }
+            if last_merge_lease_renewal.elapsed() >= Duration::from_secs(30) {
+                if self.renew_download_lease(id, generation).is_err() {
+                    merge_lease_lost = true;
+                    return true;
+                }
+                last_merge_lease_renewal = Instant::now();
+            } else if self.ensure_worker_lease(id, generation).is_err() {
+                merge_lease_lost = true;
+                return true;
+            }
+            false
+        };
+        let merge_result = merge_segments_cancellable(&whole,chunk_count,probe.total,&mut merge_cancelled);
+        drop(merge_cancelled);
+        if merge_lease_lost {
+            return Err(anyhow!("Download task ownership was lost during segment merge"));
+        }
+        match merge_result {
             Ok(true) => {
                 self.set_worker_state(id,generation,DownloadStatus::Paused,downloaded,Some(probe.total),None)?;
                 return self.get(id)?.ok_or_else(||anyhow!("Download disappeared"));
@@ -286,14 +309,18 @@ impl DownloadManager {
             )?;
             bail!("Destination already exists; refusing to overwrite");
         }
+        self.ensure_worker_lease(id,generation)?;
+        self.renew_download_lease(id,generation)?;
         self.set_worker_state(id,generation,DownloadStatus::Downloading,probe.total,Some(probe.total),Some("Finalizing download".into()))?;
         if let Err(error)=finalize_partial_without_overwrite(&whole,&record.destination) {
             let status=if error.kind()==std::io::ErrorKind::AlreadyExists { DownloadStatus::Failed } else { DownloadStatus::Paused };
             let _=self.set_worker_state(id,generation,status,probe.total,Some(probe.total),Some(error.to_string()));
             return Err(error).with_context(||format!("Unable to finalize {}",record.destination.display()));
         }
-        remove_segment_files(&whole);
         self.set_worker_state(id,generation, DownloadStatus::Completed, probe.total, Some(probe.total), None)?;
+        // Once Completed is committed no later worker can claim this task, so
+        // deleting segment artifacts cannot race a resumed download.
+        remove_segment_files(&whole);
         progress(DownloadProgress {
             downloaded_bytes: probe.total,
             total_bytes: Some(probe.total),
