@@ -435,9 +435,7 @@ fn content_disposition_filename(value: &str) -> Option<String> {
             let charset = parts.next().unwrap_or_default();
             let _language = parts.next();
             let encoded = parts.next();
-            if charset.eq_ignore_ascii_case("utf-8") {
-                extended = encoded.and_then(percent_decode_header_value);
-            }
+            extended = encoded.and_then(|value| decode_extended_filename(charset, value));
         } else if key.eq_ignore_ascii_case("filename") {
             plain = Some(raw.replace("\\\"", "\""));
         }
@@ -461,7 +459,20 @@ fn split_header_parameters(value: &str) -> Vec<String> {
     parts
 }
 
-fn percent_decode_header_value(value: &str) -> Option<String> {
+fn decode_extended_filename(charset: &str, value: &str) -> Option<String> {
+    let bytes = percent_decode_header_bytes(value)?;
+    if charset.eq_ignore_ascii_case("utf-8") {
+        String::from_utf8(bytes).ok()
+    } else if charset.eq_ignore_ascii_case("iso-8859-1") || charset.eq_ignore_ascii_case("latin1") {
+        Some(bytes.into_iter().map(char::from).collect())
+    } else if charset.eq_ignore_ascii_case("us-ascii") && bytes.iter().all(u8::is_ascii) {
+        String::from_utf8(bytes).ok()
+    } else {
+        None
+    }
+}
+
+fn percent_decode_header_bytes(value: &str) -> Option<Vec<u8>> {
     let bytes = value.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -476,7 +487,7 @@ fn percent_decode_header_value(value: &str) -> Option<String> {
             index += 1;
         }
     }
-    String::from_utf8(decoded).ok()
+    Some(decoded)
 }
 
 fn safe_file_name(value: &str) -> String {
@@ -639,6 +650,8 @@ mod tests {
         assert_eq!(content_disposition_filename("inline; filename=\"a;b.txt\"").as_deref(), Some("a;b.txt"));
         assert_eq!(content_disposition_filename("attachment").as_deref(), None);
         assert_eq!(content_disposition_filename("attachment; filename*=UTF-8''bad%ZZ"), None);
+        assert_eq!(content_disposition_filename("attachment; filename*=ISO-8859-1''caf%E9.txt").as_deref(), Some("café.txt"));
+        assert_eq!(content_disposition_filename("attachment; filename=backup.txt; filename*=UTF-16''bad").as_deref(), Some("backup.txt"));
         assert_eq!(content_disposition_filename("attachment; filename=backup.txt; filename*=UTF-8''bad%ZZ").as_deref(), Some("backup.txt"));
     }
 
