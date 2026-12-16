@@ -1,6 +1,6 @@
 //! Parallel HTTP range downloader with durable per-segment partial files.
 use super::*;
-use reqwest::header::{ETAG, LAST_MODIFIED, IF_RANGE, ACCEPT_RANGES};
+use reqwest::header::{ETAG, LAST_MODIFIED, IF_RANGE};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
@@ -29,7 +29,7 @@ impl DownloadManager {
         let record = self.get(id)?.ok_or_else(|| anyhow!("Download task not found"))?;
         ensure!(matches!(record.status, DownloadStatus::Queued | DownloadStatus::Paused | DownloadStatus::Failed), "Download task is not runnable");
         let probe = match self.probe_ranges(&record.url) {
-            Ok(Some(probe)) if probe.total >= options.connections as u64 => probe,
+            Ok(Some(probe)) if probe.total >= options.connections as u64 && probe.validator.is_some() => probe,
             _ => return self.run(id, cancelled, progress),
         };
         let segment_count = options.connections.min(probe.total as usize);
@@ -139,10 +139,12 @@ impl DownloadManager {
         Ok(total)
     }
 
-    fn download_segment(&self,url:&str,path:&Path,index:usize,start:u64,end:u64,total:u64,
+    fn download_segment(&self,url:&str,path:&Path,_index:usize,start:u64,end:u64,total:u64,
         validator_name:Option<&str>,validator:Option<&str>,stop:&AtomicBool)->Result<u64>{
         let expected=end-start+1;
-        let existing=fs::metadata(path).map(|m|m.len()).unwrap_or(0).min(expected);
+        let raw_existing=fs::metadata(path).map(|m|m.len()).unwrap_or(0);
+        if raw_existing>expected { OpenOptions::new().write(true).open(path)?.set_len(0)?; }
+        let existing=raw_existing.min(expected);
         if existing==expected{return Ok(existing);}
         let range_start=start+existing;
         let mut request=self.client.get(url).header(RANGE,format!("bytes={range_start}-{end}"));
@@ -193,4 +195,35 @@ fn merge_segments(whole:&Path,count:usize,total:u64)->Result<()>{
     ensure!(copied==total,"Merged file size mismatch");
     fs::rename(temp,whole)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn segmented_file_names_are_stable_and_distinct() {
+        let base=Path::new("/tmp/.newtools-download-42.part");
+        assert_ne!(segment_path(base,0),segment_path(base,1));
+        assert!(segment_path(base,3).to_string_lossy().ends_with("part.segment-03"));
+    }
+    #[test]
+    fn merge_requires_every_byte_and_preserves_segment_order() {
+        let dir=tempfile::tempdir().unwrap();
+        let whole=dir.path().join("download.part");
+        fs::write(segment_path(&whole,0),b"abc").unwrap();
+        fs::write(segment_path(&whole,1),b"defg").unwrap();
+        merge_segments(&whole,2,7).unwrap();
+        assert_eq!(fs::read(&whole).unwrap(),b"abcdefg");
+        assert!(merge_segments(&whole,2,8).is_err());
+    }
+    #[test]
+    fn rejects_segment_counts_outside_supported_bounds() {
+        let dir=tempfile::tempdir().unwrap();
+        let output=dir.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let manager=DownloadManager::open(dir.path().join("downloads.db")).unwrap();
+        let task=manager.enqueue("http://127.0.0.1:1/file", &output).unwrap();
+        assert!(manager.run_segmented(task.id,SegmentDownloadOptions{connections:1},||false, |_|{}).is_err());
+        assert!(manager.run_segmented(task.id,SegmentDownloadOptions{connections:17},||false, |_|{}).is_err());
+    }
 }
