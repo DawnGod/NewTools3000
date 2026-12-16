@@ -2181,7 +2181,7 @@ impl RootView {
         self.ocr_model_install_task = Some(task);
     }
 
-    fn persist_ocr_options(&mut self) {
+    fn persist_ocr_options(&mut self) -> bool {
         self.config.ocr_rotation = match self.ocr_options.rotation {
             OcrRotation::None => "none",
             OcrRotation::Clockwise90 => "clockwise90",
@@ -2193,17 +2193,20 @@ impl RootView {
         self.config.ocr_upscale = self.ocr_options.preprocess.upscale;
         self.config.ocr_max_dimension = self.ocr_options.preprocess.max_dimension;
         self.config.ocr_binarize_threshold = self.ocr_options.preprocess.binarize_threshold;
-        if let Some(store) = self.config_store.as_ref() {
-            if let Err(error) = store.save(&self.config) {
-                self.ocr_status = format!("OCR 参数已修改，但配置保存失败：{error}");
-            }
+        let Some(store) = self.config_store.as_ref() else {
+            self.ocr_status = "OCR 参数已修改，但配置存储不可用，无法持久化。".to_owned();
+            return false;
+        };
+        if let Err(error) = store.save(&self.config) {
+            self.ocr_status = format!("OCR 参数已修改，但配置保存失败：{error}");
+            return false;
         }
+        true
     }
 
     fn reset_ocr_options(&mut self) {
         self.ocr_options = OcrOptions::default();
-        self.persist_ocr_options();
-        self.ocr_status = "已恢复并保存 OCR 默认参数。".to_owned();
+        if self.persist_ocr_options() { self.ocr_status = "已恢复并保存 OCR 默认参数。".to_owned(); }
     }
 
     fn cycle_ocr_rotation(&mut self) {
@@ -2213,30 +2216,26 @@ impl RootView {
             OcrRotation::HalfTurn => OcrRotation::CounterClockwise90,
             OcrRotation::CounterClockwise90 => OcrRotation::None,
         };
-        self.persist_ocr_options();
-        self.ocr_status = "已更新识别方向并保存；下次识别生效。".to_owned();
+        if self.persist_ocr_options() { self.ocr_status = "已更新识别方向并保存；下次识别生效。".to_owned(); }
     }
 
     fn toggle_ocr_grayscale(&mut self) {
         self.ocr_options.preprocess.grayscale = !self.ocr_options.preprocess.grayscale;
-        self.persist_ocr_options();
-        self.ocr_status = "已更新并保存灰度预处理设置；下次识别生效。".to_owned();
+        if self.persist_ocr_options() { self.ocr_status = "已更新并保存灰度预处理设置；下次识别生效。".to_owned(); }
     }
 
     fn cycle_ocr_contrast(&mut self) {
         self.ocr_options.preprocess.contrast = match self.ocr_options.preprocess.contrast as i32 {
             -20 => 0.0, 0 => 12.0, 12 => 25.0, _ => -20.0,
         };
-        self.persist_ocr_options();
-        self.ocr_status = "已更新并保存对比度设置；下次识别生效。".to_owned();
+        if self.persist_ocr_options() { self.ocr_status = "已更新并保存对比度设置；下次识别生效。".to_owned(); }
     }
 
     fn cycle_ocr_upscale(&mut self) {
         self.ocr_options.preprocess.upscale = match (self.ocr_options.preprocess.upscale * 10.0).round() as i32 {
             10 => 1.5, 15 => 2.0, _ => 1.0,
         };
-        self.persist_ocr_options();
-        self.ocr_status = "已更新并保存小字放大设置；下次识别生效。".to_owned();
+        if self.persist_ocr_options() { self.ocr_status = "已更新并保存小字放大设置；下次识别生效。".to_owned(); }
     }
 
     fn cycle_ocr_binarization(&mut self) {
@@ -2246,8 +2245,7 @@ impl RootView {
             Some(190) => Some(220),
             _ => None,
         };
-        self.persist_ocr_options();
-        self.ocr_status = "已更新并保存二值化设置；适合扫描件，普通照片建议关闭。".to_owned();
+        if self.persist_ocr_options() { self.ocr_status = "已更新并保存二值化设置；适合扫描件，普通照片建议关闭。".to_owned(); }
     }
 
     fn cycle_ocr_max_dimension(&mut self) {
@@ -2256,8 +2254,7 @@ impl RootView {
             6144 => 8192,
             _ => 4096,
         };
-        self.persist_ocr_options();
-        self.ocr_status = "已更新并保存最大处理边长；较高值会增加内存占用。".to_owned();
+        if self.persist_ocr_options() { self.ocr_status = "已更新并保存最大处理边长；较高值会增加内存占用。".to_owned(); }
     }
 
     fn run_ocr(&mut self) {
