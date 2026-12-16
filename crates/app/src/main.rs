@@ -3110,6 +3110,13 @@ impl RootView {
     }
 
     fn pump_download_queue(&mut self) {
+        let finished_pending_deletions = self.download_tasks.iter()
+            .filter(|(download_id, task)| task.is_finished() && self.download_delete_pending.contains(download_id))
+            .map(|(_, task)| task.id())
+            .collect::<Vec<_>>();
+        for runtime_task_id in finished_pending_deletions {
+            self.reap_download_task(runtime_task_id);
+        }
         self.download_tasks.retain(|(_, task)| !task.is_finished());
         let max_concurrent = self.config.download_max_concurrent_tasks.clamp(1, 8) as usize;
         while self.download_tasks.len() < max_concurrent {
@@ -3142,9 +3149,9 @@ impl RootView {
         self.refresh_download_records();
     }
 
-    fn finish_download_task(&mut self, runtime_task_id: u64) {
+    fn reap_download_task(&mut self, runtime_task_id: u64) -> bool {
         let Some(index) = self.download_tasks.iter().position(|(_, task)| task.id() == runtime_task_id) else {
-            return;
+            return false;
         };
         let (download_id, task) = self.download_tasks.remove(index);
         drop(task);
@@ -3156,7 +3163,13 @@ impl RootView {
                 None => self.download_status = "下载数据库不可用，无法完成删除".to_owned(),
             }
         }
-        self.pump_download_queue();
+        true
+    }
+
+    fn finish_download_task(&mut self, runtime_task_id: u64) {
+        if self.reap_download_task(runtime_task_id) {
+            self.pump_download_queue();
+        }
     }
 
     fn persist_config(&mut self) {
