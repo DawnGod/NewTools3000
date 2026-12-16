@@ -123,6 +123,7 @@ struct RootView {
     download_status: String,
     download_tasks: Vec<(i64, TaskHandle)>,
     download_pending: VecDeque<i64>,
+    download_delete_pending: HashSet<i64>,
     config_store: Option<ConfigStore>,
     runtime: Arc<CoreRuntime>,
     overlay_open_task: Option<Box<dyn std::any::Any>>,
@@ -3122,6 +3123,13 @@ impl RootView {
     }
 
     fn delete_download(&mut self, id: i64) {
+        self.download_pending.retain(|pending_id| *pending_id != id);
+        if let Some((_, task)) = self.download_tasks.iter().find(|(task_id, task)| *task_id == id && !task.is_finished()) {
+            self.download_delete_pending.insert(id);
+            task.cancel();
+            self.download_status = format!("正在停止下载任务 #{id}，停止后会删除任务及未完成数据…");
+            return;
+        }
         let Some(manager) = &self.download_manager else { return; };
         match manager.delete(id, true) {
             Ok(true) => self.download_status = format!("已删除下载任务 #{id}（不会删除已完成文件）"),
@@ -3129,6 +3137,23 @@ impl RootView {
             Err(error) => self.download_status = format!("删除下载任务失败：{error}"),
         }
         self.refresh_download_records();
+    }
+
+    fn finish_download_task(&mut self, runtime_task_id: u64) {
+        let Some(index) = self.download_tasks.iter().position(|(_, task)| task.id() == runtime_task_id) else {
+            return;
+        };
+        let (download_id, task) = self.download_tasks.remove(index);
+        drop(task);
+        if self.download_delete_pending.remove(&download_id) {
+            match self.download_manager.as_ref().map(|manager| manager.delete(download_id, true)) {
+                Some(Ok(true)) => self.download_status = format!("已删除下载任务 #{download_id}（已完成文件保留）"),
+                Some(Ok(false)) => self.download_status = format!("下载任务 #{download_id} 已不存在"),
+                Some(Err(error)) => self.download_status = format!("删除下载任务 #{download_id} 失败：{error}"),
+                None => self.download_status = "下载数据库不可用，无法完成删除".to_owned(),
+            }
+        }
+        self.pump_download_queue();
     }
 
     fn persist_config(&mut self) {
@@ -4797,6 +4822,7 @@ fn main() {
                     download_status,
                     download_tasks: Vec::new(),
                     download_pending: VecDeque::new(),
+                    download_delete_pending: HashSet::new(),
                     config_store,
                     runtime,
                     overlay_open_task: None,
@@ -5300,17 +5326,19 @@ fn main() {
                                         view.ocr_region_target = None;
                                     }
                                     CoreEvent::TaskCancelled { id } if view.download_tasks.iter().any(|(_, task)| task.id() == id) => {
-                                        view.download_status = "下载已暂停，可继续任务".to_owned();
-                                        view.pump_download_queue();
+                                        let deleting = view.download_tasks.iter().find(|(_, task)| task.id() == id)
+                                            .is_some_and(|(download_id, _)| view.download_delete_pending.contains(download_id));
+                                        if !deleting { view.download_status = "下载已暂停，可继续任务".to_owned(); }
+                                        view.finish_download_task(id);
                                         refresh_downloads = true;
                                     }
                                     CoreEvent::TaskFinished { id } if view.download_tasks.iter().any(|(_, task)| task.id() == id) => {
-                                        view.pump_download_queue();
+                                        view.finish_download_task(id);
                                         refresh_downloads = true;
                                     }
                                     CoreEvent::TaskFailed { id, message } if view.download_tasks.iter().any(|(_, task)| task.id() == id) => {
                                         view.download_status = format!("下载后台任务异常：{message}");
-                                        view.pump_download_queue();
+                                        view.finish_download_task(id);
                                         refresh_downloads = true;
                                     }
                                     CoreEvent::TaskCancelled { id } if view.ocr_task_id == Some(id) => {
