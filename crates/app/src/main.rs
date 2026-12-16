@@ -3065,6 +3065,10 @@ impl RootView {
 
     fn start_download(&mut self, id: i64) {
         self.reap_pending_download_deletions();
+        if self.download_delete_pending.contains(&id) {
+            self.download_status = format!("下载任务 #{id} 正在等待删除，不能重新启动");
+            return;
+        }
         if self.download_tasks.iter().any(|(task_id, task)| *task_id == id && !task.is_finished()) {
             self.download_status = format!("下载任务 #{id} 正在运行");
             return;
@@ -3101,6 +3105,7 @@ impl RootView {
         self.download_pending.clear();
         for record in &self.download_records {
             if matches!(record.status, DownloadStatus::Queued | DownloadStatus::Paused | DownloadStatus::Failed)
+                && !self.download_delete_pending.contains(&record.id)
                 && !self.download_tasks.iter().any(|(id, task)| *id == record.id && !task.is_finished())
             {
                 self.download_pending.push_back(record.id);
