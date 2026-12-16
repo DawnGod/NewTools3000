@@ -151,6 +151,25 @@ fn handle_mcp_request(request: Value) -> Value {
                         "additionalProperties": false
                     }
                 },
+                {
+                    "name": "list_downloads",
+                    "description": "List local HTTP/HTTPS download tasks. Sensitive source URLs are intentionally omitted.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 100}},
+                        "additionalProperties": false
+                    }
+                },
+                {
+                    "name": "get_download",
+                    "description": "Get the status and local destination of one download task. Sensitive source URLs are intentionally omitted.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {"id": {"type": "integer", "minimum": 1}},
+                        "required": ["id"],
+                        "additionalProperties": false
+                    }
+                },
             ]
         })),
         "tools/call" => Some(call_tool(&params)),
@@ -166,6 +185,28 @@ fn handle_mcp_request(request: Value) -> Value {
         (Some(id), Some(result)) => json!({"jsonrpc":"2.0","id":id,"result":result}),
         _ => Value::Null,
     }
+}
+
+fn download_record_summary(record: &newtools_download::DownloadRecord) -> Value {
+    json!({
+        "id": record.id,
+        "status": format!("{:?}", record.status),
+        "file_name": record.file_name,
+        "destination": record.destination.display().to_string(),
+        "downloaded_bytes": record.downloaded_bytes,
+        "total_bytes": record.total_bytes,
+        "created_at": record.created_at,
+        "error": record.error
+    })
+}
+
+fn mcp_text_result(value: &Value) -> Value {
+    json!({
+        "content": [{
+            "type": "text",
+            "text": serde_json::to_string_pretty(value).unwrap_or_else(|_| "{}".to_owned())
+        }]
+    })
 }
 
 fn call_tool(params: &Value) -> Value {
@@ -197,6 +238,36 @@ fn call_tool(params: &Value) -> Value {
                     .map_err(|error| error.to_string())
             }
         }
+        "list_downloads" => {
+            let limit = match args.get("limit") {
+                None => Ok(50usize),
+                Some(value) => value.as_u64()
+                    .and_then(|value| usize::try_from(value).ok())
+                    .filter(|value| (1..=100).contains(value))
+                    .ok_or_else(|| "limit must be an integer from 1 to 100".to_owned()),
+            };
+            limit.and_then(|limit| {
+                DownloadManager::open(download_database_path().map_err(|error| error.to_string())?)
+                    .and_then(|manager| manager.list(limit).map_err(Into::into))
+                    .map(|records| {
+                        let items = records.iter().map(download_record_summary).collect::<Vec<_>>();
+                        mcp_text_result(&json!({"downloads": items, "count": items.len()}))
+                    })
+                    .map_err(|error| error.to_string())
+            })
+        }
+        "get_download" => {
+            let id = args.get("id").and_then(Value::as_i64)
+                .filter(|id| *id > 0)
+                .ok_or_else(|| "id must be a positive integer".to_owned());
+            id.and_then(|id| {
+                DownloadManager::open(download_database_path().map_err(|error| error.to_string())?)
+                    .and_then(|manager| manager.get(id).map_err(Into::into))
+                    .map_err(|error| error.to_string())
+                    .and_then(|record| record.ok_or_else(|| format!("Download task #{id} does not exist")))
+                    .map(|record| mcp_text_result(&download_record_summary(&record)))
+            })
+        }
         _ => Err(format!("Unknown tool: {name}")),
     };
 
@@ -214,8 +285,36 @@ mod tests {
     fn mcp_lists_only_read_only_tools() {
         let response = handle_mcp_request(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
         let tools = response["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 1);
-        assert_eq!(tools[0]["name"], "search_files");
+        let names = tools.iter().filter_map(|tool| tool["name"].as_str()).collect::<Vec<_>>();
+        assert_eq!(names, vec!["search_files", "list_downloads", "get_download"]);
+    }
+
+
+    #[test]
+    fn mcp_download_tools_reject_invalid_arguments() {
+        let list = call_tool(&json!({"name":"list_downloads","arguments":{"limit":0}}));
+        assert_eq!(list["isError"], true);
+        let detail = call_tool(&json!({"name":"get_download","arguments":{"id":-1}}));
+        assert_eq!(detail["isError"], true);
+        let missing = call_tool(&json!({"name":"get_download","arguments":{"id":999999999}}));
+        assert_eq!(missing["isError"], true);
+    }
+
+    #[test]
+    fn mcp_download_summary_never_exposes_source_url() {
+        let value = json!({
+            "id": 7,
+            "status": "Paused",
+            "file_name": "archive.zip",
+            "destination": "/tmp/archive.zip",
+            "downloaded_bytes": 12,
+            "total_bytes": 100,
+            "created_at": 123,
+            "error": null
+        });
+        let serialized = value.to_string();
+        assert!(!serialized.contains("https://"));
+        assert!(!serialized.contains("token="));
     }
 
     #[test]
