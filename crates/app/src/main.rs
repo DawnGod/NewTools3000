@@ -4085,7 +4085,11 @@ impl Render for RootView {
                                                                 .child(div().id(format!("clipboard-group-filter-{group_id}")).px_2().py_1().rounded_md().bg(panel_border).child(label.clone())
                                                                     .on_click(cx.listener(move |this, _, _, cx| { this.clipboard_group_filter = Some(Some(group_id)); cx.notify(); })))
                                                                 .child(div().id(format!("clipboard-group-rename-{group_id}")).px_2().py_1().rounded_md().bg(panel_border).child("重命名")
-                                                                    .on_click(cx.listener(move |this, _, _, cx| { this.begin_clipboard_group_rename(group_id, &label); cx.notify(); })))
+                                                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                                                        this.begin_clipboard_group_rename(group_id, &label);
+                                                                        window.focus(&this.annotation_text_focus, cx);
+                                                                        cx.notify();
+                                                                    })))
                                                                 .child(div().id(format!("clipboard-group-delete-{group_id}")).px_2().py_1().rounded_md().bg(panel_border).child("×")
                                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                                         this.run_clipboard_action(ClipboardAction::DeleteGroup(group_id));
