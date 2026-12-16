@@ -6,8 +6,8 @@
 |---|---|---|
 | Windows | x86_64 | 便携 ZIP，包含桌面程序、CLI 和 MNN 动态运行时 |
 | Linux | x86_64 | TAR.GZ，包含桌面程序和 CLI |
-| macOS | Apple Silicon（arm64） | ZIP，包含 .app 应用包和 CLI |
-| macOS | Intel（x86_64） | ZIP，包含 .app 应用包和 CLI |
+| macOS 15 | Apple Silicon（arm64） | ZIP，包含 .app 应用包和 CLI |
+| macOS 15 | Intel（x86_64） | ZIP，包含 .app 应用包和 CLI |
 
 ## 发布步骤
 
@@ -23,4 +23,4 @@
 - Windows 发布包包含经过 SHA-256 校验的 MNN DLL；其他平台使用各自目标平台的 OCR 运行时依赖。
 - macOS 产物目前是未签名、未公证的应用包。首次运行可能受到 Gatekeeper 提示；正式公开分发前应配置 Developer ID 签名和公证。
 - Linux 包是可执行文件归档，不是 DEB/RPM；目标系统仍需安装 GPUI/图形栈所需的系统共享库。
-- 本工作流构建 x86_64 Windows、x86_64 Linux、macOS arm64 与 x86_64；不代表已完成各发行版/桌面环境的实机兼容性验收。
+- 本工作流使用 GitHub Actions macOS 15 ARM64 与 macOS 15 Intel runner，构建 x86_64 Windows、x86_64 Linux、macOS arm64 与 x86_64；不代表已完成各发行版/桌面环境的实机兼容性验收。
