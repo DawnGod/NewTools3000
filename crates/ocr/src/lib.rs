@@ -114,6 +114,46 @@ mod model_file_tests {
     }
 
     #[test]
+    fn appends_crop_results_without_mutating_order_or_source_dimensions() {
+        let mut original = OcrDocument {
+            image_width: 100,
+            image_height: 80,
+            regions: vec![OcrTextRegion {
+                order: 0,
+                text: "first".into(),
+                confidence: 0.9,
+                bounds: ImageRect { x: 1, y: 1, width: 10, height: 5 },
+            }],
+        };
+        let additional = OcrDocument {
+            image_width: 100,
+            image_height: 80,
+            regions: vec![
+                OcrTextRegion {
+                    order: 0,
+                    text: "second".into(),
+                    confidence: 0.8,
+                    bounds: ImageRect { x: 20, y: 1, width: 10, height: 5 },
+                },
+                OcrTextRegion {
+                    order: 1,
+                    text: "third".into(),
+                    confidence: 0.7,
+                    bounds: ImageRect { x: 40, y: 1, width: 10, height: 5 },
+                },
+            ],
+        };
+        assert_eq!(original.append_document(additional).unwrap(), 1);
+        assert_eq!(original.plain_text(), "first\\nsecond\\nthird");
+        assert_eq!(original.regions.iter().map(|region| region.order).collect::<Vec<_>>(), vec![0, 1, 2]);
+
+        let before = original.clone();
+        let mismatch = OcrDocument { image_width: 99, ..before.clone() };
+        assert!(original.append_document(mismatch).is_err());
+        assert_eq!(original, before);
+    }
+
+    #[test]
     fn text_edit_rejects_document_limit_overflow_without_mutating_original() {
         let mut regions = Vec::with_capacity(257);
         for order in 0..255 {
@@ -270,6 +310,26 @@ impl OcrDocument {
         let removed = self.regions.remove(index);
         for (order, region) in self.regions.iter_mut().enumerate() { region.order = order; }
         Ok(removed)
+    }
+
+    /// Append results from another crop of the same source image.
+    /// Incoming coordinates must refer to the same original image.
+    pub fn append_document(&mut self, mut additional: OcrDocument) -> Result<usize> {
+        self.validate()?;
+        additional.validate()?;
+        ensure!(
+            self.image_width == additional.image_width && self.image_height == additional.image_height,
+            "OCR documents refer to different source image dimensions"
+        );
+        let start = self.regions.len();
+        let mut candidate = self.clone();
+        for mut region in additional.regions.drain(..) {
+            region.order = candidate.regions.len();
+            candidate.regions.push(region);
+        }
+        candidate.validate().context("appended OCR document is invalid")?;
+        *self = candidate;
+        Ok(start)
     }
 
     /// Combine the current, possibly edited region text in display order.
