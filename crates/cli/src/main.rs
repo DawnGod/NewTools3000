@@ -433,6 +433,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ocr_cli_requires_the_evaluate_subcommand_and_arguments() {
+        assert!(run_ocr(Vec::new()).is_err());
+        assert!(run_ocr(vec!["unknown".to_owned()]).is_err());
+        assert!(run_ocr(vec!["evaluate".to_owned(), "models".to_owned()]).is_err());
+        assert!(run_ocr(vec![
+            "evaluate".to_owned(),
+            "models".to_owned(),
+            "dataset.json".to_owned(),
+            "report.json".to_owned(),
+            "unexpected".to_owned(),
+        ]).is_err());
+    }
+
+    #[test]
     fn mcp_rejects_invalid_json_rpc_envelopes() {
         for request in [
             json!(null),
