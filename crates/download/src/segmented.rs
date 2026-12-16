@@ -55,7 +55,22 @@ impl DownloadManager {
                 // Do not mutate segment state before the single-stream path
                 // successfully claims the task. Existing chunks are inert in
                 // this mode and can be safely reconsidered by a later probe.
-                return self.run(id, cancelled, progress);
+                let result=self.run(id,cancelled,progress);
+                if let Ok(record)=&result {
+                    if record.status==DownloadStatus::Completed {
+                        cleanup_segment_files(record);
+                        if let Ok(connection)=self.connection() {
+                            let exists:bool=connection.query_row(
+                                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='download_segment_meta')",
+                                [],|row|row.get(0),
+                            ).unwrap_or(false);
+                            if exists {
+                                let _=connection.execute("DELETE FROM download_segment_meta WHERE download_id=?1",[id]);
+                            }
+                        }
+                    }
+                }
+                return result;
             }
         };
 
