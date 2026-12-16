@@ -190,6 +190,11 @@ impl DownloadManager {
         )?;
 
         for record in records {
+            // Another manager may be actively writing this task's merge
+            // staging file. Never clean artifacts owned by a live lease.
+            if record.status == DownloadStatus::Downloading {
+                continue;
+            }
             let partial = partial_path(&record);
             // A .merge file is never a recovery source; merge writes are staged
             // there and the durable previous partial is held separately.
