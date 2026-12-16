@@ -16,3 +16,5 @@ serde_json.workspace = true
 newtools-search = { path = "../search" }
 newtools-download = { path = "../download" }
 dirs = "6"
+
+newtools-ocr = { path = "../ocr" }
