@@ -519,10 +519,27 @@ pub fn spawn_download_with_speed_limit(
     id: i64,
     speed_limit_bytes_per_sec: Option<u64>,
 ) -> TaskHandle {
+    spawn_download_with_options_and_speed_limit(
+        runtime,
+        manager,
+        id,
+        SegmentDownloadOptions::default(),
+        speed_limit_bytes_per_sec,
+    )
+}
+
+/// Spawn a download with explicit per-task range parallelism and a shared bandwidth cap.
+pub fn spawn_download_with_options_and_speed_limit(
+    runtime: &CoreRuntime,
+    manager: DownloadManager,
+    id: i64,
+    options: SegmentDownloadOptions,
+    speed_limit_bytes_per_sec: Option<u64>,
+) -> TaskHandle {
     runtime.spawn("http-download", move |context| {
         let result = manager.set_global_speed_limit(speed_limit_bytes_per_sec).and_then(|_| manager.run_segmented(
             id,
-            SegmentDownloadOptions::default(),
+            options,
             || context.is_cancelled(),
             |progress| {
                 let fraction = progress.fraction().unwrap_or(0.0);

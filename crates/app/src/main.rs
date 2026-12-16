@@ -6,7 +6,7 @@ use gpui_platform::application;
 use newtools_capture::annotation::{Annotation, AnnotationCanvasTransform, AnnotationDocument, AnnotationEditor, AnnotationTool, TextAlignment, TextEmphasis, TextFontFamily};
 use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, stitch_vertical_capture_files, DesktopPoint, DesktopSelectionSession, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
 use newtools_clipboard::{ClipboardCaptureOptions, ClipboardEntry, ClipboardGroup, ClipboardStore, get_clipboard_text, set_clipboard_text, watch_clipboard_with_options_and_callback};
-use newtools_download::{DownloadManager, DownloadRecord, DownloadStatus, spawn_download_with_speed_limit};
+use newtools_download::{DownloadManager, DownloadRecord, DownloadStatus, SegmentDownloadOptions, spawn_download_with_options_and_speed_limit};
 use newtools_ocr::{OcrDocument, OcrModelBundleManifest, OcrModelFiles, OcrTask, PP_OCR_V6_SMALL_MODEL_ID, PP_OCR_V6_SMALL_MODEL_VERSION, download_and_install_model_bundle_with_manager, spawn_ocr_file, spawn_ocr_region_file};
 use newtools_input::{RuleSet, RuleStore, TemplateContext, TextRule, TriggerEnd, TriggerMode, render_template};
 use newtools_input::platform::SystemInputAdapter;
@@ -68,7 +68,7 @@ impl AppPage {
             Self::Capture => "支持主显示器全屏、坐标区域、多显示器拖拽选区、窗口截图和手动滚动长截图；标注编辑器支持五种绘图工具、文字输入法输入、文字对象编辑/移动/复制/删除/图层管理、字体预设、字间距、对齐、颜色、字号、换行宽度、撤销/重做和后台导出；跨平台指针路由仍需实机验收。",
             Self::Ocr => "使用本地 PP-OCRv6 small 模型识别最近截图；支持后台进度/取消、逐条或全部复制、TXT/JSON 导出，以及对单个文本区域裁剪后重新识别。图片和文本不会上传。",
             Self::Input => "管理文本扩展规则与手动模板。支持应用范围、规则校验、搜索与变量模板；Windows 支持 UI Automation 自动缩写展开和快捷键模板；macOS、Linux X11 支持全局快捷键模板插入；Linux Wayland 通过 XDG Global Shortcuts Portal 注册全局快捷键。macOS/Linux 自动缩写展开因缺少可靠 IME 组合态信号而保持关闭。",
-            Self::Downloads => "管理 HTTP/HTTPS 下载任务：持久化队列、断点续传、后台进度、暂停恢复与文件安全保护；并发调度和限速仍在完善。",
+            Self::Downloads => "管理 HTTP/HTTPS 下载任务：持久化队列、多连接分段、动态分块调度、断点续传、全局限速与安全文件命名。",
             Self::Settings => "修改应用偏好并立即保存到 Core 配置存储。",
         }
     }
@@ -2783,7 +2783,14 @@ impl RootView {
         };
         let speed_limit = (self.config.download_speed_limit_kib > 0)
             .then_some(self.config.download_speed_limit_kib as u64 * 1024);
-        let task = spawn_download_with_speed_limit(&self.runtime, manager, id, speed_limit);
+        let connections = match self.config.download_connections { 2 | 4 | 8 | 16 => self.config.download_connections as usize, _ => 4 };
+        let task = spawn_download_with_options_and_speed_limit(
+            &self.runtime,
+            manager,
+            id,
+            SegmentDownloadOptions { connections },
+            speed_limit,
+        );
         self.download_tasks.retain(|(_, task)| !task.is_finished());
         self.download_tasks.push((id, task));
         self.download_status = format!("已启动下载任务 #{id}");
@@ -3868,7 +3875,7 @@ impl Render for RootView {
                                 content.child(
                                     div().mt_4().p_5().rounded_lg().bg(panel).border_1().border_color(panel_border).gap_3()
                                         .child("HTTP / HTTPS 下载")
-                                        .child("将下载链接复制到剪贴板，然后添加到本地队列。任务记录会持久化；暂停或程序异常退出后可继续下载。")
+                                        .child(format!("将下载链接复制到剪贴板，然后添加到本地队列。每个任务使用 {} 路连接动态领取下载分块；任务记录会持久化，暂停或程序异常退出后可继续下载。", self.config.download_connections))
                                         .child(format!("{} · 共 {} 个任务", self.download_status, self.download_records.len()))
                                         .child(div().flex().gap_2().flex_wrap()
                                             .child(div().id("download-add-from-clipboard").px_3().py_2().rounded_md().bg(accent).child("从剪贴板添加链接")
@@ -4179,6 +4186,16 @@ impl Render for RootView {
                                             };
                                         }))
                                         .child(div().text_xs().text_color(muted).child("限速是所有并发下载任务共享的总带宽上限，运行中的任务也会同步生效。"))
+                                        .child(format!("单任务连接数：{} 路", self.config.download_connections))
+                                        .child(self.setting_button("切换单任务连接数（2 / 4 / 8 / 16 路）".to_owned(), "setting-download-connections", cx, |config| {
+                                            config.download_connections = match config.download_connections {
+                                                2 => 4,
+                                                4 => 8,
+                                                8 => 16,
+                                                _ => 2,
+                                            };
+                                        }))
+                                        .child(div().text_xs().text_color(muted).child("连接数决定单个下载任务的并行分块 worker 数；分块数会多于 worker，空闲 worker 自动领取后续分块。连接数越多不代表突破全局限速。"))
                                         .child(format!("系统级输入功能：{}", if self.config.input_expansion_enabled { "开启" } else { "关闭" }))
                                         .child(div().id("toggle-input-expansion").px_3().py_2().rounded_md().bg(accent)
                                             .child(if self.config.input_expansion_enabled { "关闭系统输入功能" } else { "启用系统输入功能" })

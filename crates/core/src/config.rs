@@ -29,6 +29,8 @@ pub struct AppConfig {
     pub input_expansion_enabled: bool,
     /// Aggregate bandwidth cap shared by concurrent downloads, in KiB/s; zero means unlimited.
     pub download_speed_limit_kib: u32,
+    /// Number of parallel HTTP range workers per download (2, 4, 8, or 16).
+    pub download_connections: u32,
     pub language: String,
 }
 
@@ -47,6 +49,7 @@ impl Default for AppConfig {
             clipboard_template_variable_enabled: false,
             input_expansion_enabled: false,
             download_speed_limit_kib: 0,
+            download_connections: 4,
             language: "system".to_owned(),
         }
     }
@@ -129,6 +132,7 @@ mod tests {
         assert!(!config.clipboard_capture_files_enabled);
         assert!(!config.input_expansion_enabled);
         assert_eq!(config.download_speed_limit_kib, 0);
+        assert_eq!(config.download_connections, 4);
     }
 
     #[test]
@@ -144,11 +148,12 @@ mod tests {
     fn config_round_trips() {
         let dir = tempfile::tempdir().unwrap();
         let store = ConfigStore::in_directory(dir.path());
-        let config = AppConfig { launch_at_login: true, clipboard_template_variable_enabled: true, clipboard_capture_rich_text_enabled: true, clipboard_capture_images_enabled: true, clipboard_capture_files_enabled: true, input_expansion_enabled: true, download_speed_limit_kib: 2048, language: "zh-CN".into(), ..Default::default() };
+        let config = AppConfig { launch_at_login: true, clipboard_template_variable_enabled: true, clipboard_capture_rich_text_enabled: true, clipboard_capture_images_enabled: true, clipboard_capture_files_enabled: true, input_expansion_enabled: true, download_speed_limit_kib: 2048, download_connections: 8, language: "zh-CN".into(), ..Default::default() };
         store.save(&config).unwrap();
         assert!(store.load().unwrap().launch_at_login);
         assert_eq!(store.load().unwrap().language, "zh-CN");
         assert_eq!(store.load().unwrap().download_speed_limit_kib, 2048);
+        assert_eq!(store.load().unwrap().download_connections, 8);
         assert!(store.load().unwrap().clipboard_template_variable_enabled);
         assert!(store.load().unwrap().clipboard_capture_rich_text_enabled);
         assert!(store.load().unwrap().clipboard_capture_images_enabled);
