@@ -80,6 +80,11 @@ impl DownloadManager {
                     last_sample_bytes = current;
                     last_sample_at = now;
                     let eta_seconds = (speed > 0).then(|| probe.total.saturating_sub(current).div_ceil(speed));
+                    let _ = self.connection().and_then(|connection| {
+                        connection.execute("UPDATE downloads SET downloaded_bytes=?1,total_bytes=?2 WHERE id=?3 AND status='downloading'",
+                            params![current.min(i64::MAX as u64) as i64,probe.total.min(i64::MAX as u64) as i64,id])?;
+                        Ok(())
+                    });
                     progress(DownloadProgress { downloaded_bytes: current, total_bytes: Some(probe.total), speed_bytes_per_sec: speed,
                         eta_seconds });
                 }
