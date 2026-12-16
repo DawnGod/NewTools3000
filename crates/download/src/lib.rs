@@ -920,8 +920,8 @@ mod tests {
 
     #[test]
     fn destination_keys_normalize_unicode_equivalent_names() {
-        let composed = Path::new("/downloads/caf\\u{00e9}.zip");
-        let decomposed = Path::new("/downloads/cafe\\u{0301}.zip");
+        let composed = Path::new("/downloads/café.zip");
+        let decomposed = Path::new("/downloads/café.zip");
         assert_eq!(destination_key(composed), destination_key(decomposed));
         assert_eq!(
             destination_key(Path::new("/downloads/Ａrchive.zip")),
