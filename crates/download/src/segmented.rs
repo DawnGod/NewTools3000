@@ -322,8 +322,7 @@ fn chunk_layout(total: u64) -> (usize, u64) {
     const TARGET_CHUNK_BYTES: u64 = 8 * 1024 * 1024;
     const MAX_CHUNKS: usize = 8192;
     let desired = (total.div_ceil(TARGET_CHUNK_BYTES).min(MAX_CHUNKS as u64) as usize)
-        .max(16)
-        .min(MAX_CHUNKS);
+        .clamp(16, MAX_CHUNKS);
     // Never create empty ranges: for very small resources the chunk count
     // cannot exceed the number of bytes in the resource.
     let target_count = desired.min(usize::try_from(total).unwrap_or(usize::MAX)).max(1);
@@ -364,6 +363,13 @@ fn merge_segments(whole:&Path,count:usize,total:u64)->Result<()>{
     if whole.exists(){fs::remove_file(whole)?;}
     fs::rename(temp,whole)?;
     Ok(())
+}
+
+
+pub(super) fn cleanup_segment_files(record: &DownloadRecord) {
+    let whole=partial_path(record);
+    remove_segment_files(&whole);
+    let _=fs::remove_file(whole.with_extension("merge"));
 }
 
 #[cfg(test)]
@@ -577,10 +583,4 @@ mod tests {
         assert!(manager.run_segmented(task.id,SegmentDownloadOptions{connections:1},||false, |_|{}).is_err());
         assert!(manager.run_segmented(task.id,SegmentDownloadOptions{connections:17},||false, |_|{}).is_err());
     }
-}
-
-pub(super) fn cleanup_segment_files(record: &DownloadRecord) {
-    let whole=partial_path(record);
-    remove_segment_files(&whole);
-    let _=fs::remove_file(whole.with_extension("merge"));
 }
