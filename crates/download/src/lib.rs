@@ -644,6 +644,28 @@ impl DownloadManager {
         Ok(())
     }
 
+    pub(super) fn with_worker_lease<T>(
+        &self,
+        id: i64,
+        generation: i64,
+        operation: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let now = unix_time_seconds()?;
+        let valid: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM downloads WHERE id=?1 AND status='downloading' AND lease_generation=?2 AND lease_until>=?3)",
+            params![id, generation, now],
+            |row| row.get(0),
+        )?;
+        ensure!(valid, "Download task ownership was lost before filesystem commit");
+        let value = operation()?;
+        transaction.commit()?;
+        Ok(value)
+    }
+
     fn set_worker_state(&self, id: i64, generation: i64, status: DownloadStatus, bytes: u64, total: Option<u64>, error: Option<String>) -> Result<()> {
         let changed = self.connection()?.execute(
             "UPDATE downloads SET status=?1,downloaded_bytes=?2,total_bytes=?3,error=?4,
