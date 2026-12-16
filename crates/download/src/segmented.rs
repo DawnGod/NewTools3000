@@ -177,7 +177,15 @@ impl DownloadManager {
             let mut last_bytes = self.segment_bytes(id).unwrap_or(0);
             let mut last_sample_bytes = last_bytes;
             let mut last_sample_at = Instant::now();
+            let mut last_lease_renewal = Instant::now();
             while finished_workers < worker_count {
+                if last_lease_renewal.elapsed() >= Duration::from_secs(30) {
+                    if let Err(error) = self.renew_download_lease(id) {
+                        if first_error.is_none() { first_error = Some(error); }
+                        stop.store(true, Ordering::Release);
+                    }
+                    last_lease_renewal = Instant::now();
+                }
                 if cancelled() {
                     cancellation_requested = true;
                     stop.store(true, Ordering::Release);
