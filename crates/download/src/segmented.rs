@@ -353,12 +353,12 @@ mod tests {
             loop {
                 let mut line=String::new();
                 if reader.read_line(&mut line).unwrap()==0 {break;}
-                if line=="\\r\\n" {break;}
+                if line=="\r\n" {break;}
                 request.push_str(&line);
             }
             assert!(request.to_ascii_lowercase().contains("range: bytes=0-9"));
             let stream=reader.get_mut();
-            write!(stream,"HTTP/1.1 206 Partial Content\\r\\nContent-Length: 10\\r\\nContent-Range: bytes 0-9/10\\r\\nETag: \\"v1\\"\\r\\nConnection: close\\r\\n\\r\\n").unwrap();
+            write!(stream,"HTTP/1.1 206 Partial Content\r\nContent-Length: 10\r\nContent-Range: bytes 0-9/10\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n").unwrap();
             stream.write_all(b"0123456789").unwrap();
         });
         let dir=tempfile::tempdir().unwrap();
@@ -367,7 +367,7 @@ mod tests {
         let manager=DownloadManager::open(dir.path().join("downloads.db")).unwrap();
         let stop=AtomicBool::new(false);
         let size=manager.download_segment(&format!("http://{address}/file"),&path,
-            SegmentRange{start:0,end:9,total:10},Some(("etag","\\"v1\\"")),&stop).unwrap();
+            SegmentRange{start:0,end:9,total:10},Some(("etag","\"v1\"")),&stop).unwrap();
         server.join().unwrap();
         assert_eq!(size,10);
         assert_eq!(fs::read(path).unwrap(),b"0123456789");
