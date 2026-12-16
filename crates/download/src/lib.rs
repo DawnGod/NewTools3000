@@ -675,7 +675,13 @@ fn safe_file_name(value: &str) -> String {
         .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
         .collect();
     let trimmed = filtered.trim().trim_matches('.');
-    let mut cleaned: String = trimmed.chars().take(180).collect();
+    let mut cleaned = String::with_capacity(trimmed.len().min(180));
+    for character in trimmed.chars() {
+        if cleaned.len() + character.len_utf8() > 180 {
+            break;
+        }
+        cleaned.push(character);
+    }
     cleaned = cleaned.trim_end_matches(|c| c == '.' || c == ' ').to_owned();
     if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
         return "download".to_owned();
@@ -883,6 +889,14 @@ mod tests {
         let safe = safe_file_name(&name);
         assert!(safe.len() <= 180);
         assert!(!safe.ends_with('.') && !safe.ends_with(' '));
+    }
+
+    #[test]
+    fn unicode_filename_truncation_respects_filesystem_byte_limits() {
+        let safe = safe_file_name(&"界".repeat(100));
+        assert!(safe.len() <= 180);
+        assert!(safe.chars().count() <= 60);
+        assert!(safe.chars().all(|character| character == '界'));
     }
 
     #[test]
