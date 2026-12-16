@@ -6,7 +6,7 @@ use std::{fs::{self, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}, syn
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use newtools_core::{CoreRuntime, TaskHandle};
 use reqwest::blocking::Client;
-use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, RANGE};
+use reqwest::header::{CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, RANGE};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -243,8 +243,11 @@ impl DownloadManager {
         mut cancelled: impl FnMut() -> bool,
         mut progress: impl FnMut(DownloadProgress),
     ) -> Result<DownloadRecord> {
-        let record = self.get(id)?.ok_or_else(|| anyhow!("Download task not found"))?;
+        let mut record = self.get(id)?.ok_or_else(|| anyhow!("Download task not found"))?;
         ensure!(matches!(record.status, DownloadStatus::Queued | DownloadStatus::Paused | DownloadStatus::Failed), "Download task is not runnable");
+        if record.downloaded_bytes == 0 {
+            self.refresh_remote_filename(&mut record)?;
+        }
         let partial = partial_path(&record);
         let existing = if partial.is_file() { fs::metadata(&partial)?.len() } else { 0 };
         if let Some(limit) = max_bytes {
@@ -269,6 +272,27 @@ impl DownloadManager {
             }
         }
         self.get(id)?.ok_or_else(|| anyhow!("Download disappeared after transfer"))
+    }
+
+    fn refresh_remote_filename(&self, record: &mut DownloadRecord) -> Result<()> {
+        let head = self.client.head(&record.url).send();
+        let response = match head {
+            Ok(response) if response.status().is_success() => Some(response),
+            _ => self.client.get(&record.url).header(RANGE, "bytes=0-0").send().ok(),
+        };
+        let Some(response) = response else { return Ok(()); };
+        let Some(header) = response.headers().get(CONTENT_DISPOSITION).and_then(|v| v.to_str().ok()) else { return Ok(()); };
+        let Some(name) = content_disposition_filename(header) else { return Ok(()); };
+        let file_name = safe_file_name(&name);
+        if file_name == record.file_name { return Ok(()); }
+        let connection = self.connection()?;
+        let directory = record.destination.parent().context("Download destination has no parent directory")?;
+        let destination = unique_destination(&connection, directory, &file_name)?;
+        connection.execute("UPDATE downloads SET file_name=?1,destination=?2 WHERE id=?3 AND downloaded_bytes=0",
+            params![file_name,destination.to_string_lossy(),record.id])?;
+        record.file_name = file_name;
+        record.destination = destination;
+        Ok(())
     }
 
     fn transfer(&self, record: &DownloadRecord, partial: &Path, existing: u64, max_bytes: Option<u64>, cancelled: &mut impl FnMut() -> bool, progress: &mut impl FnMut(DownloadProgress)) -> Result<Transfer> {
@@ -397,6 +421,57 @@ fn parse_content_range(value: &str) -> Result<(u64, u64, Option<u64>)> {
         Some(total)
     };
     Ok((start, end, total))
+}
+
+fn content_disposition_filename(value: &str) -> Option<String> {
+    let mut plain = None;
+    let mut extended = None;
+    for parameter in split_header_parameters(value).into_iter().skip(1) {
+        let (key, raw) = parameter.split_once('=')?;
+        let key = key.trim();
+        let raw = raw.trim().trim_matches('"');
+        if key.eq_ignore_ascii_case("filename*") {
+            let (_, encoded) = raw.split_once("''")?;
+            extended = percent_decode_header_value(encoded);
+        } else if key.eq_ignore_ascii_case("filename") {
+            plain = Some(raw.replace("\\\"", "\""));
+        }
+    }
+    extended.or(plain).filter(|name| !name.trim().is_empty())
+}
+
+fn split_header_parameters(value: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    let mut escaped = false;
+    for ch in value.chars() {
+        if escaped { current.push(ch); escaped = false; continue; }
+        if ch == '\\' && quoted { escaped = true; current.push(ch); continue; }
+        if ch == '"' { quoted = !quoted; current.push(ch); continue; }
+        if ch == ';' && !quoted { parts.push(std::mem::take(&mut current)); }
+        else { current.push(ch); }
+    }
+    parts.push(current);
+    parts
+}
+
+fn percent_decode_header_value(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let high = (*bytes.get(index + 1)? as char).to_digit(16)? as u8;
+            let low = (*bytes.get(index + 2)? as char).to_digit(16)? as u8;
+            decoded.push((high << 4) | low);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
 }
 
 fn safe_file_name(value: &str) -> String {
