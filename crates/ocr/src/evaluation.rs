@@ -246,7 +246,7 @@ fn levenshtein<T: Eq>(left: &[T], right: &[T]) -> usize {
     for (row, long_item) in longer.iter().enumerate() {
         current[0] = row + 1;
         for (column, short_item) in shorter.iter().enumerate() {
-            let substitution = previous[column] + usize::from(long_item != short_item);
+            let substitution = previous[column] + if long_item == short_item { 0 } else { 1 };
             current[column + 1] = (previous[column + 1] + 1).min(current[column] + 1).min(substitution);
         }
         std::mem::swap(&mut previous, &mut current);
