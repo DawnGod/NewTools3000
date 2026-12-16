@@ -240,7 +240,7 @@ mod tests {
                 loop {
                     let mut line=String::new();
                     if reader.read_line(&mut line).unwrap()==0 {break;}
-                    if line=="\\r\\n" {break;}
+                    if line=="\r\n" {break;}
                     request.push_str(&line);
                 }
                 let range=request.lines().find_map(|line| {
@@ -252,7 +252,7 @@ mod tests {
                 let end=end.parse::<usize>().unwrap();
                 let stream=reader.get_mut();
                 let chunk=&expected[start..=end];
-                write!(stream,"HTTP/1.1 206 Partial Content\\r\\nContent-Length: {}\\r\\nContent-Range: bytes {}-{}/{}\\r\\nETag: \\"v1\\"\\r\\nConnection: close\\r\\n\\r\\n",chunk.len(),start,end,expected.len()).unwrap();
+                write!(stream,"HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n",chunk.len(),start,end,expected.len()).unwrap();
                 stream.write_all(chunk).unwrap();
             }
         });
