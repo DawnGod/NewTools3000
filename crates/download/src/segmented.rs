@@ -366,17 +366,34 @@ fn validate_segment_content_length(headers:&reqwest::header::HeaderMap,remaining
 
 fn merge_segments(whole:&Path,count:usize,total:u64)->Result<()>{
     let temp=whole.with_extension("merge");
-    let mut output=OpenOptions::new().create(true).write(true).truncate(true).open(&temp)?;
-    let mut copied=0u64;
-    for index in 0..count{
-        let mut input=fs::File::open(segment_path(whole,index)).with_context(||format!("Missing segment {index}"))?;
-        copied+=std::io::copy(&mut input,&mut output)?;
-    }
-    output.flush()?;output.sync_all()?;
-    ensure!(copied==total,"Merged file size mismatch");
-    if whole.exists(){fs::remove_file(whole)?;}
-    fs::rename(temp,whole)?;
-    Ok(())
+    let backup=whole.with_extension("merge-backup");
+    let result=(||->Result<()>{
+        ensure!(!backup.exists(),"A previous merge backup exists; refusing to overwrite recovery data");
+        let mut output=OpenOptions::new().create(true).write(true).truncate(true).open(&temp)?;
+        let mut copied=0u64;
+        for index in 0..count{
+            let mut input=fs::File::open(segment_path(whole,index)).with_context(||format!("Missing segment {index}"))?;
+            copied=copied.checked_add(std::io::copy(&mut input,&mut output)?).context("Merged byte count overflow")?;
+        }
+        output.flush()?;output.sync_all()?;
+        ensure!(copied==total,"Merged file size mismatch");
+
+        // Preserve a pre-existing partial until the new merged file is ready.
+        // The backup also makes replacement work on platforms where rename
+        // cannot overwrite an existing destination.
+        let had_previous=whole.exists();
+        if had_previous { fs::rename(whole,&backup).context("Unable to preserve the previous partial download")?; }
+        if let Err(error)=fs::rename(&temp,whole) {
+            if had_previous {
+                fs::rename(&backup,whole).context("Merge failed and the previous partial could not be restored")?;
+            }
+            return Err(error).context("Unable to install merged download");
+        }
+        if had_previous { fs::remove_file(&backup).context("Merged file is ready, but the previous partial backup could not be removed")?; }
+        Ok(())
+    })();
+    if result.is_err() { let _=fs::remove_file(&temp); }
+    result
 }
 
 
@@ -389,6 +406,29 @@ pub(super) fn cleanup_segment_files(record: &DownloadRecord) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn merge_failure_removes_temp_and_preserves_previous_partial() {
+        let dir=tempfile::tempdir().unwrap();
+        let whole=dir.path().join("download.part");
+        fs::write(&whole,b"previous-partial").unwrap();
+        let result=merge_segments(&whole,1,10);
+        assert!(result.is_err());
+        assert_eq!(fs::read(&whole).unwrap(),b"previous-partial");
+        assert!(!whole.with_extension("merge").exists());
+    }
+
+    #[test]
+    fn merge_replaces_previous_partial_only_after_complete_copy() {
+        let dir=tempfile::tempdir().unwrap();
+        let whole=dir.path().join("download.part");
+        fs::write(&whole,b"old-partial").unwrap();
+        fs::write(segment_path(&whole,0),b"new-complete").unwrap();
+        merge_segments(&whole,1,12).unwrap();
+        assert_eq!(fs::read(&whole).unwrap(),b"new-complete");
+        assert!(!whole.with_extension("merge").exists());
+        assert!(!whole.with_extension("merge-backup").exists());
+    }
+
     #[test]
     fn chunk_layout_keeps_multiple_work_items_per_worker() {
         let (count, length) = chunk_layout(36);
