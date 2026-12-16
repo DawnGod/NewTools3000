@@ -173,7 +173,7 @@ impl DownloadManager {
             let wait={self.rate_limiter.lock().map_err(|_|anyhow!("Rate limiter unavailable"))?.reserve_delay(n,Instant::now())};
             let deadline=Instant::now()+wait;
             while Instant::now()<deadline {
-                if stop.load(Ordering::Acquire){return Ok(existing+file.metadata()?.len().saturating_sub(existing));}
+                if stop.load(Ordering::Acquire){file.flush()?;file.sync_all()?;return Ok(file.metadata()?.len());}
                 std::thread::sleep(deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(20)));
             }
             file.write_all(&buffer[..n])?;
@@ -200,6 +200,7 @@ fn merge_segments(whole:&Path,count:usize,total:u64)->Result<()>{
     }
     output.flush()?;output.sync_all()?;
     ensure!(copied==total,"Merged file size mismatch");
+    if whole.exists(){fs::remove_file(whole)?;}
     fs::rename(temp,whole)?;
     Ok(())
 }
