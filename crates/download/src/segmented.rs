@@ -573,6 +573,7 @@ pub(super) fn cleanup_segment_files(record: &DownloadRecord) {
     let whole=partial_path(record);
     remove_segment_files(&whole);
     let _=fs::remove_file(whole.with_extension("merge"));
+    let _=fs::remove_file(whole.with_extension("merge-backup"));
 }
 
 #[cfg(test)]
