@@ -135,6 +135,15 @@ struct McpSession {
 
 impl McpSession {
     fn handle(&mut self, request: Value) -> Value {
+        let valid_envelope = request.as_object().is_some_and(|object| {
+            object.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
+                && object.get("method").and_then(Value::as_str).is_some_and(|method| !method.is_empty())
+                && object.get("id").is_none_or(|id| id.is_string() || id.is_number())
+        });
+        if !valid_envelope {
+            return handle_mcp_request(request);
+        }
+
         let method = request.get("method").and_then(Value::as_str).unwrap_or_default();
         let has_id = request.get("id").is_some();
 
@@ -391,6 +400,15 @@ mod tests {
         ] {
             assert_eq!(handle_mcp_request(request)["error"]["code"], -32600);
         }
+    }
+
+    #[test]
+    fn mcp_session_preserves_invalid_request_errors_before_initialization() {
+        let mut session = McpSession::default();
+        let invalid = session.handle(json!({"jsonrpc":"1.0","id":1,"method":"tools/list"}));
+        assert_eq!(invalid["error"]["code"], -32600);
+        let malformed = session.handle(json!(null));
+        assert_eq!(malformed["error"]["code"], -32600);
     }
 
     #[test]
