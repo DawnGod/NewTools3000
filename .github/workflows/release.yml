@@ -38,13 +38,13 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            pkg-config cmake clang libclang-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev \
-            libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xinput-dev \
-            libxcb-randr0-dev libxcb-xkb-dev libxcb-icccm4-dev \
-            libxcb-image0-dev libxcb-keysyms1-dev libxcb-util-dev \
+          sudo apt-get install -y \\
+            pkg-config cmake clang libclang-dev \\
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \\
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev \\
+            libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xinput-dev \\
+            libxcb-randr0-dev libxcb-xkb-dev libxcb-icccm4-dev \\
+            libxcb-image0-dev libxcb-keysyms1-dev libxcb-util-dev \\
             libfontconfig1-dev libasound2-dev libvulkan-dev libssl-dev
 
       - name: Prepare MNN dynamic runtime
@@ -90,6 +90,19 @@ jobs:
           Copy-Item "LICENSE" $stage -ErrorAction SilentlyContinue
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/NewTools3000-windows-x64.zip" -Force
 
+      - name: Validate Windows package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $extract = Join-Path $env:RUNNER_TEMP "windows-package-check"
+          Expand-Archive -LiteralPath "dist/NewTools3000-windows-x64.zip" -DestinationPath $extract -Force
+          foreach ($name in @("NewTools3000.exe", "newtools3000-cli.exe", "MNN.dll", "README.md")) {
+            $path = Join-Path $extract $name
+            if (!(Test-Path $path -PathType Leaf)) { throw "Package is missing $name" }
+            if ((Get-Item $path).Length -eq 0) { throw "Package contains an empty $name" }
+          }
+
       - name: Package Linux archive
         if: runner.os == 'Linux'
         run: |
@@ -98,6 +111,18 @@ jobs:
           cp README.md dist/NewTools3000-linux-x64/
           cp LICENSE dist/NewTools3000-linux-x64/ 2>/dev/null || true
           tar -czf dist/NewTools3000-linux-x64.tar.gz -C dist NewTools3000-linux-x64
+
+      - name: Validate Linux package
+        if: runner.os == 'Linux'
+        run: |
+          archive="dist/NewTools3000-linux-x64.tar.gz"
+          tar -tzf "$archive" | grep -Fx "NewTools3000-linux-x64/NewTools3000"
+          tar -tzf "$archive" | grep -Fx "NewTools3000-linux-x64/newtools3000-cli"
+          tar -tzf "$archive" | grep -Fx "NewTools3000-linux-x64/README.md"
+          test -x "dist/NewTools3000-linux-x64/NewTools3000"
+          test -x "dist/NewTools3000-linux-x64/newtools3000-cli"
+          readelf -h "dist/NewTools3000-linux-x64/NewTools3000" | grep -q "Advanced Micro Devices X86-64"
+          readelf -h "dist/NewTools3000-linux-x64/newtools3000-cli" | grep -q "Advanced Micro Devices X86-64"
 
       - name: Package macOS app bundle and CLI
         if: runner.os == 'macOS'
@@ -127,6 +152,25 @@ jobs:
           </plist>
           PLIST
           ditto -c -k --sequesterRsrc --keepParent "$stage" "dist/NewTools3000-${{ matrix.asset }}.zip"
+
+      - name: Validate macOS package
+        if: runner.os == 'macOS'
+        run: |
+          app="dist/NewTools3000-${{ matrix.asset }}/NewTools3000.app"
+          executable="$app/Contents/MacOS/NewTools3000"
+          cli="dist/NewTools3000-${{ matrix.asset }}/newtools3000-cli"
+          plist="$app/Contents/Info.plist"
+          plutil -lint "$plist"
+          test -x "$executable"
+          test -x "$cli"
+          test -s "$executable"
+          test -s "$cli"
+          expected_arch="${{ matrix.asset == 'macos-arm64' && 'arm64' || 'x86_64' }}"
+          for binary in "$executable" "$cli"; do
+            architectures="$(lipo -archs "$binary")"
+            [[ " $architectures " == *" $expected_arch "* ]] || { echo "Expected $expected_arch in $binary, got: $architectures"; exit 1; }
+          done
+          unzip -t "dist/NewTools3000-${{ matrix.asset }}.zip"
 
       - name: Upload platform package
         uses: actions/upload-artifact@v4
