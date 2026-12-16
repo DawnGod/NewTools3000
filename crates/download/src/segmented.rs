@@ -29,8 +29,9 @@ impl DownloadManager {
         mut progress: impl FnMut(DownloadProgress),
     ) -> Result<DownloadRecord> {
         ensure!((2..=16).contains(&options.connections), "Segment connection count must be between 2 and 16");
-        let record = self.get(id)?.ok_or_else(|| anyhow!("Download task not found"))?;
+        let mut record = self.get(id)?.ok_or_else(|| anyhow!("Download task not found"))?;
         ensure!(matches!(record.status, DownloadStatus::Queued | DownloadStatus::Paused | DownloadStatus::Failed), "Download task is not runnable");
+        if record.downloaded_bytes == 0 { self.refresh_remote_filename(&mut record)?; }
         let probe = match self.probe_ranges(&record.url) {
             Ok(Some(probe)) if probe.total >= options.connections as u64 && probe.validator.is_some() => probe,
             _ => return self.run(id, cancelled, progress),
