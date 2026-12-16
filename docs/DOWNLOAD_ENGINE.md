@@ -6,7 +6,7 @@ The first engine increment supports ordinary HTTP and HTTPS file downloads. It i
 
 ## Data and lifecycle
 
-- Queue metadata is stored in a local SQLite database.
+- Queue metadata is stored in a local SQLite database. Running tasks hold a 120-second renewable lease; opening another manager only recovers `downloading` rows whose lease is absent or expired. Single-stream reads renew between bounded reads, and the segmented coordinator renews while workers run, preventing a second manager from treating an active transfer as a crashed task.
 - A task records its source URL, sanitized display filename, final destination, byte counters, status, and last error.
 - Download bytes are streamed to a task-specific hidden partial file in the destination directory.
 - Cancellation is checked before task claim, before and after HTTP probes, between response reads, during retry backoff, and throughout segmented merge/finalization. Workers are signaled together and joined before the task is marked paused; merge copying also polls cancellation between bounded buffer reads and discards its temporary output while preserving the prior partial. The partial files are flushed and synced, preserving received bytes. A currently blocked synchronous socket read cannot be interrupted by the cancellation flag; it is released when the configured HTTP request timeout expires (up to 60 seconds).
@@ -24,6 +24,7 @@ The first engine increment supports ordinary HTTP and HTTPS file downloads. It i
 - The caller chooses an existing destination directory; the engine does not write arbitrary paths supplied by the server.
 - Destination reservations compare Unicode NFKC-normalized, case-folded paths to avoid collisions across canonical/compatibility Unicode forms and common case-insensitive filesystems; exhausted unique-name candidates return an error rather than an unreserved fallback.
 - Segmented responses must match the requested `Content-Range`; a supplied `Content-Length` must be a valid unsigned integer equal to the remaining requested range. Streaming writes are capped at the requested range length even when the server uses chunked transfer encoding.
+- Startup artifact cleanup skips tasks with a live download lease, so a second manager cannot remove an active `.merge` staging file. Expired tasks are first returned to `paused`, after which interrupted merge staging can be discarded and the durable backup/partial recovery path remains available.
 - Segment merging is staged in a synced temporary file. A pre-existing partial is preserved through replacement, and a merge backup is recovered on the next attempt after an interrupted replacement. Merge or finalization failures leave the task paused with its partial data available for retry instead of leaving a stale `downloading` state.
 - The engine has no GUI dependency. `spawn_download` bridges execution to `CoreRuntime`, forwarding progress and cancellation through the shared task event stream. Callers own queue scheduling and concurrency.
 
