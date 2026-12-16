@@ -41,6 +41,34 @@ NewTools3000 的 OCR 默认使用本地 PP-OCRv6 small 模型。图片解码、�
 
 自动倾斜角度估计和透视矫正目前不作为已支持能力；不会把简单旋转选项描述成自动 deskew。后续是否增加自动倾斜校正，应先使用真实截图语料验证误判率和额外内存成本。
 
+## 可复现语料评估
+
+仓库提供离线评估 API（`newtools-ocr::evaluate_dataset`），用于在同一批自有图片上比较模型版本或预处理参数。它会加载一次模型并串行处理清单中的图片，输出每张图片的识别文本、区域数、平均置信度、耗时，以及汇总指标。
+
+数据集使用 JSON 清单，格式见 [OCR_EVALUATION_DATASET.example.json](OCR_EVALUATION_DATASET.example.json)。`image_path` 可使用相对清单文件的路径或绝对本地路径；图片仅从本机读取，不会上传。每个样本需提供唯一 ID 和人工校对的完整参考文本。建议把真实图片和个人/业务敏感文本保存在仓库之外，不要提交私人语料。
+
+核心指标：
+- **CER（字符错误率）**：按 Unicode 字符计算编辑距离 / 参考字符数，适合中、日、英混合文本比较。
+- **WER（词错误率）**：按空白分词计算编辑距离 / 参考词数；对没有空格分词的中文/日文仅作辅助参考，不应单独用于判断质量。
+- **Exact match**：整段识别文本与参考文本完全一致的样本比例。
+- **耗时**：单张图片的解码 + 推理耗时；模型初始化单独发生，不计入每张图片耗时。
+- **置信度**：模型输出区域分数的平均值，不等于准确率。
+  
+示例调用（应在后台工作线程或独立评估程序中执行，而不是 GPUI render 回调）：
+
+```rust
+use newtools_ocr::{evaluate_dataset, OcrModelFiles};
+
+let models = OcrModelFiles::pp_ocr_v6_small("path/to/model");
+let report = evaluate_dataset(&models, "path/to/dataset.json")?;
+std::fs::write(
+    "ocr-report.json",
+    serde_json::to_vec_pretty(&report)?,
+)?;
+```
+
+评估器限制每份清单最多 1,000 个样本、每条参考文本最多 32,768 个 Unicode 字符，并对编辑距离计算设置工作量上限。当前报告不测量峰值内存，也不自动选择最佳预处理参数；峰值内存仍需通过操作系统/平台工具在目标设备上单独采样。评估结果只代表提供的语料，不构成普遍准确率承诺。
+
 ## 验收建议
 
 使用固定的自有图片语料记录：
