@@ -117,6 +117,8 @@ struct RootView {
     clipboard_status: String,
     clipboard_search_active: bool,
     clipboard_search_previous_text_state: Option<AnnotationTextInputState>,
+    clipboard_group_rename: Option<i64>,
+    clipboard_group_rename_previous_text_state: Option<AnnotationTextInputState>,
     clipboard_database_path: Option<PathBuf>,
     download_manager: Option<DownloadManager>,
     download_records: Vec<DownloadRecord>,
@@ -660,7 +662,7 @@ impl Render for SelectionOverlay {
 }
 
 #[derive(Clone)]
-enum ClipboardAction { Copy(i64), Pin(i64, bool), Favorite(i64, bool), AssignGroup(i64, Option<i64>), DeleteGroup(i64), Delete(i64), ClearUnpinned, CreateGroup, MergeSelected(Vec<i64>) }
+enum ClipboardAction { Copy(i64), Pin(i64, bool), Favorite(i64, bool), AssignGroup(i64, Option<i64>), RenameGroup(i64, String), DeleteGroup(i64), Delete(i64), ClearUnpinned, CreateGroup, MergeSelected(Vec<i64>) }
 
 #[derive(Clone, Copy)]
 enum RegionAxis { X, Y, Width, Height }
@@ -2448,6 +2450,42 @@ impl RootView {
         self.action_tasks.push(task);
     }
 
+    fn begin_clipboard_group_rename(&mut self, group_id: i64, name: &str) {
+        if self.clipboard_search_active || self.input_json_editing || self.input_search_active || self.input_field_editing.is_some() {
+            self.clipboard_status = "请先关闭当前编辑状态，再重命名分组。".to_owned();
+            return;
+        }
+        self.clipboard_group_rename_previous_text_state = self.annotation_text_input.lock().ok().map(|state| state.clone());
+        if let Ok(mut state) = self.annotation_text_input.lock() {
+            state.text = name.to_owned();
+            let end = utf16_len(&state.text);
+            state.selection = 0..end;
+            state.selection_reversed = false;
+            state.marked_range = None;
+            end_text_mouse_selection(&mut state);
+        }
+        self.clipboard_group_rename = Some(group_id);
+        self.clipboard_status = "正在重命名分组".to_owned();
+    }
+
+    fn cancel_clipboard_group_rename(&mut self) {
+        self.clipboard_group_rename = None;
+        if let Some(previous) = self.clipboard_group_rename_previous_text_state.take() {
+            if let Ok(mut state) = self.annotation_text_input.lock() { *state = previous; }
+        }
+    }
+
+    fn save_clipboard_group_rename(&mut self) {
+        let Some(group_id) = self.clipboard_group_rename else { return; };
+        let name = self.annotation_text_input.lock().map(|state| state.text.trim().to_owned()).unwrap_or_default();
+        if name.is_empty() || name.chars().count() > 48 {
+            self.clipboard_status = "分组名称必须为 1 到 48 个字符。".to_owned();
+            return;
+        }
+        self.cancel_clipboard_group_rename();
+        self.run_clipboard_action(ClipboardAction::RenameGroup(group_id, name));
+    }
+
     fn run_clipboard_action(&mut self, action: ClipboardAction) {
         let Some(path) = self.clipboard_database_path.clone() else {
             self.clipboard_status = "剪贴板数据库路径不可用".to_owned();
@@ -2473,6 +2511,10 @@ impl RootView {
                     ClipboardAction::AssignGroup(id, group_id) => {
                         store.assign_group(id, group_id)?;
                         if group_id.is_some() { "已加入分组" } else { "已移出分组" }.to_owned()
+                    }
+                    ClipboardAction::RenameGroup(id, name) => {
+                        store.rename_group(id, &name)?;
+                        format!("分组已重命名为 {name}")
                     }
                     ClipboardAction::DeleteGroup(id) => {
                         store.delete_group(id)?;
@@ -4002,15 +4044,43 @@ impl Render for RootView {
                                                     .children(self.clipboard_groups.iter().map(|group| {
                                                         let group_id = group.id;
                                                         let label = group.name.clone();
-                                                        div().flex().gap_1()
-                                                            .child(div().id(format!("clipboard-group-filter-{group_id}")).px_2().py_1().rounded_md().bg(panel_border).child(label)
-                                                                .on_click(cx.listener(move |this, _, _, cx| { this.clipboard_group_filter = Some(Some(group_id)); cx.notify(); })))
-                                                            .child(div().id(format!("clipboard-group-delete-{group_id}")).px_2().py_1().rounded_md().bg(panel_border).child("×")
-                                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                                    this.run_clipboard_action(ClipboardAction::DeleteGroup(group_id));
-                                                                    if this.clipboard_group_filter == Some(Some(group_id)) { this.clipboard_group_filter = None; }
-                                                                    cx.notify();
-                                                                })))
+                                                        if self.clipboard_group_rename == Some(group_id) {
+                                                            let text = self.annotation_text_input.lock().map(|state| state.text.clone()).unwrap_or_default();
+                                                            div().flex().gap_1().items_center()
+                                                                .child(div().id(format!("clipboard-group-rename-input-{group_id}")).min_w(px(100.0)).px_2().py_1().rounded_md().bg(panel).border_1().border_color(accent)
+                                                                    .track_focus(&self.annotation_text_focus)
+                                                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                                                                        window.focus(&this.annotation_text_focus, cx);
+                                                                        if let Ok(mut state) = this.annotation_text_input.lock() {
+                                                                            let end = utf16_len(&state.text);
+                                                                            state.selection = end..end;
+                                                                            state.selection_reversed = false;
+                                                                        }
+                                                                    }))
+                                                                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| { this.annotation_text_key_down(event, cx); }))
+                                                                    .child(if text.is_empty() { "输入分组名称…" .to_owned() } else { text })
+                                                                    .child({
+                                                                        let bounds = self.annotation_text_input_bounds.clone();
+                                                                        canvas(move |rect, _, _| { *bounds.borrow_mut() = Some(rect); }, |_, _, _, _| {})
+                                                                            .absolute().top_0().left_0().size_full()
+                                                                    }))
+                                                                .child(div().id(format!("clipboard-group-rename-save-{group_id}")).px_2().py_1().rounded_md().bg(accent).child("保存")
+                                                                    .on_click(cx.listener(|this, _, _, cx| { this.save_clipboard_group_rename(); cx.notify(); })))
+                                                                .child(div().id(format!("clipboard-group-rename-cancel-{group_id}")).px_2().py_1().rounded_md().bg(panel_border).child("取消")
+                                                                    .on_click(cx.listener(|this, _, _, cx| { this.cancel_clipboard_group_rename(); cx.notify(); })))
+                                                        } else {
+                                                            div().flex().gap_1()
+                                                                .child(div().id(format!("clipboard-group-filter-{group_id}")).px_2().py_1().rounded_md().bg(panel_border).child(label.clone())
+                                                                    .on_click(cx.listener(move |this, _, _, cx| { this.clipboard_group_filter = Some(Some(group_id)); cx.notify(); })))
+                                                                .child(div().id(format!("clipboard-group-rename-{group_id}")).px_2().py_1().rounded_md().bg(panel_border).child("重命名")
+                                                                    .on_click(cx.listener(move |this, _, _, cx| { this.begin_clipboard_group_rename(group_id, &label); cx.notify(); })))
+                                                                .child(div().id(format!("clipboard-group-delete-{group_id}")).px_2().py_1().rounded_md().bg(panel_border).child("×")
+                                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                                        this.run_clipboard_action(ClipboardAction::DeleteGroup(group_id));
+                                                                        if this.clipboard_group_filter == Some(Some(group_id)) { this.clipboard_group_filter = None; }
+                                                                        cx.notify();
+                                                                    })))
+                                                        }
                                                     }))),
                                         )
                                         .when(self.clipboard_search_active, |container| {
@@ -4853,6 +4923,8 @@ fn main() {
                     clipboard_status,
                     clipboard_search_active: false,
                     clipboard_search_previous_text_state: None,
+                    clipboard_group_rename: None,
+                    clipboard_group_rename_previous_text_state: None,
                     clipboard_database_path,
                     download_manager,
                     download_records,
