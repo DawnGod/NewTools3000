@@ -367,7 +367,9 @@ fn remove_segment_files(whole: &Path) {
 }
 
 fn validate_segment_content_length(headers:&reqwest::header::HeaderMap,remaining:u64)->Result<()>{
-    let Some(value)=headers.get(CONTENT_LENGTH) else { return Ok(()); };
+    let mut values=headers.get_all(CONTENT_LENGTH).iter();
+    let Some(value)=values.next() else { return Ok(()); };
+    ensure!(values.next().is_none(),"Multiple segment Content-Length headers are not allowed");
     let text=value.to_str().context("Invalid segment Content-Length header encoding")?;
     let length=text.parse::<u64>().context("Invalid segment Content-Length header value")?;
     ensure!(length==remaining,"Segment Content-Length does not match the requested byte range");
@@ -439,6 +441,10 @@ mod tests {
         headers.insert(CONTENT_LENGTH,HeaderValue::from_static("not-a-number"));
         assert!(validate_segment_content_length(&headers,10).is_err());
         headers.insert(CONTENT_LENGTH,HeaderValue::from_static("-1"));
+        assert!(validate_segment_content_length(&headers,10).is_err());
+        headers.remove(CONTENT_LENGTH);
+        headers.append(CONTENT_LENGTH,HeaderValue::from_static("10"));
+        headers.append(CONTENT_LENGTH,HeaderValue::from_static("10"));
         assert!(validate_segment_content_length(&headers,10).is_err());
     }
 
