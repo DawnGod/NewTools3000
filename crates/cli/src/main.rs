@@ -29,7 +29,7 @@ fn main() -> Result<()> {
   download show <id>              Show one download record
   download run <id> [connections] Run or resume one download (2/4/8/16 connections)
   download remove <id> [--keep-partial] Remove a task; optionally keep partial data
-  ocr validate <dataset.json>                           Validate a local OCR dataset\n  ocr evaluate <model-dir> <dataset.json> [report.json]  Evaluate an offline OCR corpus\n  mcp                             Start the local stdio MCP server");
+  ocr validate <dataset.json>                           Validate a local OCR dataset\n  ocr evaluate <model-dir> <dataset.json> [report.json] [--options options.json]  Evaluate an offline OCR corpus\n  mcp                             Start the local stdio MCP server");
         }
     }
     Ok(())
@@ -118,14 +118,14 @@ fn run_ocr(args: Vec<String>) -> Result<()> {
                 println!("{}\t{}", sample.id, sample.image_path.display());
             }
         }
-        Some("evaluate") if (3..=4).contains(&args.len()) => {
-            let models = OcrModelFiles::pp_ocr_v6_small(&args[1]);
-            let options = OcrOptions::default();
-            let report = evaluate_dataset_with_options(&models, &args[2], &options)?;
+        Some("evaluate") if args.len() >= 3 => {
+            let (model_directory, dataset_path, report_path, options) = parse_ocr_evaluate_args(&args)?;
+            let models = OcrModelFiles::pp_ocr_v6_small(model_directory);
+            let report = evaluate_dataset_with_options(&models, dataset_path, &options)?;
             let output = serde_json::to_vec_pretty(&report)?;
-            if let Some(path) = args.get(3) {
-                write_new_report(path, &output)?;
-                println!("Wrote OCR evaluation report to {}", path);
+            if let Some(path) = report_path {
+                write_new_report(&path, &output)?;
+                println!("Wrote OCR evaluation report to {}", path.display());
             } else {
                 println!("{}", String::from_utf8(output)?);
             }
@@ -140,9 +140,47 @@ fn run_ocr(args: Vec<String>) -> Result<()> {
                 report.average_inference_ms
             );
         }
-        _ => bail!("Usage: newtools3000-cli ocr validate <dataset.json> | evaluate <model-directory> <dataset.json> [report.json]"),
+        _ => bail!("Usage: newtools3000-cli ocr validate <dataset.json> | evaluate <model-directory> <dataset.json> [report.json] [--options options.json]"),
     }
     Ok(())
+}
+
+fn parse_ocr_evaluate_args(
+    args: &[String],
+) -> Result<(PathBuf, PathBuf, Option<PathBuf>, OcrOptions)> {
+    if args.len() < 3 || args[0] != "evaluate" {
+        bail!("Expected: evaluate <model-directory> <dataset.json> [report.json] [--options options.json]");
+    }
+
+    let model_directory = PathBuf::from(&args[1]);
+    let dataset_path = PathBuf::from(&args[2]);
+    let mut report_path = None;
+    let mut options = OcrOptions::default();
+    let mut index = 3;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--options" => {
+                let path = args.get(index + 1).ok_or_else(|| anyhow::anyhow!("--options requires a JSON file path"))?;
+                let bytes = std::fs::read(path)
+                    .with_context(|| format!("failed to read OCR options file '{}'", path))?;
+                if bytes.len() > 1024 * 1024 {
+                    bail!("OCR options file exceeds 1 MiB");
+                }
+                options = serde_json::from_slice(&bytes)
+                    .with_context(|| format!("OCR options file '{}' is not valid options JSON", path))?;
+                options.validate().context("OCR options are invalid")?;
+                index += 2;
+            }
+            option if option.starts_with("--") => bail!("Unknown OCR evaluation option: {option}"),
+            path if report_path.is_none() => {
+                report_path = Some(PathBuf::from(path));
+                index += 1;
+            }
+            path => bail!("Unexpected OCR evaluation argument: {path}"),
+        }
+    }
+
+    Ok((model_directory, dataset_path, report_path, options))
 }
 
 /// Write a report without ever replacing an existing user file.
@@ -457,6 +495,31 @@ fn call_tool(params: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ocr_evaluation_arguments_support_optional_report_and_options() {
+        let args = vec![
+            "evaluate".to_owned(),
+            "models".to_owned(),
+            "dataset.json".to_owned(),
+            "report.json".to_owned(),
+        ];
+        let (model, dataset, report, options) = parse_ocr_evaluate_args(&args).unwrap();
+        assert_eq!(model, PathBuf::from("models"));
+        assert_eq!(dataset, PathBuf::from("dataset.json"));
+        assert_eq!(report, Some(PathBuf::from("report.json")));
+        assert_eq!(options, OcrOptions::default());
+    }
+
+    #[test]
+    fn ocr_evaluation_arguments_reject_unknown_or_missing_options() {
+        for args in [
+            vec!["evaluate".to_owned(), "models".to_owned(), "dataset.json".to_owned(), "--bad".to_owned()],
+            vec!["evaluate".to_owned(), "models".to_owned(), "dataset.json".to_owned(), "--options".to_owned()],
+        ] {
+            assert!(parse_ocr_evaluate_args(&args).is_err());
+        }
+    }
 
     #[test]
     fn ocr_report_writer_never_overwrites_existing_files() {
