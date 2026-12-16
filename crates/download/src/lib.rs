@@ -333,15 +333,13 @@ impl DownloadManager {
             let (range_start, range_end, range_total) = parse_content_range(content_range)?;
             ensure!(range_start == existing, "Server resumed at byte {range_start}, expected {existing}");
             let expected_length = range_end - range_start + 1;
-            if let Some(header_length) = response.headers().get(CONTENT_LENGTH)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.parse::<u64>().ok()) {
+            if let Some(header_length)=parse_content_length(response.headers())? {
                 ensure!(header_length == expected_length, "Partial response length does not match Content-Range");
             }
             ensure!(range_total.is_none_or(|total| range_end < total), "Content-Range exceeds the declared file size");
         }
         let offset = if append { existing } else { 0 };
-        let length = response.headers().get(CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+        let length = parse_content_length(response.headers())?;
         let total = if append {
             response.headers().get(CONTENT_RANGE).and_then(|value| value.to_str().ok())
                 .and_then(|value| parse_content_range(value).ok())
@@ -429,6 +427,15 @@ fn map_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadRecord> {
         downloaded_bytes: row.get::<_, i64>(5)?.max(0) as u64, total_bytes: total.map(|v| v.max(0) as u64),
         error: row.get(7)?, created_at: row.get(8)?,
     })
+}
+
+fn parse_content_length(headers:&reqwest::header::HeaderMap)->Result<Option<u64>>{
+    let mut values=headers.get_all(CONTENT_LENGTH).iter();
+    let Some(value)=values.next() else { return Ok(None); };
+    ensure!(values.next().is_none(),"Multiple Content-Length headers are not allowed");
+    let text=value.to_str().context("Invalid Content-Length header encoding")?;
+    let length=text.parse::<u64>().context("Invalid Content-Length header value")?;
+    Ok(Some(length))
 }
 
 fn parse_content_range(value: &str) -> Result<(u64, u64, Option<u64>)> {
@@ -746,6 +753,23 @@ mod tests {
         assert_eq!(content_disposition_filename("attachment; filename*=ISO-8859-1''caf%E9.txt").as_deref(), Some("café.txt"));
         assert_eq!(content_disposition_filename("attachment; filename=backup.txt; filename*=UTF-16''bad").as_deref(), Some("backup.txt"));
         assert_eq!(content_disposition_filename("attachment; filename=backup.txt; filename*=UTF-8''bad%ZZ").as_deref(), Some("backup.txt"));
+    }
+
+    #[test]
+    fn content_length_rejects_malformed_and_duplicate_headers() {
+        use reqwest::header::{HeaderMap,HeaderValue};
+        let mut headers=HeaderMap::new();
+        assert_eq!(parse_content_length(&headers).unwrap(),None);
+        headers.insert(CONTENT_LENGTH,HeaderValue::from_static("42"));
+        assert_eq!(parse_content_length(&headers).unwrap(),Some(42));
+        headers.insert(CONTENT_LENGTH,HeaderValue::from_static("four"));
+        assert!(parse_content_length(&headers).is_err());
+        headers.insert(CONTENT_LENGTH,HeaderValue::from_static("-1"));
+        assert!(parse_content_length(&headers).is_err());
+        headers.remove(CONTENT_LENGTH);
+        headers.append(CONTENT_LENGTH,HeaderValue::from_static("42"));
+        headers.append(CONTENT_LENGTH,HeaderValue::from_static("42"));
+        assert!(parse_content_length(&headers).is_err());
     }
 
     #[test]
