@@ -1142,6 +1142,24 @@ mod tests {
     }
 
     #[test]
+    fn strong_http_resume_validator_survives_manager_reopen() {
+        let temp=tempfile::tempdir().unwrap();
+        let output=temp.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let database=temp.path().join("downloads.db");
+        let manager=DownloadManager::open(&database).unwrap();
+        let task=manager.enqueue("https://example.com/file.bin",&output).unwrap();
+        manager.save_http_resume_validator(task.id,Some(123),Some(("etag","\"v1\""))).unwrap();
+        drop(manager);
+
+        let reopened=DownloadManager::open(&database).unwrap();
+        let validator=reopened.load_http_resume_validator(task.id).unwrap().unwrap();
+        assert_eq!(validator.total_bytes,Some(123));
+        assert_eq!(validator.name,"etag");
+        assert_eq!(validator.value,"\"v1\"");
+    }
+
+    #[test]
     fn deleting_task_with_kept_partial_removes_resume_metadata() {
         let temp=tempfile::tempdir().unwrap();
         let output=temp.path().join("out");
