@@ -102,10 +102,12 @@ jobs:
       - name: Package macOS app bundle and CLI
         if: runner.os == 'macOS'
         run: |
-          mkdir -p dist/NewTools3000.app/Contents/MacOS dist/NewTools3000.app/Contents/Resources
-          cp target/release/NewTools3000 dist/NewTools3000.app/Contents/MacOS/NewTools3000
-          cp target/release/newtools3000-cli dist/newtools3000-cli
-          cat > dist/NewTools3000.app/Contents/Info.plist <<'PLIST'
+          stage="dist/NewTools3000-${{ matrix.asset }}"
+          mkdir -p "$stage/NewTools3000.app/Contents/MacOS" "$stage/NewTools3000.app/Contents/Resources"
+          cp target/release/NewTools3000 "$stage/NewTools3000.app/Contents/MacOS/NewTools3000"
+          cp target/release/newtools3000-cli "$stage/newtools3000-cli"
+          cp README.md "$stage/"
+          cat > "$stage/NewTools3000.app/Contents/Info.plist" <<'PLIST'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -115,39 +117,19 @@ jobs:
             <key>CFBundleIdentifier</key><string>com.dawngod.newtools3000</string>
             <key>CFBundleExecutable</key><string>NewTools3000</string>
             <key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleVersion</key><string>${{ github.ref_name }}</string>
-            <key>CFBundleShortVersionString</key><string>${{ github.ref_name }}</string>
+            <key>CFBundleVersion</key><string>1</string>
+            <key>CFBundleShortVersionString</key><string>0.1.0</string>
             <key>LSMinimumSystemVersion</key><string>12.0</string>
           </dict>
           </plist>
           PLIST
-          cp README.md dist/
-          ditto -c -k --sequesterRsrc --keepParent dist/NewTools3000.app dist/NewTools3000-macos-app.zip
-          cd dist && zip -q NewTools3000-macos-arm64-cli.zip newtools3000-cli README.md
+          ditto -c -k --sequesterRsrc --keepParent "$stage" "dist/NewTools3000-${{ matrix.asset }}.zip"
 
       - name: Upload platform package
         uses: actions/upload-artifact@v4
         with:
           name: NewTools3000-${{ matrix.asset }}
           path: dist/NewTools3000-${{ matrix.asset }}.*
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload macOS app bundle
-        if: runner.os == 'macOS'
-        uses: actions/upload-artifact@v4
-        with:
-          name: NewTools3000-${{ matrix.asset }}-app
-          path: dist/NewTools3000-macos-app.zip
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload macOS CLI
-        if: runner.os == 'macOS'
-        uses: actions/upload-artifact@v4
-        with:
-          name: NewTools3000-${{ matrix.asset }}-cli
-          path: dist/NewTools3000-macos-${{ matrix.asset }}-cli.zip
           if-no-files-found: error
           retention-days: 14
 
