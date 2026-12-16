@@ -39,6 +39,7 @@ pub struct AppConfig {
     pub ocr_contrast: f32,
     pub ocr_upscale: f32,
     pub ocr_max_dimension: u32,
+    pub ocr_binarize_threshold: Option<u8>,
 }
 
 impl Default for AppConfig {
@@ -64,6 +65,7 @@ impl Default for AppConfig {
             ocr_contrast: 12.0,
             ocr_upscale: 1.0,
             ocr_max_dimension: 4096,
+            ocr_binarize_threshold: None,
         }
     }
 }
