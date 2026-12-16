@@ -1139,6 +1139,22 @@ mod tests {
     }
 
     #[test]
+    fn deleting_task_with_kept_partial_removes_resume_metadata() {
+        let temp=tempfile::tempdir().unwrap();
+        let output=temp.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let manager=DownloadManager::open(temp.path().join("downloads.db")).unwrap();
+        let task=manager.enqueue("https://example.com/file.bin",&output).unwrap();
+        let partial=partial_path(&task);
+        fs::write(&partial,b"partial").unwrap();
+        manager.save_http_resume_validator(task.id,Some(100),Some(("etag","\"v1\""))).unwrap();
+        manager.set_state(task.id,DownloadStatus::Paused,7,Some(100),None).unwrap();
+        assert!(manager.delete(task.id,false).unwrap());
+        assert!(partial.exists());
+        assert!(manager.load_http_resume_validator(task.id).unwrap().is_none());
+    }
+
+    #[test]
     fn deleting_completed_task_never_deletes_the_finished_file() {
         let temp = tempfile::tempdir().unwrap();
         let output = temp.path().join("out");
