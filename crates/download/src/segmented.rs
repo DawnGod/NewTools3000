@@ -350,7 +350,11 @@ impl DownloadManager {
                     file.sync_all()?;
                     return Ok(file.metadata()?.len());
                 }
-                Err(error)=>return Err(error.into()),
+                Err(error)=>{
+                    file.flush()?;
+                    file.sync_all()?;
+                    return Err(error.into());
+                },
             };
             if n==0{break;}
             let next_written = written.checked_add(n as u64).context("Segment byte count overflow")?;
