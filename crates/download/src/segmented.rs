@@ -1,7 +1,7 @@
 //! Parallel HTTP range downloader with durable per-segment partial files.
 use super::*;
 use reqwest::header::{ETAG, LAST_MODIFIED, IF_RANGE};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,14 +24,21 @@ impl DownloadManager {
     /// Servers without reliable byte-range support fall back to the existing
     /// single-stream implementation.
     pub fn run_segmented(
-        &self, id: i64, options: SegmentDownloadOptions,
+        &self,
+        id: i64,
+        options: SegmentDownloadOptions,
         mut cancelled: impl FnMut() -> bool,
         mut progress: impl FnMut(DownloadProgress),
     ) -> Result<DownloadRecord> {
         ensure!((2..=16).contains(&options.connections), "Segment connection count must be between 2 and 16");
         let mut record = self.get(id)?.ok_or_else(|| anyhow!("Download task not found"))?;
-        ensure!(matches!(record.status, DownloadStatus::Queued | DownloadStatus::Paused | DownloadStatus::Failed), "Download task is not runnable");
-        if record.downloaded_bytes == 0 { self.refresh_remote_filename(&mut record)?; }
+        ensure!(
+            matches!(record.status, DownloadStatus::Queued | DownloadStatus::Paused | DownloadStatus::Failed),
+            "Download task is not runnable"
+        );
+        if record.downloaded_bytes == 0 {
+            self.refresh_remote_filename(&mut record)?;
+        }
         let probe = match self.probe_ranges(&record.url) {
             Ok(Some(probe)) if probe.total >= options.connections as u64 && probe.validator.is_some() => probe,
             _ => {
@@ -39,64 +46,112 @@ impl DownloadManager {
                 if let Ok(connection) = self.connection() {
                     let exists: bool = connection.query_row(
                         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='download_segment_meta')",
-                        [], |row| row.get(0),
+                        [],
+                        |row| row.get(0),
                     )?;
-                    if exists { connection.execute("DELETE FROM download_segment_meta WHERE download_id=?1",[id])?; }
+                    if exists {
+                        connection.execute("DELETE FROM download_segment_meta WHERE download_id=?1", [id])?;
+                    }
                 }
                 return self.run(id, cancelled, progress);
-            },
+            }
         };
-        let segment_count = options.connections.min(probe.total as usize);
-        self.ensure_segment_metadata(id, &probe, segment_count)?;
+
+        // Keep several more durable chunks than workers. A fast worker can
+        // claim additional ranges while a slow worker is still transferring
+        // its current chunk, avoiding the fixed-segment tail bottleneck.
+        const TARGET_CHUNK_BYTES: u64 = 8 * 1024 * 1024;
+        const MAX_CHUNKS: usize = 8192;
+        let chunk_count = (probe.total.div_ceil(TARGET_CHUNK_BYTES) as usize)
+            .max(options.connections.saturating_mul(4))
+            .min(MAX_CHUNKS);
+        let chunk_len = probe.total.div_ceil(chunk_count as u64);
+        let worker_count = options.connections.min(chunk_count);
+        self.ensure_segment_metadata(id, &probe, chunk_count)?;
         let whole = partial_path(&record);
-        let segment_len = probe.total.div_ceil(segment_count as u64);
         self.claim_download(id, self.segment_bytes(id)?, Some(probe.total))?;
+
         let stop = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = mpsc::channel::<std::result::Result<(usize,u64),String>>();
+        let next_chunk = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = mpsc::channel::<std::result::Result<(), String>>();
         let mut first_error: Option<anyhow::Error> = None;
         std::thread::scope(|scope| {
             let mut handles = Vec::new();
-            for index in 0..segment_count {
-                let start = index as u64 * segment_len;
-                let end = (start + segment_len).min(probe.total) - 1;
-                let path = segment_path(&whole, index);
+            for _worker in 0..worker_count {
                 let tx = tx.clone();
                 let stop = stop.clone();
+                let next_chunk = next_chunk.clone();
                 let manager = self.clone();
                 let url = record.url.clone();
+                let whole = whole.clone();
                 let validator_name = probe.validator_name;
                 let validator = probe.validator.clone();
                 handles.push(scope.spawn(move || {
-                    let result = (|| {
-                        let mut last_error = None;
-                        for attempt in 0..3 {
-                            match manager.download_segment(&url, &path, SegmentRange { start, end, total: probe.total },
-                                validator_name.zip(validator.as_deref()), &stop) {
-                                Ok(bytes) => return Ok(bytes),
-                                Err(error) => {
-                                    last_error = Some(error);
-                                    if attempt < 2 && !stop.load(Ordering::Acquire) {
-                                        std::thread::sleep(Duration::from_millis(200 * (attempt + 1)));
-                                    } else { break; }
+                    let result = (|| -> Result<()> {
+                        loop {
+                            if stop.load(Ordering::Acquire) {
+                                break;
+                            }
+                            let index = next_chunk.fetch_add(1, Ordering::AcqRel);
+                            if index >= chunk_count {
+                                break;
+                            }
+                            let start = index as u64 * chunk_len;
+                            let end = (start + chunk_len).min(probe.total) - 1;
+                            let path = segment_path(&whole, index);
+                            let mut last_error = None;
+                            let mut completed = false;
+                            for attempt in 0..3 {
+                                match manager.download_segment(
+                                    &url,
+                                    &path,
+                                    SegmentRange { start, end, total: probe.total },
+                                    validator_name.zip(validator.as_deref()),
+                                    &stop,
+                                ) {
+                                    Ok(bytes) if bytes == end - start + 1 => {
+                                        completed = true;
+                                        break;
+                                    }
+                                    Ok(_) => {
+                                        last_error = Some(anyhow!("Chunk stopped before completion"));
+                                    }
+                                    Err(error) => last_error = Some(error),
+                                }
+                                if attempt < 2 && !stop.load(Ordering::Acquire) {
+                                    std::thread::sleep(Duration::from_millis(200 * (attempt + 1)));
+                                } else {
+                                    break;
                                 }
                             }
+                            if !completed {
+                                return Err(last_error.unwrap_or_else(|| anyhow!("Chunk stopped before completion")));
+                            }
                         }
-                        Err(last_error.unwrap_or_else(|| anyhow!("Segment stopped before completion")))
+                        Ok(())
                     })();
-                    let _ = tx.send(result.map(|bytes| (index, bytes)).map_err(|e| e.to_string()));
+                    let _ = tx.send(result.map_err(|error| error.to_string()));
                 }));
             }
             drop(tx);
-            let mut finished = 0usize;
+            let mut finished_workers = 0usize;
             let mut last_bytes = self.segment_bytes(id).unwrap_or(0);
             let mut last_sample_bytes = last_bytes;
             let mut last_sample_at = Instant::now();
-            while finished < segment_count {
-                if cancelled() { stop.store(true, Ordering::Release); }
+            while finished_workers < worker_count {
+                if cancelled() {
+                    stop.store(true, Ordering::Release);
+                }
                 match rx.recv_timeout(Duration::from_millis(40)) {
-                    Ok(Ok((_, _))) => finished += 1,
-                    Ok(Err(error)) => { if first_error.is_none() { first_error = Some(anyhow!(error)); } stop.store(true, Ordering::Release); finished += 1; },
-                    Err(mpsc::RecvTimeoutError::Timeout) => {},
+                    Ok(Ok(())) => finished_workers += 1,
+                    Ok(Err(error)) => {
+                        if first_error.is_none() {
+                            first_error = Some(anyhow!(error));
+                        }
+                        stop.store(true, Ordering::Release);
+                        finished_workers += 1;
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
                 let current = self.segment_bytes(id).unwrap_or(last_bytes);
@@ -109,16 +164,31 @@ impl DownloadManager {
                     last_sample_at = now;
                     let eta_seconds = (speed > 0).then(|| probe.total.saturating_sub(current).div_ceil(speed));
                     let _ = self.connection().and_then(|connection| {
-                        connection.execute("UPDATE downloads SET downloaded_bytes=?1,total_bytes=?2 WHERE id=?3 AND status='downloading'",
-                            params![current.min(i64::MAX as u64) as i64,probe.total.min(i64::MAX as u64) as i64,id])?;
+                        connection.execute(
+                            "UPDATE downloads SET downloaded_bytes=?1,total_bytes=?2 WHERE id=?3 AND status='downloading'",
+                            params![
+                                current.min(i64::MAX as u64) as i64,
+                                probe.total.min(i64::MAX as u64) as i64,
+                                id
+                            ],
+                        )?;
                         Ok(())
                     });
-                    progress(DownloadProgress { downloaded_bytes: current, total_bytes: Some(probe.total), speed_bytes_per_sec: speed,
-                        eta_seconds });
+                    progress(DownloadProgress {
+                        downloaded_bytes: current,
+                        total_bytes: Some(probe.total),
+                        speed_bytes_per_sec: speed,
+                        eta_seconds,
+                    });
                 }
             }
-            for handle in handles { if handle.join().is_err() && first_error.is_none() { first_error = Some(anyhow!("Segment worker panicked")); } }
+            for handle in handles {
+                if handle.join().is_err() && first_error.is_none() {
+                    first_error = Some(anyhow!("Segment worker panicked"));
+                }
+            }
         });
+
         let downloaded = self.segment_bytes(id)?;
         if cancelled() {
             self.set_state(id, DownloadStatus::Paused, downloaded, Some(probe.total), None)?;
@@ -129,12 +199,26 @@ impl DownloadManager {
             return Err(error);
         }
         ensure!(downloaded == probe.total, "Segmented download is incomplete");
-        merge_segments(&whole, segment_count, probe.total)?;
-        if record.destination.exists() { self.set_state(id, DownloadStatus::Failed, probe.total, Some(probe.total), Some("Destination already exists".into()))?; bail!("Destination already exists; refusing to overwrite"); }
+        merge_segments(&whole, chunk_count, probe.total)?;
+        if record.destination.exists() {
+            self.set_state(
+                id,
+                DownloadStatus::Failed,
+                probe.total,
+                Some(probe.total),
+                Some("Destination already exists".into()),
+            )?;
+            bail!("Destination already exists; refusing to overwrite");
+        }
         fs::rename(&whole, &record.destination)?;
-        for index in 0..segment_count { let _ = fs::remove_file(segment_path(&whole,index)); }
+        remove_segment_files(&whole);
         self.set_state(id, DownloadStatus::Completed, probe.total, Some(probe.total), None)?;
-        progress(DownloadProgress { downloaded_bytes: probe.total, total_bytes: Some(probe.total), speed_bytes_per_sec: 0, eta_seconds: Some(0) });
+        progress(DownloadProgress {
+            downloaded_bytes: probe.total,
+            total_bytes: Some(probe.total),
+            speed_bytes_per_sec: 0,
+            eta_seconds: Some(0),
+        });
         self.get(id)?.ok_or_else(|| anyhow!("Download disappeared after transfer"))
     }
 
@@ -162,7 +246,7 @@ impl DownloadManager {
         if old.as_ref()!=Some(&current) {
             let record=self.get(id)?.ok_or_else(||anyhow!("Download task not found"))?;
             let whole=partial_path(&record);
-            for index in 0..16 { let _=fs::remove_file(segment_path(&whole,index)); }
+            remove_segment_files(&whole);
             conn.execute("INSERT INTO download_segment_meta(download_id,total_bytes,segment_count,validator_name,validator_value) VALUES (?1,?2,?3,?4,?5) ON CONFLICT(download_id) DO UPDATE SET total_bytes=excluded.total_bytes,segment_count=excluded.segment_count,validator_name=excluded.validator_name,validator_value=excluded.validator_value",
                 params![id,probe.total as i64,count as i64,current.2,current.3])?;
         }
@@ -224,7 +308,19 @@ impl DownloadManager {
 }
 
 fn segment_path(whole:&Path,index:usize)->PathBuf{
-    whole.with_file_name(format!("{}.segment-{index:02}",whole.file_name().and_then(|v|v.to_str()).unwrap_or("download")))
+    whole.with_file_name(format!("{}.segment-{index:05}",whole.file_name().and_then(|v|v.to_str()).unwrap_or("download")))
+}
+
+fn remove_segment_files(whole: &Path) {
+    let Some(parent) = whole.parent() else { return; };
+    let prefix = format!("{}.segment-", whole.file_name().and_then(|name| name.to_str()).unwrap_or("download"));
+    if let Ok(entries) = fs::read_dir(parent) {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
 }
 
 fn merge_segments(whole:&Path,count:usize,total:u64)->Result<()>{
@@ -249,7 +345,7 @@ mod tests {
     fn segmented_file_names_are_stable_and_distinct() {
         let base=Path::new("/tmp/.newtools-download-42.part");
         assert_ne!(segment_path(base,0),segment_path(base,1));
-        assert!(segment_path(base,3).to_string_lossy().ends_with("part.segment-03"));
+        assert!(segment_path(base,3).to_string_lossy().ends_with("part.segment-00003"));
     }
     #[test]
     fn merge_requires_every_byte_and_preserves_segment_order() {
@@ -271,7 +367,7 @@ mod tests {
         let address=listener.local_addr().unwrap();
         let expected=body.clone();
         let server=std::thread::spawn(move || {
-            for _ in 0..5 {
+            for _ in 0..17 {
                 let (stream,_)=listener.accept().unwrap();
                 let mut reader=BufReader::new(stream);
                 let mut request=String::new();
@@ -283,7 +379,7 @@ mod tests {
                 }
                 let range=request.lines().find_map(|line| {
                     let (name,value)=line.split_once(':')?;
-                    name.eq_ignore_ascii_case("range").then(||value.trim().strip_prefix("bytes=")?.to_owned())
+                    name.eq_ignore_ascii_case("range").then(|| value.trim().strip_prefix("bytes=").map(str::to_owned)).flatten()
                 }).unwrap();
                 let (start,end)=range.split_once('-').unwrap();
                 let start=start.parse::<usize>().unwrap();
@@ -403,6 +499,6 @@ mod tests {
 
 pub(super) fn cleanup_segment_files(record: &DownloadRecord) {
     let whole=partial_path(record);
-    for index in 0..16 { let _=fs::remove_file(segment_path(&whole,index)); }
+    remove_segment_files(&whole);
     let _=fs::remove_file(whole.with_extension("merge"));
 }
