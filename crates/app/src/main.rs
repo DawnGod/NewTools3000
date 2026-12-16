@@ -201,6 +201,12 @@ fn selection_image_rect(start: (u32, u32), end: (u32, u32)) -> ImageRect {
     }
 }
 
+fn is_supported_ocr_image_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| matches!(extension.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg"))
+}
+
 #[derive(Clone, Default)]
 struct AnnotationTextInputState {
     text: String,
@@ -1916,10 +1922,7 @@ impl RootView {
             self.ocr_status = "已取消选择图片。".to_owned();
             return;
         };
-        let supported = path.extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| matches!(extension.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg"));
-        if !supported {
+        if !is_supported_ocr_image_path(&path) {
             self.ocr_status = "目前仅支持 PNG 和 JPEG 图片。".to_owned();
             return;
         }
@@ -5526,5 +5529,16 @@ mod ocr_selection_tests {
             selection_image_rect((5, 5), (5, 5)),
             ImageRect { x: 5, y: 5, width: 1, height: 1 }
         );
+    }
+
+    #[test]
+    fn ocr_image_picker_accepts_png_and_jpeg_extensions_case_insensitively() {
+        use std::path::Path;
+        for path in ["sample.png", "sample.PNG", "sample.jpg", "sample.JPEG"] {
+            assert!(is_supported_ocr_image_path(Path::new(path)));
+        }
+        for path in ["sample.webp", "sample.gif", "sample", "sample.png.exe"] {
+            assert!(!is_supported_ocr_image_path(Path::new(path)));
+        }
     }
 }

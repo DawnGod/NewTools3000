@@ -69,7 +69,7 @@
 ## 实施顺序
 
 1. **进行中**：已在 workspace 加入固定版本 `ocr-rs = 2.4.1`；Windows MSVC CI 已通过 MNN 动态库链接、workspace 测试、Clippy、Release 构建、DLL 暂存和 Artifact 上传。上游静态 MNN 包与项目 CRT 不匹配，因此不使用忽略链接器检查的方式规避。
-2. **核心适配已提交**：`newtools-ocr` 提供 PP-OCRv6 small 文件路径与存在性检查、结果领域类型、边界框裁剪和 CoreRuntime 后台识别任务。GPUI 已接入最近截图识别、后台进度与取消、结果文本/置信度/源图像像素边界框列表、复制与导出；支持对已有文本框重识别，也支持在原图预览中任意拖拽框选并把新识别结果追加到当前列表。结果支持单条编辑/删除、批量选择/复制/删除和上移/下移排序。
+2. **核心适配已提交**：`newtools-ocr` 提供 PP-OCRv6 small 文件路径与存在性检查、结果领域类型、边界框裁剪和 CoreRuntime 后台识别任务。GPUI 已接入最近截图识别和从磁盘导入 PNG/JPEG 图片识别、后台进度与取消、结果文本/置信度/源图像像素边界框列表、复制与导出；支持对已有文本框重识别，也支持在原图预览中任意拖拽框选并把新识别结果追加到当前列表。结果支持单条编辑/删除、批量选择/复制/删除和上移/下移排序。
 3. **模型安装核心已提交**：版本化清单、HTTPS 来源校验、大小限制、SHA-256 流式校验、暂存目录、原子目录安装、取消清理和已安装模型复核均有实现与测试；OCR 安装流程现已通过共享下载管理器排队、下载、显示总体进度，并在安装后清理临时下载记录和文件。共享下载引擎也已增加 HTTPS 重定向降级保护及对应测试。
 4. **模型交付已完成**：PP-OCRv6 small 三份资源均有固定 URL、SHA-256 和许可来源；清单可直接导入，权重大小缺省时按 SHA-256 与硬上限校验。
 5. 用自有中英日截图样本建立可复现验收集，评估准确率、延迟、峰值内存、竖排/小字号/低对比度场景。
@@ -136,3 +136,8 @@ The PP-OCRv6 small MNN weight digests are pinned to RapidOCR v3.10.0's official 
 
 
 The checked-in importable manifest is `docs/PP_OCRV6_SMALL_MANIFEST.json`. A unit test parses and validates this exact file, including the pinned detection/recognition digests and dictionary byte length. Third-party notices and the applicable Apache-2.0 license texts are collected under `third_party/licenses/`.
+
+
+## Importing an image for text extraction
+
+The OCR page accepts an image captured by the application or selected from disk. The file picker currently advertises PNG and JPEG; the extension check is case-insensitive and the file must exist as a non-empty regular file. Image decoding and inference remain in the OCR worker, not the GPUI render path. Selecting a new source image clears the previous result document and any active region-selection state before recognition starts.
