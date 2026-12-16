@@ -532,6 +532,24 @@ mod tests {
     }
 
     #[test]
+    fn connection_setting_changes_preserve_existing_chunk_width_and_progress() {
+        let dir=tempfile::tempdir().unwrap();
+        let output=dir.path().join("output");
+        fs::create_dir(&output).unwrap();
+        let manager=DownloadManager::open(dir.path().join("downloads.db")).unwrap();
+        let task=manager.enqueue("https://example.test/archive.bin",&output).unwrap();
+        let probe=Probe{total:36,validator_name:Some("etag"),validator:Some("\\"v1\\"".to_owned())};
+        let (original_count,original_len)=manager.ensure_segment_metadata(task.id,&probe,8).unwrap();
+        assert_eq!((original_count,original_len),(8,5));
+        fs::write(segment_path(&partial_path(&task),0),b"abc").unwrap();
+
+        // A later run may choose a different preferred count after settings change.
+        let (resumed_count,resumed_len)=manager.ensure_segment_metadata(task.id,&probe,12).unwrap();
+        assert_eq!((resumed_count,resumed_len),(8,5));
+        assert_eq!(manager.segment_bytes(task.id).unwrap(),3);
+    }
+
+    #[test]
     fn changed_resource_validator_discards_old_segments() {
         let dir=tempfile::tempdir().unwrap();
         let output=dir.path().join("out");
