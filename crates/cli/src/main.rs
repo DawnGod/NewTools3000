@@ -196,7 +196,7 @@ fn download_record_summary(record: &newtools_download::DownloadRecord) -> Value 
         "downloaded_bytes": record.downloaded_bytes,
         "total_bytes": record.total_bytes,
         "created_at": record.created_at,
-        "error": record.error
+        "has_error": record.error.is_some()
     })
 }
 
@@ -308,13 +308,14 @@ mod tests {
             status: DownloadStatus::Paused,
             downloaded_bytes: 12,
             total_bytes: Some(100),
-            error: None,
+            error: Some("request failed for https://example.invalid/private?token=secret".to_owned()),
             created_at: 123,
         };
         let serialized = download_record_summary(&record).to_string();
         assert!(!serialized.contains("https://"));
         assert!(!serialized.contains("token=secret"));
         assert!(serialized.contains("archive.zip"));
+        assert!(serialized.contains("has_error"));
     }
 
     #[test]
