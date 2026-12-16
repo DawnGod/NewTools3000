@@ -160,6 +160,9 @@ impl McpSession {
         }
 
         if method == "notifications/initialized" {
+            if has_id {
+                return handle_mcp_request(request);
+            }
             if self.initialize_accepted {
                 self.initialized = true;
             }
@@ -198,6 +201,13 @@ fn handle_mcp_request(request: Value) -> Value {
     }
     let method = object.get("method").and_then(Value::as_str).unwrap_or_default();
     let params = object.get("params").cloned().unwrap_or(Value::Null);
+
+    if matches!(method, "notifications/initialized" | "notifications/cancelled") && id.is_some() {
+        return json!({
+            "jsonrpc":"2.0","id":id.unwrap_or(Value::Null),
+            "error":{"code":-32600,"message":"Invalid Request: notifications must not include an id"}
+        });
+    }
 
     if method == "initialize" {
         let valid = params.as_object().is_some_and(|value| {
@@ -561,6 +571,14 @@ mod tests {
         assert!(!serialized.contains("token=secret"));
         assert!(serialized.contains("archive.zip"));
         assert!(serialized.contains("has_error"));
+    }
+
+    #[test]
+    fn mcp_notifications_must_not_include_request_ids() {
+        let response = handle_mcp_request(json!({
+            "jsonrpc":"2.0","id":1,"method":"notifications/initialized"
+        }));
+        assert_eq!(response["error"]["code"], -32600);
     }
 
     #[test]
