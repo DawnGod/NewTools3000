@@ -110,9 +110,10 @@ impl DownloadManager {
              CREATE INDEX IF NOT EXISTS idx_downloads_recent ON downloads(created_at DESC,id DESC);"
         )?;
         manager.connection()?.execute(
-            "UPDATE downloads SET status='paused', error='Interrupted by application shutdown' WHERE status='downloading'",
+            "UPDATE downloads SET status='paused', error=CASE WHEN error='Finalizing download' THEN error ELSE 'Interrupted by application shutdown' END WHERE status='downloading'",
             [],
         )?;
+        manager.recover_finalized_downloads()?;
         Ok(manager)
     }
 
@@ -120,6 +121,52 @@ impl DownloadManager {
         let connection = Connection::open(&self.database_path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
         Ok(connection)
+    }
+
+    fn recover_finalized_downloads(&self) -> Result<()> {
+        let ids = {
+            let connection = self.connection()?;
+            let mut statement = connection.prepare(
+                "SELECT id FROM downloads WHERE status='paused' AND error='Finalizing download'"
+            )?;
+            let rows = statement.query_map([], |row| row.get::<_,i64>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for id in ids {
+            let Some(record)=self.get(id)? else { continue; };
+            let partial=partial_path(&record);
+            let destination_metadata=fs::metadata(&record.destination).ok();
+            let expected=record.total_bytes;
+            let destination_matches=expected.is_some_and(|total|
+                record.downloaded_bytes==total
+                    && destination_metadata.as_ref().is_some_and(|metadata|metadata.len()==total)
+            );
+            let partial_matches=if partial.exists() {
+                files_equal(&partial,&record.destination).unwrap_or(false)
+            } else { true };
+            if destination_matches && partial_matches {
+                self.set_state(id,DownloadStatus::Completed,record.downloaded_bytes,expected,None)?;
+                if partial.exists() { let _=fs::remove_file(&partial); }
+                segmented::cleanup_segment_files(&record);
+            } else if destination_metadata.is_some() {
+                self.set_state(
+                    id,
+                    DownloadStatus::Failed,
+                    record.downloaded_bytes,
+                    expected,
+                    Some("Destination exists but does not match the interrupted finalization; partial data was retained".into()),
+                )?;
+            } else {
+                self.set_state(
+                    id,
+                    DownloadStatus::Paused,
+                    record.downloaded_bytes,
+                    expected,
+                    Some("Interrupted before finalization; partial data is available to resume".into()),
+                )?;
+            }
+        }
+        Ok(())
     }
 
     pub fn enqueue(&self, url: &str, directory: impl AsRef<Path>) -> Result<DownloadRecord> {
@@ -272,7 +319,12 @@ impl DownloadManager {
                     self.set_state(id, DownloadStatus::Failed, bytes, total, Some("Destination already exists; refusing to overwrite".into()))?;
                     bail!("Destination already exists; refusing to overwrite");
                 }
-                fs::rename(&partial, &record.destination).with_context(|| format!("Unable to finalize {}", record.destination.display()))?;
+                self.set_state(id,DownloadStatus::Downloading,bytes,total,Some("Finalizing download".into()))?;
+                if let Err(error)=finalize_partial_without_overwrite(&partial,&record.destination) {
+                    let status=if error.kind()==std::io::ErrorKind::AlreadyExists { DownloadStatus::Failed } else { DownloadStatus::Paused };
+                    let _=self.set_state(id,status,bytes,total,Some(error.to_string()));
+                    return Err(error).with_context(||format!("Unable to finalize {}",record.destination.display()));
+                }
                 self.set_state(id, DownloadStatus::Completed, bytes, total, None)?;
             }
             Err(error) => {
@@ -568,6 +620,41 @@ fn unique_destination(connection: &Connection, directory: &Path, file_name: &str
         }
     }
     bail!("Unable to reserve a unique download destination after 10,000 attempts")
+}
+
+fn files_equal(left:&Path,right:&Path)->std::io::Result<bool>{
+    let mut left=fs::File::open(left)?;
+    let mut right=fs::File::open(right)?;
+    let mut left_buffer=vec![0u8;BUFFER_SIZE];
+    let mut right_buffer=vec![0u8;BUFFER_SIZE];
+    loop {
+        let left_count=left.read(&mut left_buffer)?;
+        let right_count=right.read(&mut right_buffer)?;
+        if left_count!=right_count || left_buffer[..left_count]!=right_buffer[..right_count] {
+            return Ok(false);
+        }
+        if left_count==0 { return Ok(true); }
+    }
+}
+
+fn finalize_partial_without_overwrite(partial:&Path,destination:&Path)->std::io::Result<()>{
+    match fs::hard_link(partial,destination) {
+        Ok(()) => fs::remove_file(partial),
+        Err(error) if error.kind()==std::io::ErrorKind::AlreadyExists => Err(error),
+        Err(_) => {
+            let mut input=fs::File::open(partial)?;
+            let mut output=OpenOptions::new().write(true).create_new(true).open(destination)?;
+            if let Err(error)=std::io::copy(&mut input,&mut output) {
+                drop(output);
+                let _=fs::remove_file(destination);
+                return Err(error);
+            }
+            output.flush()?;
+            output.sync_all()?;
+            drop(output);
+            fs::remove_file(partial)
+        }
+    }
 }
 
 fn partial_path(record: &DownloadRecord) -> PathBuf {
