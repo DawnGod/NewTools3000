@@ -579,6 +579,34 @@ mod tests {
     }
 
     #[test]
+    fn caps_chunked_segment_body_when_content_length_is_absent() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let address=listener.local_addr().unwrap();
+        let server=std::thread::spawn(move || {
+            let (stream,_)=listener.accept().unwrap();
+            let mut reader=BufReader::new(stream);
+            loop {
+                let mut line=String::new();
+                if reader.read_line(&mut line).unwrap()==0 || line=="\r\n" { break; }
+            }
+            let stream=reader.get_mut();
+            write!(stream,"HTTP/1.1 206 Partial Content\r\nTransfer-Encoding: chunked\r\nContent-Range: bytes 0-9/10\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n").unwrap();
+            write!(stream,"a\r\n0123456789\r\na\r\nabcdefghij\r\n0\r\n\r\n").unwrap();
+        });
+        let dir=tempfile::tempdir().unwrap();
+        let path=dir.path().join("chunked-oversized.part");
+        let manager=DownloadManager::open(dir.path().join("downloads.db")).unwrap();
+        let stop=AtomicBool::new(false);
+        let result=manager.download_segment(&format!("http://{address}/file"),&path,
+            SegmentRange{start:0,end:9,total:10},Some(("etag","\"v1\"")),&stop);
+        server.join().unwrap();
+        assert!(result.is_err());
+        assert_eq!(fs::read(path).unwrap(),b"0123456789");
+    }
+
+    #[test]
     fn connection_setting_changes_preserve_existing_chunk_width_and_progress() {
         let dir=tempfile::tempdir().unwrap();
         let output=dir.path().join("output");
