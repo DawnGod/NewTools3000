@@ -10,6 +10,19 @@ permissions:
   contents: read
 
 jobs:
+  workflow-lint:
+    name: Validate GitHub Actions workflows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Install actionlint
+        run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+      - name: Lint workflow definitions
+        run: "$(go env GOPATH)/bin/actionlint" .github/workflows/*.yml
+
   platform-check:
     strategy:
       fail-fast: false
