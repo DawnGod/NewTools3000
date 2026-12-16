@@ -28,7 +28,7 @@ The first engine increment supports ordinary HTTP and HTTPS file downloads. It i
 
 Implemented in the first increment: persistent task records, queue insertion/listing/deletion, single-task streaming, resumable partial files, progress callbacks, cancellation, failure recording, and safe destination naming.
 
-The GPUI page supports adding a URL copied to the clipboard, choosing a destination folder, listing tasks, starting/resuming, pausing, deleting task records, configuring per-task connection count, and showing desktop notifications for completed or failed downloads when system notifications are enabled. The CLI also exposes add/list/run commands.
+The GPUI page supports adding a URL copied to the clipboard, choosing a destination folder, listing tasks, starting/resuming, pausing, deleting tasks, configuring per-task connection count, configuring the concurrent task limit, and showing desktop notifications for completed or failed downloads when system notifications are enabled. Deleting an active task first cancels and waits for its worker before removing its database row and partial data. The CLI exposes add/list/show/run/remove commands.
 
 Implemented in the current increment: persisted global speed-limit preference (unlimited / 512 / 1024 / 2048 / 4096 KiB/s), aggregate rate limiting shared across concurrent tasks, measured throughput and ETA progress fields. The setting applies to all tasks sharing the manager, including already-running tasks.
 
@@ -36,7 +36,7 @@ Implemented in the segmented-transfer increment: HTTP byte-range probing, four p
 
 Multi-task scheduling remains in the GPUI layer, with a persisted user-configurable limit of one to eight simultaneous tasks. Desktop completion/failure notifications are dispatched through the platform notification backend and respect the system-notification preference.
 
-The current implementation must be treated as an engine foundation, not as a completed user-facing download manager.
+Within the deliberately limited HTTP/HTTPS scope, the download engine and its GPUI/CLI management workflows are implemented. Remaining work is verification and cross-platform acceptance, not an unfinished core transfer path. BitTorrent, magnet/eD2K, HLS/DASH, browser integration, remote devices, and cloud accounts remain explicitly out of scope.
 
 
 ## CLI task inspection and removal
