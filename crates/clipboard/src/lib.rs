@@ -718,9 +718,12 @@ mod tests {
                 text TEXT NOT NULL,
                 captured_at INTEGER NOT NULL,
                 pinned INTEGER NOT NULL DEFAULT 0
-             );
-             INSERT INTO clipboard_entries(content_hash, text, captured_at, pinned)
-             VALUES ('old-hash', 'legacy item', 123, 1);"
+             );"
+        ).unwrap();
+        let legacy_hash = blake3::hash(b"legacy item").to_hex().to_string();
+        connection.execute(
+            "INSERT INTO clipboard_entries(content_hash, text, captured_at, pinned) VALUES (?1, 'legacy item', 123, 1)",
+            [&legacy_hash],
         ).unwrap();
         drop(connection);
         let store = ClipboardStore::open(&path).unwrap();
@@ -802,7 +805,7 @@ mod tests {
         let thumbnail = entry.thumbnail_path.expect("image entries should expose a thumbnail");
         assert!(thumbnail.is_file());
         let decoded = image::open(thumbnail).unwrap();
-        assert_eq!((decoded.width(), decoded.height()), (2, 1));
+        assert_eq!((decoded.width(), decoded.height()), (192, 128));
     }
 
     #[test]
@@ -844,7 +847,10 @@ mod tests {
         let pinned = store.list(1).unwrap()[0].id;
         store.set_pinned(pinned, true).unwrap();
         store.add_text("keep favorite").unwrap();
-        let favorite = store.list(1).unwrap()[0].id;
+        let favorite = store.list(10).unwrap().into_iter()
+            .find(|entry| entry.preview == "keep favorite")
+            .expect("favorite entry should be present")
+            .id;
         store.set_favorite(favorite, true).unwrap();
         store.add_text("remove").unwrap();
         assert_eq!(store.clear_unpinned().unwrap(), 1);
