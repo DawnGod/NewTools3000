@@ -191,6 +191,49 @@ mod tests {
     }
 
     #[test]
+    fn ocr_settings_round_trip_and_legacy_defaults() {
+        let legacy: AppConfig = serde_json::from_str(r#"{"schema_version":1}"#).unwrap();
+        assert_eq!(legacy.ocr_rotation, "none");
+        assert!(!legacy.ocr_grayscale);
+        assert_eq!(legacy.ocr_contrast, 12.0);
+        assert_eq!(legacy.ocr_upscale, 1.0);
+        assert_eq!(legacy.ocr_max_dimension, 4096);
+        assert_eq!(legacy.ocr_binarize_threshold, None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::in_directory(dir.path());
+        let config = AppConfig {
+            ocr_rotation: "clockwise90".into(),
+            ocr_grayscale: true,
+            ocr_contrast: 25.0,
+            ocr_upscale: 1.5,
+            ocr_max_dimension: 6144,
+            ocr_binarize_threshold: Some(190),
+            ..Default::default()
+        };
+        store.save(&config).unwrap();
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.ocr_rotation, "clockwise90");
+        assert!(loaded.ocr_grayscale);
+        assert_eq!(loaded.ocr_contrast, 25.0);
+        assert_eq!(loaded.ocr_upscale, 1.5);
+        assert_eq!(loaded.ocr_max_dimension, 6144);
+        assert_eq!(loaded.ocr_binarize_threshold, Some(190));
+    }
+
+    #[test]
+    fn invalid_ocr_preferences_are_normalized_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::in_directory(dir.path());
+        fs::write(store.path(), r#"{"schema_version":1,"ocr_rotation":"sideways","ocr_contrast":999.0,"ocr_upscale":9.0,"ocr_max_dimension":1}"#).unwrap();
+        let config = store.load().unwrap();
+        assert_eq!(config.ocr_rotation, "none");
+        assert_eq!(config.ocr_contrast, 12.0);
+        assert_eq!(config.ocr_upscale, 1.0);
+        assert_eq!(config.ocr_max_dimension, 4096);
+    }
+
+    #[test]
     fn config_round_trips() {
         let dir = tempfile::tempdir().unwrap();
         let store = ConfigStore::in_directory(dir.path());
