@@ -431,9 +431,9 @@ pub fn spawn_download_with_speed_limit(
     speed_limit_bytes_per_sec: Option<u64>,
 ) -> TaskHandle {
     runtime.spawn("http-download", move |context| {
-        let result = manager.run_with_speed_limit(
+        let result = manager.set_global_speed_limit(speed_limit_bytes_per_sec).and_then(|_| manager.run_segmented(
             id,
-            speed_limit_bytes_per_sec,
+            SegmentDownloadOptions::default(),
             || context.is_cancelled(),
             |progress| {
                 let fraction = progress.fraction().unwrap_or(0.0);
@@ -446,7 +446,7 @@ pub fn spawn_download_with_speed_limit(
                 );
                 context.report_progress(fraction, message);
             },
-        );
+        ));
         match result {
             Ok(record) if record.status == DownloadStatus::Completed => context.report_progress(
                 1.0,
