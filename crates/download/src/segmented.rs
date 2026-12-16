@@ -61,6 +61,8 @@ impl DownloadManager {
             drop(tx);
             let mut finished = 0usize;
             let mut last_bytes = self.segment_bytes(id).unwrap_or(0);
+            let mut last_sample_bytes = last_bytes;
+            let mut last_sample_at = Instant::now();
             while finished < segment_count {
                 if cancelled() { stop.store(true, Ordering::Release); }
                 match rx.recv_timeout(Duration::from_millis(40)) {
@@ -72,9 +74,14 @@ impl DownloadManager {
                 let current = self.segment_bytes(id).unwrap_or(last_bytes);
                 if current != last_bytes {
                     last_bytes = current;
-                    let speed = 0; // per-run rate is supplied by the caller's live progress polling
+                    let now = Instant::now();
+                    let elapsed = now.duration_since(last_sample_at).as_secs_f64().max(0.001);
+                    let speed = ((current.saturating_sub(last_sample_bytes)) as f64 / elapsed).round() as u64;
+                    last_sample_bytes = current;
+                    last_sample_at = now;
+                    let eta_seconds = (speed > 0).then(|| probe.total.saturating_sub(current).div_ceil(speed));
                     progress(DownloadProgress { downloaded_bytes: current, total_bytes: Some(probe.total), speed_bytes_per_sec: speed,
-                        eta_seconds: None });
+                        eta_seconds });
                 }
             }
             for handle in handles { if handle.join().is_err() && first_error.is_none() { first_error = Some(anyhow!("Segment worker panicked")); } }
@@ -226,4 +233,10 @@ mod tests {
         assert!(manager.run_segmented(task.id,SegmentDownloadOptions{connections:1},||false, |_|{}).is_err());
         assert!(manager.run_segmented(task.id,SegmentDownloadOptions{connections:17},||false, |_|{}).is_err());
     }
+}
+
+pub(super) fn cleanup_segment_files(record: &DownloadRecord) {
+    let whole=partial_path(record);
+    for index in 0..16 { let _=fs::remove_file(segment_path(&whole,index)); }
+    let _=fs::remove_file(whole.with_extension("merge"));
 }
