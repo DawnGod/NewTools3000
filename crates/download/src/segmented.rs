@@ -540,7 +540,7 @@ mod tests {
         fs::create_dir(&output).unwrap();
         let manager=DownloadManager::open(dir.path().join("downloads.db")).unwrap();
         let task=manager.enqueue("https://example.test/archive.bin",&output).unwrap();
-        let probe=Probe{total:36,validator_name:Some("etag"),validator:Some("\\"v1\\"".to_owned())};
+        let probe=Probe{total:36,validator_name:Some("etag"),validator:Some("\"v1\"".to_owned())};
         let (original_count,original_len)=manager.ensure_segment_metadata(task.id,&probe,8).unwrap();
         assert_eq!((original_count,original_len),(8,5));
         fs::write(segment_path(&partial_path(&task),0),b"abc").unwrap();
