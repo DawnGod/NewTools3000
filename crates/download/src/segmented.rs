@@ -368,7 +368,19 @@ fn merge_segments(whole:&Path,count:usize,total:u64)->Result<()>{
     let temp=whole.with_extension("merge");
     let backup=whole.with_extension("merge-backup");
     let result=(||->Result<()>{
-        ensure!(!backup.exists(),"A previous merge backup exists; refusing to overwrite recovery data");
+        if backup.exists() {
+            if whole.exists() && fs::metadata(whole)?.len()==total {
+                // A crash may have happened after installing the new merged file
+                // but before deleting its backup.
+                fs::remove_file(&backup)?;
+            } else if !whole.exists() {
+                // A crash may have happened after preserving the old partial
+                // but before installing the completed merge.
+                fs::rename(&backup,whole)?;
+            } else {
+                bail!("A previous merge backup exists; refusing to overwrite recovery data");
+            }
+        }
         let mut output=OpenOptions::new().create(true).write(true).truncate(true).open(&temp)?;
         let mut copied=0u64;
         for index in 0..count{
@@ -406,6 +418,44 @@ pub(super) fn cleanup_segment_files(record: &DownloadRecord) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn segment_content_length_must_be_valid_and_match_remaining_range() {
+        use reqwest::header::{HeaderMap, HeaderValue};
+        let mut headers=HeaderMap::new();
+        assert!(validate_segment_content_length(&headers,10).is_ok());
+        headers.insert(CONTENT_LENGTH,HeaderValue::from_static("10"));
+        assert!(validate_segment_content_length(&headers,10).is_ok());
+        assert!(validate_segment_content_length(&headers,9).is_err());
+        headers.insert(CONTENT_LENGTH,HeaderValue::from_static("not-a-number"));
+        assert!(validate_segment_content_length(&headers,10).is_err());
+        headers.insert(CONTENT_LENGTH,HeaderValue::from_static("-1"));
+        assert!(validate_segment_content_length(&headers,10).is_err());
+    }
+
+    #[test]
+    fn merge_recovers_backup_left_before_installing_new_file() {
+        let dir=tempfile::tempdir().unwrap();
+        let whole=dir.path().join("download.part");
+        let backup=whole.with_extension("merge-backup");
+        fs::write(&backup,b"old-partial").unwrap();
+        fs::write(segment_path(&whole,0),b"new-complete").unwrap();
+        merge_segments(&whole,1,12).unwrap();
+        assert_eq!(fs::read(&whole).unwrap(),b"new-complete");
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn merge_cleans_backup_left_after_installing_new_file() {
+        let dir=tempfile::tempdir().unwrap();
+        let whole=dir.path().join("download.part");
+        let backup=whole.with_extension("merge-backup");
+        fs::write(&whole,b"new-complete").unwrap();
+        fs::write(&backup,b"old-partial").unwrap();
+        merge_segments(&whole,1,12).unwrap();
+        assert_eq!(fs::read(&whole).unwrap(),b"new-complete");
+        assert!(!backup.exists());
+    }
+
     #[test]
     fn merge_failure_removes_temp_and_preserves_previous_partial() {
         let dir=tempfile::tempdir().unwrap();
