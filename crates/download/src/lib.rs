@@ -326,6 +326,7 @@ impl DownloadManager {
         let is_partial = response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
         ensure!(existing > 0 || !is_partial, "Server returned an unsolicited partial response");
         let append = existing > 0 && is_partial;
+        let mut expected_response_end = None;
         if append {
             let content_range = response.headers().get(CONTENT_RANGE)
                 .and_then(|value| value.to_str().ok())
@@ -333,6 +334,7 @@ impl DownloadManager {
             let (range_start, range_end, range_total) = parse_content_range(content_range)?;
             ensure!(range_start == existing, "Server resumed at byte {range_start}, expected {existing}");
             let expected_length = range_end - range_start + 1;
+            expected_response_end = Some(range_end.checked_add(1).context("Content-Range end overflow")?);
             if let Some(header_length)=parse_content_length(response.headers())? {
                 ensure!(header_length == expected_length, "Partial response length does not match Content-Range");
             }
@@ -340,6 +342,7 @@ impl DownloadManager {
         }
         let offset = if append { existing } else { 0 };
         let length = parse_content_length(response.headers())?;
+        if !append { expected_response_end = length; }
         let total = if append {
             response.headers().get(CONTENT_RANGE).and_then(|value| value.to_str().ok())
                 .and_then(|value| parse_content_range(value).ok())
@@ -362,6 +365,9 @@ impl DownloadManager {
             let count = response.read(&mut buffer).context("HTTP response stream failed")?;
             if count == 0 { break; }
             let next_bytes = bytes.checked_add(count as u64).context("Download size overflow")?;
+            if let Some(expected) = expected_response_end {
+                ensure!(next_bytes <= expected, "HTTP response exceeded its declared byte range");
+            }
             if let Some(limit) = max_bytes {
                 ensure!(next_bytes <= limit, "Download exceeds the configured size limit");
             }
@@ -388,6 +394,9 @@ impl DownloadManager {
             progress(DownloadProgress { downloaded_bytes: bytes, total_bytes: total, speed_bytes_per_sec: speed, eta_seconds });
         }
         file.flush()?; file.sync_all()?;
+        if let Some(expected) = expected_response_end {
+            ensure!(bytes == expected, "Incomplete HTTP response: expected {expected} bytes, received {bytes}");
+        }
         if let Some(total) = total { ensure!(bytes == total, "Incomplete response: expected {total} bytes, received {bytes}"); }
         Ok(Transfer::Complete(bytes, total))
     }
