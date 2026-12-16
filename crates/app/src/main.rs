@@ -2119,6 +2119,8 @@ impl RootView {
         self.ocr_region_append = false;
         self.ocr_selection_rect = None;
         self.ocr_selection_armed = false;
+        self.ocr_selection_start = None;
+        self.ocr_selection_current = None;
         self.ocr_document = None;
         self.ocr_selected_region = None;
         self.ocr_selected_regions.clear();
@@ -2157,6 +2159,10 @@ impl RootView {
         self.ocr_model_available = true;
         self.ocr_region_target = Some(index);
         self.ocr_region_append = false;
+        self.ocr_selection_armed = false;
+        self.ocr_selection_start = None;
+        self.ocr_selection_current = None;
+        self.ocr_selection_rect = None;
         self.ocr_selected_region = Some(index);
         self.ocr_progress = 0.0;
         self.ocr_status = format!("正在重新识别第 {} 个文本区域…", index + 1);
