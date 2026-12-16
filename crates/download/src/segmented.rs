@@ -223,6 +223,50 @@ mod tests {
         assert_eq!(fs::read(&whole).unwrap(),b"abcdefg");
         assert!(merge_segments(&whole,2,8).is_err());
     }
+
+    #[test]
+    fn downloads_parallel_http_ranges_and_merges_in_order() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let body=b"0123456789abcdefghijklmnopqrstuvwxyz".to_vec();
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let address=listener.local_addr().unwrap();
+        let expected=body.clone();
+        let server=std::thread::spawn(move || {
+            for _ in 0..5 {
+                let (stream,_)=listener.accept().unwrap();
+                let mut reader=BufReader::new(stream);
+                let mut request=String::new();
+                loop {
+                    let mut line=String::new();
+                    if reader.read_line(&mut line).unwrap()==0 {break;}
+                    if line=="\\r\\n" {break;}
+                    request.push_str(&line);
+                }
+                let range=request.lines().find_map(|line| {
+                    let (name,value)=line.split_once(':')?;
+                    name.eq_ignore_ascii_case("range").then(||value.trim().strip_prefix("bytes=")?.to_owned())
+                }).unwrap();
+                let (start,end)=range.split_once('-').unwrap();
+                let start=start.parse::<usize>().unwrap();
+                let end=end.parse::<usize>().unwrap();
+                let stream=reader.get_mut();
+                let chunk=&expected[start..=end];
+                write!(stream,"HTTP/1.1 206 Partial Content\\r\\nContent-Length: {}\\r\\nContent-Range: bytes {}-{}/{}\\r\\nETag: \\"v1\\"\\r\\nConnection: close\\r\\n\\r\\n",chunk.len(),start,end,expected.len()).unwrap();
+                stream.write_all(chunk).unwrap();
+            }
+        });
+        let dir=tempfile::tempdir().unwrap();
+        let output=dir.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let manager=DownloadManager::open(dir.path().join("downloads.db")).unwrap();
+        let task=manager.enqueue(&format!("http://{address}/payload.bin"),&output).unwrap();
+        let result=manager.run_segmented(task.id,SegmentDownloadOptions::default(),||false, |_|{}).unwrap();
+        server.join().unwrap();
+        assert_eq!(result.status,DownloadStatus::Completed);
+        assert_eq!(fs::read(result.destination).unwrap(),body);
+    }
+
     #[test]
     fn rejects_segment_counts_outside_supported_bounds() {
         let dir=tempfile::tempdir().unwrap();
