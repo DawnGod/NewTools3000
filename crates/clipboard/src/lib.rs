@@ -829,7 +829,14 @@ mod tests {
         store.rename_group(group_id, "Renamed").unwrap();
         assert_eq!(store.list_groups().unwrap()[0].name, "Renamed");
         assert!(store.rename_group(group_id, " ").is_err());
+        assert!(store.rename_group(group_id, &"x".repeat(49)).is_err());
+        store.rename_group(group_id, &"x".repeat(48)).unwrap();
+
+        let other_group_id = store.create_group("Other").unwrap();
+        assert!(store.rename_group(group_id, "Other").is_err());
+        assert!(store.rename_group(i64::MAX, "Missing").is_err());
         assert_eq!(store.list(1).unwrap()[0].group_id, Some(group_id));
+        assert_eq!(store.list_groups().unwrap().iter().find(|group| group.id == other_group_id).unwrap().name, "Other");
     }
 
     #[test]
