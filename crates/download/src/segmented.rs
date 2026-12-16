@@ -88,6 +88,7 @@ impl DownloadManager {
         let next_chunk = Arc::new(AtomicUsize::new(0));
         let (tx, rx) = mpsc::channel::<std::result::Result<(), String>>();
         let mut first_error: Option<anyhow::Error> = None;
+        let mut cancellation_requested = false;
         std::thread::scope(|scope| {
             let mut handles = Vec::new();
             for _worker in 0..worker_count {
@@ -155,6 +156,7 @@ impl DownloadManager {
             let mut last_sample_at = Instant::now();
             while finished_workers < worker_count {
                 if cancelled() {
+                    cancellation_requested = true;
                     stop.store(true, Ordering::Release);
                 }
                 match rx.recv_timeout(Duration::from_millis(40)) {
@@ -205,7 +207,7 @@ impl DownloadManager {
         });
 
         let downloaded = self.segment_bytes(id)?;
-        if cancelled() {
+        if cancellation_requested || cancelled() {
             self.set_state(id, DownloadStatus::Paused, downloaded, Some(probe.total), None)?;
             return self.get(id)?.ok_or_else(|| anyhow!("Download disappeared"));
         }
