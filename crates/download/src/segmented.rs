@@ -39,7 +39,14 @@ impl DownloadManager {
         if record.downloaded_bytes == 0 {
             self.refresh_remote_filename(&mut record)?;
         }
-        let probe = match self.probe_ranges(&record.url) {
+        if cancelled() {
+            return self.get(id)?.ok_or_else(|| anyhow!("Download disappeared"));
+        }
+        let probe_result = self.probe_ranges(&record.url);
+        if cancelled() {
+            return self.get(id)?.ok_or_else(|| anyhow!("Download disappeared"));
+        }
+        let probe = match probe_result {
             Ok(Some(probe)) if probe.total >= options.connections as u64 && probe.validator.is_some() => probe,
             _ => {
                 cleanup_segment_files(&record);
@@ -64,7 +71,15 @@ impl DownloadManager {
         let (chunk_count, chunk_len) = self.ensure_segment_metadata(id, &probe, preferred_count)?;
         let worker_count = options.connections.min(chunk_count);
         let whole = partial_path(&record);
-        self.claim_download(id, self.segment_bytes(id)?, Some(probe.total))?;
+        if cancelled() {
+            return self.get(id)?.ok_or_else(|| anyhow!("Download disappeared"));
+        }
+        let initial_bytes = self.segment_bytes(id)?;
+        self.claim_download(id, initial_bytes, Some(probe.total))?;
+        if cancelled() {
+            self.set_state(id,DownloadStatus::Paused,initial_bytes,Some(probe.total),None)?;
+            return self.get(id)?.ok_or_else(|| anyhow!("Download disappeared"));
+        }
 
         let stop = Arc::new(AtomicBool::new(false));
         let next_chunk = Arc::new(AtomicUsize::new(0));
@@ -114,7 +129,9 @@ impl DownloadManager {
                                     Err(error) => last_error = Some(error),
                                 }
                                 if attempt < 2 && !stop.load(Ordering::Acquire) {
-                                    std::thread::sleep(Duration::from_millis(200 * (attempt + 1)));
+                                    if wait_for_retry(&stop,Duration::from_millis(200 * (attempt + 1))) {
+                                        break;
+                                    }
                                 } else {
                                     break;
                                 }
@@ -198,9 +215,17 @@ impl DownloadManager {
             self.set_state(id,DownloadStatus::Paused,downloaded,Some(probe.total),Some(error.to_string()))?;
             return Err(error);
         }
+        if cancelled() {
+            self.set_state(id,DownloadStatus::Paused,downloaded,Some(probe.total),None)?;
+            return self.get(id)?.ok_or_else(|| anyhow!("Download disappeared"));
+        }
         if let Err(error)=merge_segments(&whole,chunk_count,probe.total) {
             self.set_state(id,DownloadStatus::Paused,downloaded,Some(probe.total),Some(error.to_string()))?;
             return Err(error);
+        }
+        if cancelled() {
+            self.set_state(id,DownloadStatus::Paused,probe.total,Some(probe.total),None)?;
+            return self.get(id)?.ok_or_else(|| anyhow!("Download disappeared"));
         }
         if record.destination.exists() {
             self.set_state(
@@ -332,6 +357,14 @@ impl DownloadManager {
         if !stop.load(Ordering::Acquire){ensure!(size==expected,"Segment response ended early");}
         Ok(size)
     }
+}
+
+fn wait_for_retry(stop:&AtomicBool,duration:Duration)->bool{
+    let deadline=Instant::now()+duration;
+    while !stop.load(Ordering::Acquire) && Instant::now()<deadline {
+        std::thread::sleep(deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(20)));
+    }
+    stop.load(Ordering::Acquire)
 }
 
 fn chunk_layout(total: u64) -> (usize, u64) {
@@ -493,6 +526,20 @@ mod tests {
         assert_eq!(fs::read(&whole).unwrap(),b"new-complete");
         assert!(!whole.with_extension("merge").exists());
         assert!(!whole.with_extension("merge-backup").exists());
+    }
+
+    #[test]
+    fn retry_backoff_exits_promptly_after_cancellation() {
+        let stop=AtomicBool::new(false);
+        let worker_stop=&stop;
+        let canceller=std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            stop.store(true,Ordering::Release);
+        });
+        let started=Instant::now();
+        assert!(wait_for_retry(worker_stop,Duration::from_secs(5)));
+        assert!(started.elapsed()<Duration::from_secs(1));
+        canceller.join().unwrap();
     }
 
     #[test]
