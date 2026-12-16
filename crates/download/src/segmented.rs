@@ -34,7 +34,17 @@ impl DownloadManager {
         if record.downloaded_bytes == 0 { self.refresh_remote_filename(&mut record)?; }
         let probe = match self.probe_ranges(&record.url) {
             Ok(Some(probe)) if probe.total >= options.connections as u64 && probe.validator.is_some() => probe,
-            _ => return self.run(id, cancelled, progress),
+            _ => {
+                cleanup_segment_files(&record);
+                if let Ok(connection) = self.connection() {
+                    let exists: bool = connection.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='download_segment_meta')",
+                        [], |row| row.get(0),
+                    )?;
+                    if exists { connection.execute("DELETE FROM download_segment_meta WHERE download_id=?1",[id])?; }
+                }
+                return self.run(id, cancelled, progress);
+            },
         };
         let segment_count = options.connections.min(probe.total as usize);
         self.ensure_segment_metadata(id, &probe, segment_count)?;
