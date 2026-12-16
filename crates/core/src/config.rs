@@ -167,6 +167,7 @@ mod tests {
         fs::create_dir_all(dir.path()).unwrap();
         fs::write(store.path(), r#"{"schema_version":1,"download_connections":99,"download_max_concurrent_tasks":99}"#).unwrap();
         assert_eq!(store.load().unwrap().download_connections, 4);
+        assert_eq!(store.load().unwrap().download_max_concurrent_tasks, 3);
     }
 
     #[test]
@@ -185,7 +186,7 @@ mod tests {
         assert!(store.load().unwrap().clipboard_capture_images_enabled);
         assert!(store.load().unwrap().clipboard_capture_files_enabled);
         assert!(store.load().unwrap().input_expansion_enabled);
-        assert_eq!(store.load().unwrap().download_speed_limit_kib, 0);
+        assert_eq!(store.load().unwrap().download_speed_limit_kib, 2048);
     }
 }
 
