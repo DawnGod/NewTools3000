@@ -248,13 +248,20 @@ impl DownloadManager {
         if record.downloaded_bytes == 0 {
             self.refresh_remote_filename(&mut record)?;
         }
+        if cancelled() {
+            return self.get(id)?.ok_or_else(|| anyhow!("Download disappeared"));
+        }
         let partial = partial_path(&record);
         let existing = if partial.is_file() { fs::metadata(&partial)?.len() } else { 0 };
         if let Some(limit) = max_bytes {
             ensure!(existing <= limit, "Existing partial download exceeds the size limit");
         }
         self.claim_download(id, existing, record.total_bytes)?;
-        let result = self.transfer(&record, &partial, existing, max_bytes, &mut cancelled, &mut progress);
+        let result = if cancelled() {
+            Ok(Transfer::Paused(existing,record.total_bytes))
+        } else {
+            self.transfer(&record, &partial, existing, max_bytes, &mut cancelled, &mut progress)
+        };
         match result {
             Ok(Transfer::Paused(bytes, total)) => self.set_state(id, DownloadStatus::Paused, bytes, total, None)?,
             Ok(Transfer::Complete(bytes, total)) => {
@@ -299,9 +306,15 @@ impl DownloadManager {
     }
 
     fn transfer(&self, record: &DownloadRecord, partial: &Path, existing: u64, max_bytes: Option<u64>, cancelled: &mut impl FnMut() -> bool, progress: &mut impl FnMut(DownloadProgress)) -> Result<Transfer> {
+        if cancelled() {
+            return Ok(Transfer::Paused(existing,None));
+        }
         let mut request = self.client.get(&record.url);
         if existing > 0 { request = request.header(RANGE, format!("bytes={existing}-")); }
         let mut response = request.send().context("HTTP request failed")?;
+        if cancelled() {
+            return Ok(Transfer::Paused(existing,None));
+        }
         ensure!(response.status().is_success(), "HTTP server returned {}", response.status());
         let is_partial = response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
         ensure!(existing > 0 || !is_partial, "Server returned an unsolicited partial response");
