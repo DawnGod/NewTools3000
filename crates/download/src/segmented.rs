@@ -294,12 +294,7 @@ impl DownloadManager {
         let (actual_start,actual_end,actual_total)=parse_content_range(content_range)?;
         ensure!(actual_start==range_start && actual_end==range.end && actual_total==Some(range.total),"Range response does not match requested segment");
         let remaining = expected - existing;
-        if let Some(content_length) = response.headers().get(CONTENT_LENGTH)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse::<u64>().ok())
-        {
-            ensure!(content_length == remaining, "Segment Content-Length does not match the requested byte range");
-        }
+        validate_segment_content_length(response.headers(), remaining)?;
         if let Some((validator_name,value))=validator {
             let header=if validator_name=="etag"{ETAG}else{LAST_MODIFIED};
             ensure!(response.headers().get(header).and_then(|v|v.to_str().ok())==Some(value),"Remote resource changed during segmented download");
@@ -359,6 +354,14 @@ fn remove_segment_files(whole: &Path) {
             }
         }
     }
+}
+
+fn validate_segment_content_length(headers:&reqwest::header::HeaderMap,remaining:u64)->Result<()>{
+    let Some(value)=headers.get(CONTENT_LENGTH) else { return Ok(()); };
+    let text=value.to_str().context("Invalid segment Content-Length header encoding")?;
+    let length=text.parse::<u64>().context("Invalid segment Content-Length header value")?;
+    ensure!(length==remaining,"Segment Content-Length does not match the requested byte range");
+    Ok(())
 }
 
 fn merge_segments(whole:&Path,count:usize,total:u64)->Result<()>{
