@@ -667,13 +667,33 @@ fn percent_decode_header_bytes(value: &str) -> Option<Vec<u8>> {
 }
 
 fn safe_file_name(value: &str) -> String {
-    let cleaned: String = value.chars().filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')).collect();
-    let cleaned = cleaned.trim().trim_matches('.');
-    let cleaned = if cleaned.is_empty() || cleaned == "." || cleaned == ".." { "download".to_owned() } else { cleaned.chars().take(180).collect() };
-    let stem = cleaned.split('.').next().unwrap_or(&cleaned).to_ascii_uppercase();
-    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-        || ["COM", "LPT"].iter().any(|prefix| stem.strip_prefix(prefix).is_some_and(|suffix| matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")))
-    { format!("_{cleaned}") } else { cleaned }
+    // Treat server-provided names as a single portable path component. In
+    // particular, Windows strips trailing dots/spaces and reserves device
+    // names even when an extension is present.
+    let filtered: String = value
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .collect();
+    let trimmed = filtered.trim().trim_matches('.');
+    let mut cleaned: String = trimmed.chars().take(180).collect();
+    cleaned = cleaned.trim_end_matches(|c| c == '.' || c == ' ').to_owned();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        return "download".to_owned();
+    }
+
+    let stem = cleaned
+        .split('.')
+        .next()
+        .unwrap_or(&cleaned)
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || ["COM", "LPT"].iter().any(|prefix| {
+            stem.strip_prefix(prefix).is_some_and(|suffix| {
+                matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+            })
+        });
+    if reserved { format!("_{cleaned}") } else { cleaned }
 }
 
 /// Normalize a destination for conservative collision detection. Treating
@@ -846,6 +866,23 @@ mod tests {
         assert_eq!(safe_file_name("a:b?.zip"), "ab.zip");
         assert_eq!(safe_file_name("CON.txt"), "_CON.txt");
         assert_eq!(safe_file_name("LPT1"), "_LPT1");
+    }
+
+    #[test]
+    fn sanitizes_windows_trailing_characters_and_extended_device_names() {
+        assert_eq!(safe_file_name("report.txt. "), "report.txt");
+        assert_eq!(safe_file_name("folder. "), "folder");
+        assert_eq!(safe_file_name("CON .txt"), "_CON .txt");
+        assert_eq!(safe_file_name("COM¹.log"), "_COM¹.log");
+        assert_eq!(safe_file_name("LPT³"), "_LPT³");
+    }
+
+    #[test]
+    fn truncation_never_leaves_a_windows_forbidden_trailing_character() {
+        let name = format!("{}. ", "a".repeat(179));
+        let safe = safe_file_name(&name);
+        assert!(safe.len() <= 180);
+        assert!(!safe.ends_with('.') && !safe.ends_with(' '));
     }
 
     #[test]
