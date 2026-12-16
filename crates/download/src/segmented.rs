@@ -367,20 +367,18 @@ mod tests {
     #[test]
     fn chunk_layout_covers_every_byte_exactly_once_without_empty_ranges() {
         for total in 1u64..=4096 {
-            for _connections in [2usize, 4, 8, 16] {
-                let (count, length) = chunk_layout(total);
-                assert!(count > 0);
-                assert!(length > 0);
-                let mut next_start = 0u64;
-                for index in 0..count {
-                    let start = index as u64 * length;
-                    let end_exclusive = (start + length).min(total);
-                    assert_eq!(start, next_start, "gap or overlap for total={total}, index={index}");
-                    assert!(end_exclusive > start, "empty range for total={total}, index={index}");
-                    next_start = end_exclusive;
-                }
-                assert_eq!(next_start, total, "incomplete coverage for total={total}");
+            let (count, length) = chunk_layout(total);
+            assert!(count > 0);
+            assert!(length > 0);
+            let mut next_start = 0u64;
+            for index in 0..count {
+                let start = index as u64 * length;
+                let end_exclusive = (start + length).min(total);
+                assert_eq!(start, next_start, "gap or overlap for total={total}, index={index}");
+                assert!(end_exclusive > start, "empty range for total={total}, index={index}");
+                next_start = end_exclusive;
             }
+            assert_eq!(next_start, total, "incomplete coverage for total={total}");
         }
     }
 
