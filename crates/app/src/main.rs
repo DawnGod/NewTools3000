@@ -2179,6 +2179,7 @@ impl RootView {
                     Some(selected) if selected > index => Some(selected - 1),
                     selected => selected,
                 };
+                self.ocr_selected_regions.clear();
                 self.ocr_status = format!("已删除第 {} 条识别文本。", index + 1);
             }
             Err(error) => self.ocr_status = format!("删除识别文本失败：{error}"),
@@ -2271,11 +2272,12 @@ impl RootView {
             return;
         }
         let result = self.ocr_document.as_mut()
-            .context("OCR 结果已清空")
+            .ok_or_else(|| anyhow::anyhow!("OCR 结果已清空"))
             .and_then(|document| document.move_region(index, target));
         match result {
             Ok(()) => {
                 self.ocr_selected_region = Some(target);
+                self.ocr_selected_regions.clear();
                 self.ocr_status = format!("已将第 {} 条识别文本移动到第 {} 位。", index + 1, target + 1);
             }
             Err(error) => self.ocr_status = format!("调整识别文本顺序失败：{error}"),
@@ -5074,6 +5076,7 @@ fn main() {
                                                                     region.order = order;
                                                                 }
                                                                 view.ocr_selected_region = (replacement_count > 0).then_some(target);
+                                                                view.ocr_selected_regions.clear();
                                                                 view.ocr_status = format!("第 {} 个区域已重新识别，替换为 {} 条文本", target + 1,
                                                                     replacement_count);
                                                             } else {
