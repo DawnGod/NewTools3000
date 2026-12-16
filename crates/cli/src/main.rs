@@ -211,7 +211,7 @@ fn handle_mcp_request(request: Value) -> Value {
 
     if method == "initialize" {
         let valid = params.as_object().is_some_and(|value| {
-            value.get("protocolVersion").and_then(Value::as_str).is_some()
+            value.get("protocolVersion").and_then(Value::as_str).is_some_and(|version| !version.trim().is_empty())
                 && value.get("capabilities").is_some_and(Value::is_object)
                 && value.get("clientInfo").and_then(Value::as_object).is_some_and(|client| {
                     client.get("name").and_then(Value::as_str).is_some_and(|name| !name.trim().is_empty())
