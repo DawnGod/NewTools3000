@@ -315,17 +315,18 @@ impl DownloadManager {
         match result {
             Ok(Transfer::Paused(bytes, total)) => self.set_state(id, DownloadStatus::Paused, bytes, total, None)?,
             Ok(Transfer::Complete(bytes, total)) => {
+                let final_total=total.or(Some(bytes));
                 if record.destination.exists() {
-                    self.set_state(id, DownloadStatus::Failed, bytes, total, Some("Destination already exists; refusing to overwrite".into()))?;
+                    self.set_state(id, DownloadStatus::Failed, bytes, final_total, Some("Destination already exists; refusing to overwrite".into()))?;
                     bail!("Destination already exists; refusing to overwrite");
                 }
-                self.set_state(id,DownloadStatus::Downloading,bytes,total,Some("Finalizing download".into()))?;
+                self.set_state(id,DownloadStatus::Downloading,bytes,final_total,Some("Finalizing download".into()))?;
                 if let Err(error)=finalize_partial_without_overwrite(&partial,&record.destination) {
                     let status=if error.kind()==std::io::ErrorKind::AlreadyExists { DownloadStatus::Failed } else { DownloadStatus::Paused };
-                    let _=self.set_state(id,status,bytes,total,Some(error.to_string()));
+                    let _=self.set_state(id,status,bytes,final_total,Some(error.to_string()));
                     return Err(error).with_context(||format!("Unable to finalize {}",record.destination.display()));
                 }
-                self.set_state(id, DownloadStatus::Completed, bytes, total, None)?;
+                self.set_state(id, DownloadStatus::Completed, bytes, final_total, None)?;
             }
             Err(error) => {
                 let bytes = fs::metadata(&partial).map(|m| m.len()).unwrap_or(existing);
