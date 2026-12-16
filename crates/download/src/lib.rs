@@ -411,7 +411,7 @@ impl DownloadManager {
         if let Some(validator)=saved_validator.as_ref().filter(|_|resume_offset>0) {
             request=request
                 .header(RANGE,format!("bytes={resume_offset}-"))
-                .header(reqwest::header::IF_RANGE,&validator.value);
+                .header(reqwest::header::IF_RANGE,validator.value.as_str());
         }
         let mut response=request.send().context("HTTP request failed")?;
         if cancelled() {
