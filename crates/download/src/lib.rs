@@ -995,10 +995,14 @@ mod tests {
         let manager = DownloadManager::open(&db).unwrap();
         let task = manager.enqueue("https://example.com/file.bin", &output).unwrap();
         manager.claim_download(task.id, 0, None).unwrap();
+        let record = manager.get(task.id).unwrap().unwrap();
+        let merge_staging = partial_path(&record).with_extension("merge");
+        fs::write(&merge_staging, b"active merge staging").unwrap();
 
         let second_manager = DownloadManager::open(&db).unwrap();
         let current = second_manager.get(task.id).unwrap().unwrap();
         assert_eq!(current.status, DownloadStatus::Downloading);
+        assert!(merge_staging.exists(), "a second manager must not remove a live merge staging file");
     }
 
     #[test]
