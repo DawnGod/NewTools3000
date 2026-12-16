@@ -2321,7 +2321,7 @@ impl RootView {
         self.ocr_selected_region = Some(index);
         self.ocr_progress = 0.0;
         self.ocr_status = format!("正在重新识别第 {} 个文本区域…", index + 1);
-        let task = spawn_ocr_region_file(&self.runtime, models, image_path, bounds);
+        let task = spawn_ocr_region_file_with_options(&self.runtime, models, image_path, bounds, self.ocr_options.clone());
         self.ocr_task_id = Some(task.id());
         self.ocr_task = Some(task);
     }
