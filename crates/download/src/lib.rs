@@ -85,7 +85,9 @@ impl DownloadManager {
         let database_path = path.as_ref().to_path_buf();
         if let Some(parent) = database_path.parent() { fs::create_dir_all(parent)?; }
         let client = Client::builder().connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(60))
+            // Bound stalled reads without imposing a 60-second total lifetime
+            // on large downloads that are still making progress.
+            .read_timeout(Duration::from_secs(60))
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
                 if redirect_allowed(attempt.previous(), attempt.url()) {
                     attempt.follow()
