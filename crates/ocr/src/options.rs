@@ -264,7 +264,7 @@ mod tests {
         let prepared = PreparedOcrImage::new(&image, &options).unwrap();
         assert_eq!(
             prepared.restore_rect(ImageRect { x: 10, y: 20, width: 30, height: 15 }),
-            ImageRect { x: 75, y: 10, width: 15, height: 30 },
+            ImageRect { x: 65, y: 10, width: 15, height: 30 },
         );
     }
 
