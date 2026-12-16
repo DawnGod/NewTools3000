@@ -10,6 +10,7 @@ use reqwest::header::{CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, RANGE}
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use url::Url;
+use unicode_normalization::UnicodeNormalization;
 
 mod segmented;
 pub use segmented::SegmentDownloadOptions;
@@ -707,7 +708,11 @@ fn safe_file_name(value: &str) -> String {
 /// prevents two queued tasks from targeting one file on common
 /// case-insensitive Windows/macOS volumes.
 fn destination_key(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/").to_lowercase()
+    path.to_string_lossy()
+        .replace('\\', "/")
+        .nfkc()
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 fn unique_destination(connection: &Connection, directory: &Path, file_name: &str) -> Result<PathBuf> {
@@ -911,6 +916,17 @@ mod tests {
         assert_eq!(first.status, DownloadStatus::Queued);
         assert_ne!(first.destination, second.destination);
         assert_eq!(manager.list(20).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn destination_keys_normalize_unicode_equivalent_names() {
+        let composed = Path::new("/downloads/caf\\u{00e9}.zip");
+        let decomposed = Path::new("/downloads/cafe\\u{0301}.zip");
+        assert_eq!(destination_key(composed), destination_key(decomposed));
+        assert_eq!(
+            destination_key(Path::new("/downloads/Ａrchive.zip")),
+            destination_key(Path::new("/downloads/Archive.zip"))
+        );
     }
 
     #[test]
