@@ -4326,7 +4326,9 @@ impl Render for RootView {
                                         .child(div().flex().gap_2()
                                             .child(div().id("ocr-select-image").px_3().py_2().rounded_md().bg(panel_border).child("选择图片")
                                                 .on_click(cx.listener(|this, _, _, cx| { this.select_ocr_image(); cx.notify(); })))
-                                             .child(div().p_3().rounded_md().bg(background).border_1().border_color(panel_border).gap_2()
+                                            .child(div().id("ocr-run").px_3().py_2().rounded_md().bg(accent).child("开始识别")
+                                                .on_click(cx.listener(|this, _, _, cx| { this.run_ocr(); cx.notify(); }))))
+                                        .child(div().p_3().rounded_md().bg(background).border_1().border_color(panel_border).gap_2()
                                             .child("识别参数与图像预处理")
                                             .child(div().flex().flex_wrap().gap_2()
                                                 .child(div().id("ocr-option-rotation").px_3().py_2().rounded_md().bg(panel_border).child(format!("方向：{}", match self.ocr_options.rotation { OcrRotation::None => "原图", OcrRotation::Clockwise90 => "顺时针 90°", OcrRotation::HalfTurn => "旋转 180°", OcrRotation::CounterClockwise90 => "逆时针 90°" }))
@@ -4341,9 +4343,7 @@ impl Render for RootView {
                                                     .on_click(cx.listener(|this, _, _, cx| { this.cycle_ocr_binarization(); cx.notify(); })))
                                                 .child(div().id("ocr-option-max-dimension").px_3().py_2().rounded_md().bg(panel_border).child(format!("处理上限：{}px", self.ocr_options.preprocess.max_dimension))
                                                     .on_click(cx.listener(|this, _, _, cx| { this.cycle_ocr_max_dimension(); cx.notify(); }))))
-                                            .child(div().text_xs().text_color(muted).child("参数仅影响下一次识别；方向可手动纠正横竖方向，对比度与灰度适用于低对比度图片，小字放大可改善小字号识别。")))
-                                        .child(div().id("ocr-run").px_3().py_2().rounded_md().bg(accent).child("开始识别")
-                                                .on_click(cx.listener(|this, _, _, cx| { this.run_ocr(); cx.notify(); }))))
+                                            .child(div().text_xs().text_color(muted).child("参数自动保存并应用于后续识别。二值化适合扫描件；高分辨率处理会增加内存占用。")))
                                         .child(format!("任务状态：{} · {:.0}%", self.ocr_status, self.ocr_progress * 100.0))
                                         .when(self.ocr_task.is_some(), |panel_content| {
                                             panel_content.child(
