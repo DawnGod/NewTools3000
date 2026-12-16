@@ -1,6 +1,6 @@
 use anyhow::{Result, bail};
 use newtools_search::{SearchOptions, search_files};
-use newtools_download::{DownloadManager, DownloadStatus};
+use newtools_download::{DownloadManager, DownloadStatus, SegmentDownloadOptions};
 use std::path::PathBuf;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
@@ -24,7 +24,7 @@ fn main() -> Result<()> {
         _ => {
             eprintln!("NewTools3000 local CLI\n\nCommands:\n  search <query>  Search files under your home directory\n  download add <url> <directory>  Queue an HTTP/HTTPS download
   download list                   List persisted downloads
-  download run <id>               Run or resume one download
+  download run <id> [connections] Run or resume one download (2/4/8/16 connections)
   mcp                             Start the local stdio MCP server");
         }
     }
@@ -51,9 +51,13 @@ fn run_download(args: Vec<String>) -> Result<()> {
                 if let Some(error) = record.error { eprintln!("  {error}"); }
             }
         }
-        Some("run") if args.len() == 2 => {
+        Some("run") if (2..=3).contains(&args.len()) => {
             let id = args[1].parse::<i64>()?;
-            let record = manager.run(id, || false, |progress| {
+            let connections = args.get(2).map(|value| value.parse::<usize>()).transpose()?.unwrap_or(4);
+            if !matches!(connections, 2 | 4 | 8 | 16) {
+                bail!("Connection count must be one of: 2, 4, 8, 16");
+            }
+            let record = manager.run_segmented(id, SegmentDownloadOptions { connections }, || false, |progress| {
                 let total = progress.total_bytes.map(|v| v.to_string()).unwrap_or_else(|| "?".into());
                 eprint!("\\r#{} {} / {} bytes", id, progress.downloaded_bytes, total);
             })?;
@@ -61,7 +65,7 @@ fn run_download(args: Vec<String>) -> Result<()> {
             if record.status == DownloadStatus::Completed { println!("Completed: {}", record.destination.display()); }
             else { println!("Status: {:?}", record.status); }
         }
-        _ => bail!("Usage: newtools3000-cli download add <url> <directory> | list | run <id>"),
+        _ => bail!("Usage: newtools3000-cli download add <url> <directory> | list | run <id> [2|4|8|16]"),
     }
     Ok(())
 }
