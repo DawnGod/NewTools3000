@@ -144,7 +144,7 @@ mod model_file_tests {
             ],
         };
         assert_eq!(original.append_document(additional).unwrap(), 1);
-        assert_eq!(original.plain_text(), "first\\nsecond\\nthird");
+        assert_eq!(original.plain_text(), "first\nsecond\nthird");
         assert_eq!(original.regions.iter().map(|region| region.order).collect::<Vec<_>>(), vec![0, 1, 2]);
 
         let before = original.clone();
