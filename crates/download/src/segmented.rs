@@ -263,8 +263,8 @@ impl DownloadManager {
         let value = response.headers().get(CONTENT_RANGE).and_then(|v| v.to_str().ok());
         let Some((start,end,Some(total))) = value.and_then(|v| parse_content_range(v).ok()) else { return Ok(None); };
         if start != 0 || end != 0 || total < 2 { return Ok(None); }
-        let (validator_name, validator) = if let Some(v) = response.headers().get(ETAG).and_then(|v| v.to_str().ok()).filter(|v| !v.starts_with("W/")) {
-            (Some("etag"), Some(v.to_owned()))
+        let (validator_name, validator) = if let Some(v) = strong_etag(response.headers()) {
+            (Some("etag"), Some(v))
         } else if let Some(v) = strong_last_modified(response.headers()) {
             (Some("last_modified"), Some(v))
         } else { (None,None) };
@@ -337,7 +337,7 @@ impl DownloadManager {
         validate_segment_content_length(response.headers(), remaining)?;
         if let Some((validator_name,value))=validator {
             let header=if validator_name=="etag"{ETAG}else{LAST_MODIFIED};
-            ensure!(response.headers().get(header).and_then(|v|v.to_str().ok())==Some(value),"Remote resource changed during segmented download");
+            ensure!(single_header_value(response.headers(),header)==Some(value),"Remote resource changed during segmented download");
         }
         let mut file=OpenOptions::new().create(true).append(true).open(path)?;
         let mut buffer=vec![0u8;BUFFER_SIZE];
@@ -416,14 +416,29 @@ fn remove_segment_files(whole: &Path) {
     }
 }
 
+fn single_header_value<'a>(headers:&'a reqwest::header::HeaderMap,name:&reqwest::header::HeaderName)->Option<&'a str>{
+    let mut values=headers.get_all(name).iter();
+    let value=values.next()?.to_str().ok()?;
+    if values.next().is_some() { return None; }
+    Some(value)
+}
+
+fn strong_etag(headers:&reqwest::header::HeaderMap)->Option<String>{
+    let value=single_header_value(headers,&ETAG)?;
+    if value.starts_with("W/") || !value.starts_with('"') || !value.ends_with('"') {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
 fn strong_last_modified(headers:&reqwest::header::HeaderMap)->Option<String>{
-    let modified=headers.get(LAST_MODIFIED)?.to_str().ok()?;
-    let date=headers.get(reqwest::header::DATE)?.to_str().ok()?;
+    let modified=single_header_value(headers,&LAST_MODIFIED)?;
+    let date=single_header_value(headers,&reqwest::header::DATE)?;
     let modified=httpdate::parse_http_date(modified).ok()?;
     let date=httpdate::parse_http_date(date).ok()?;
     date.duration_since(modified).ok()
         .filter(|age|*age>=Duration::from_secs(60))?;
-    Some(headers.get(LAST_MODIFIED)?.to_str().ok()?.to_owned())
+    Some(single_header_value(headers,&LAST_MODIFIED)?.to_owned())
 }
 
 fn validate_segment_content_length(headers:&reqwest::header::HeaderMap,remaining:u64)->Result<()>{
@@ -579,6 +594,22 @@ mod tests {
     }
 
     #[test]
+    fn strong_etag_requires_a_single_quoted_non_weak_value() {
+        use reqwest::header::{HeaderMap,HeaderValue,ETAG};
+        let mut headers=HeaderMap::new();
+        headers.insert(ETAG,HeaderValue::from_static("\"v1\""));
+        assert_eq!(strong_etag(&headers).as_deref(),Some("\"v1\""));
+        headers.insert(ETAG,HeaderValue::from_static("W/\"v1\""));
+        assert!(strong_etag(&headers).is_none());
+        headers.insert(ETAG,HeaderValue::from_static("v1"));
+        assert!(strong_etag(&headers).is_none());
+        headers.remove(ETAG);
+        headers.append(ETAG,HeaderValue::from_static("\"v1\""));
+        headers.append(ETAG,HeaderValue::from_static("\"v1\""));
+        assert!(strong_etag(&headers).is_none());
+    }
+
+    #[test]
     fn last_modified_is_accepted_only_when_date_proves_strong_validator() {
         use reqwest::header::{HeaderMap,HeaderValue,DATE,LAST_MODIFIED};
         let mut headers=HeaderMap::new();
@@ -592,6 +623,10 @@ mod tests {
         assert!(strong_last_modified(&headers).is_none());
         headers.insert(LAST_MODIFIED,HeaderValue::from_static("not-an-http-date"));
         assert!(strong_last_modified(&headers).is_none());
+        headers.insert(LAST_MODIFIED,HeaderValue::from_static("Sun, 06 Nov 1994 08:48:00 GMT"));
+        headers.append(LAST_MODIFIED,HeaderValue::from_static("Sun, 06 Nov 1994 08:48:00 GMT"));
+        assert!(strong_last_modified(&headers).is_none());
+        headers.remove(LAST_MODIFIED);
         headers.remove(DATE);
         headers.insert(LAST_MODIFIED,HeaderValue::from_static("Sun, 06 Nov 1994 08:48:00 GMT"));
         assert!(strong_last_modified(&headers).is_none());
