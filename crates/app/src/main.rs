@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::VecDeque, ops::Range, path::PathBuf, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}, time::Duration};
+use std::{cell::RefCell, collections::{HashSet, VecDeque}, ops::Range, path::PathBuf, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}, time::Duration};
 
 use gpui::{Bounds, Pixels, canvas, div, img, px, rgb, rgba, App, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, KeyDownEvent, Render, Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, AnyWindowHandle, WindowHandle, FocusHandle, InputHandler, ShapedLine, TextRun, UTF16Selection, Point as GpuiPoint};
 use gpui::prelude::*;
@@ -174,6 +174,7 @@ struct RootView {
     ocr_progress: f32,
     ocr_document: Option<OcrDocument>,
     ocr_selected_region: Option<usize>,
+    ocr_selected_regions: HashSet<usize>,
     ocr_task: Option<OcrTask>,
     ocr_task_id: Option<u64>,
     ocr_region_target: Option<usize>,
@@ -1896,6 +1897,7 @@ impl RootView {
         self.ocr_selection_rect = None;
         self.ocr_document = None;
         self.ocr_selected_region = None;
+        self.ocr_selected_regions.clear();
         self.ocr_progress = 0.0;
         self.ocr_status = "图片已更新，请重新识别。".to_owned();
     }
@@ -2118,6 +2120,7 @@ impl RootView {
         self.ocr_selection_armed = false;
         self.ocr_document = None;
         self.ocr_selected_region = None;
+        self.ocr_selected_regions.clear();
         self.ocr_progress = 0.0;
         self.ocr_status = "正在准备离线识别…".to_owned();
         let task = spawn_ocr_file(&self.runtime, models, image_path);
@@ -2162,7 +2165,7 @@ impl RootView {
     }
 
     fn remove_ocr_region(&mut self, index: usize) {
-        if self.ocr_region_target.is_some()
+        if (self.ocr_region_target.is_some() || self.ocr_region_append)
             && self.ocr_task.as_ref().is_some_and(|task| !task.is_finished())
         {
             self.ocr_status = "区域重新识别期间暂不能删除或调整结果顺序。".to_owned();
@@ -2179,6 +2182,103 @@ impl RootView {
                 self.ocr_status = format!("已删除第 {} 条识别文本。", index + 1);
             }
             Err(error) => self.ocr_status = format!("删除识别文本失败：{error}"),
+        }
+    }
+
+    fn toggle_ocr_region_selection(&mut self, index: usize) {
+        if self.ocr_task.as_ref().is_some_and(|task| !task.is_finished())
+            && (self.ocr_region_target.is_some() || self.ocr_region_append)
+        {
+            self.ocr_status = "区域识别期间暂不能调整批量选择。".to_owned();
+            return;
+        }
+        let exists = self.ocr_document.as_ref().is_some_and(|document| index < document.regions.len());
+        if !exists { return; }
+        if !self.ocr_selected_regions.insert(index) {
+            self.ocr_selected_regions.remove(&index);
+        }
+        self.ocr_status = format!("已选择 {} 条识别文本。", self.ocr_selected_regions.len());
+    }
+
+    fn select_all_ocr_regions(&mut self) {
+        let count = self.ocr_document.as_ref().map_or(0, |document| document.regions.len());
+        if self.ocr_selected_regions.len() == count {
+            self.ocr_selected_regions.clear();
+        } else {
+            self.ocr_selected_regions = (0..count).collect();
+        }
+        self.ocr_status = format!("已选择 {} 条识别文本。", self.ocr_selected_regions.len());
+    }
+
+    fn copy_selected_ocr_regions(&mut self) {
+        let Some(document) = self.ocr_document.as_ref() else { return; };
+        let mut indices = self.ocr_selected_regions.iter().copied().collect::<Vec<_>>();
+        indices.sort_unstable();
+        let text = indices.into_iter()
+            .filter_map(|index| document.regions.get(index))
+            .map(|region| region.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if text.is_empty() {
+            self.ocr_status = "请先选择要复制的识别文本。".to_owned();
+            return;
+        }
+        match set_clipboard_text(&text) {
+            Ok(()) => self.ocr_status = format!("已复制 {} 条识别文本。", self.ocr_selected_regions.len()),
+            Err(error) => self.ocr_status = format!("复制所选识别文本失败：{error}"),
+        }
+    }
+
+    fn delete_selected_ocr_regions(&mut self) {
+        if self.ocr_task.as_ref().is_some_and(|task| !task.is_finished())
+            && (self.ocr_region_target.is_some() || self.ocr_region_append)
+        {
+            self.ocr_status = "区域识别期间暂不能批量删除结果。".to_owned();
+            return;
+        }
+        let mut indices = self.ocr_selected_regions.iter().copied().collect::<Vec<_>>();
+        if indices.is_empty() {
+            self.ocr_status = "请先选择要删除的识别文本。".to_owned();
+            return;
+        }
+        indices.sort_unstable_by(|left, right| right.cmp(left));
+        let result = (|| -> anyhow::Result<usize> {
+            let document = self.ocr_document.as_mut().context("OCR 结果已清空")?;
+            let mut removed = 0;
+            for index in indices {
+                if index < document.regions.len() {
+                    document.remove_region(index)?;
+                    removed += 1;
+                }
+            }
+            Ok(removed)
+        })();
+        match result {
+            Ok(removed) => {
+                self.ocr_selected_regions.clear();
+                self.ocr_selected_region = None;
+                self.ocr_status = format!("已批量删除 {removed} 条识别文本。");
+            }
+            Err(error) => self.ocr_status = format!("批量删除识别文本失败：{error}"),
+        }
+    }
+
+    fn move_ocr_region(&mut self, index: usize, target: usize) {
+        if self.ocr_task.as_ref().is_some_and(|task| !task.is_finished())
+            && (self.ocr_region_target.is_some() || self.ocr_region_append)
+        {
+            self.ocr_status = "区域识别期间暂不能调整结果顺序。".to_owned();
+            return;
+        }
+        let result = self.ocr_document.as_mut()
+            .context("OCR 结果已清空")
+            .and_then(|document| document.move_region(index, target));
+        match result {
+            Ok(()) => {
+                self.ocr_selected_region = Some(target);
+                self.ocr_status = format!("已将第 {} 条识别文本移动到第 {} 位。", index + 1, target + 1);
+            }
+            Err(error) => self.ocr_status = format!("调整识别文本顺序失败：{error}"),
         }
     }
 
@@ -4035,6 +4135,13 @@ impl Render for RootView {
                                                 })
                                                 .child(
                                                     div().flex().flex_wrap().gap_2()
+                                                        .child(div().id("ocr-select-all-regions").px_3().py_2().rounded_md().bg(panel_border).child(if self.ocr_document.as_ref().is_some_and(|document| self.ocr_selected_regions.len() == document.regions.len()) { "取消全选" } else { "全选文本" })
+                                                            .on_click(cx.listener(|this, _, _, cx| { this.select_all_ocr_regions(); cx.notify(); })))
+                                                        .when(!self.ocr_selected_regions.is_empty(), |actions| actions
+                                                            .child(div().id("ocr-copy-selected-regions").px_3().py_2().rounded_md().bg(panel_border).child(format!("复制所选（{}）", self.ocr_selected_regions.len()))
+                                                                .on_click(cx.listener(|this, _, _, cx| { this.copy_selected_ocr_regions(); cx.notify(); })))
+                                                            .child(div().id("ocr-delete-selected-regions").px_3().py_2().rounded_md().bg(panel_border).child("删除所选")
+                                                                .on_click(cx.listener(|this, _, _, cx| { this.delete_selected_ocr_regions(); cx.notify(); }))))
                                                         .child(div().id("ocr-copy-all").px_3().py_2().rounded_md().bg(panel_border).child("复制全部文本")
                                                             .on_click(cx.listener(|this, _, _, cx| { this.copy_ocr_text(); cx.notify(); })))
                                                         .child(div().id("ocr-export-text").px_3().py_2().rounded_md().bg(panel_border).child("导出 TXT")
@@ -4047,7 +4154,13 @@ impl Render for RootView {
                                                         .child(region.text.clone())
                                                         .child(div().flex().items_center().justify_between()
                                                             .child(div().text_xs().text_color(muted).child(format!("置信度 {:.1}% · x:{} y:{} · {}×{}", region.confidence * 100.0, region.bounds.x, region.bounds.y, region.bounds.width, region.bounds.height)))
-                                                            .child(div().id(format!("ocr-locate-region-{index}")).px_2().py_1().rounded_md().bg(panel).child("定位原图")
+                                                            .child(div().id(format!("ocr-select-region-{index}")).px_2().py_1().rounded_md().bg(if self.ocr_selected_regions.contains(&index) { accent } else { panel }).child(if self.ocr_selected_regions.contains(&index) { "已选择" } else { "选择" })
+                                                                 .on_click(cx.listener(move |this, _, _, cx| { this.toggle_ocr_region_selection(index); cx.notify(); })))
+                                                             .when(index > 0, |actions| actions.child(div().id(format!("ocr-move-up-{index}")).px_2().py_1().rounded_md().bg(panel).child("上移")
+                                                                 .on_click(cx.listener(move |this, _, _, cx| { this.move_ocr_region(index, index - 1); cx.notify(); }))))
+                                                             .when(index + 1 < document.regions.len(), |actions| actions.child(div().id(format!("ocr-move-down-{index}")).px_2().py_1().rounded_md().bg(panel).child("下移")
+                                                                 .on_click(cx.listener(move |this, _, _, cx| { this.move_ocr_region(index, index + 1); cx.notify(); }))))
+                                                             .child(div().id(format!("ocr-locate-region-{index}")).px_2().py_1().rounded_md().bg(panel).child("定位原图")
                                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                                     this.ocr_selected_region = if this.ocr_selected_region == Some(index) { None } else { Some(index) };
                                                                     this.ocr_status = if this.ocr_selected_region.is_some() {
