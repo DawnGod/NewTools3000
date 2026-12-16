@@ -58,3 +58,8 @@ The default removes orphan-prone partial data together with the task. Keeping pa
 
 
 The GPUI delete action also handles active transfers: it requests cancellation first, waits for the worker's terminal event, then removes the paused task and its partial data. A running task is never deleted out from under its worker.
+
+
+### Worker lease fencing
+
+Each successful task claim atomically increments `lease_generation`. The worker retains that generation for its lifetime. Lease renewal, progress persistence, and every worker-owned state transition are conditional on both the task ID and generation. If a lease expires and another manager claims the task, the new generation fences the previous worker: its renewal and state commits affect zero rows and return an ownership error. Existing databases are migrated in place with generation zero for legacy rows. Startup finalization recovery remains a separate administrative transition because it runs only after lease-expiry recovery has made the task unowned.
