@@ -133,7 +133,6 @@ fn handle_mcp_request(request: Value) -> Value {
     if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
         || object.get("method").and_then(Value::as_str).is_none()
         || object.get("method").and_then(Value::as_str).is_some_and(str::is_empty)
-        || object.keys().any(|key| !matches!(key.as_str(), "jsonrpc" | "id" | "method" | "params"))
     {
         return json!({"jsonrpc":"2.0","id":object.get("id").cloned().unwrap_or(Value::Null),"error":{"code":-32600,"message":"Invalid Request"}});
     }
@@ -312,11 +311,21 @@ mod tests {
             json!(null),
             json!({"jsonrpc":"1.0","id":1,"method":"ping"}),
             json!({"jsonrpc":"2.0","id":1,"method":""}),
-            json!({"jsonrpc":"2.0","id":1,"method":"ping","unexpected":true}),
             json!({"jsonrpc":"2.0","id":[],"method":"ping"}),
         ] {
             assert_eq!(handle_mcp_request(request)["error"]["code"], -32600);
         }
+    }
+
+    #[test]
+    fn mcp_allows_forward_compatible_request_metadata() {
+        let response = handle_mcp_request(json!({
+            "jsonrpc":"2.0",
+            "id":1,
+            "method":"ping",
+            "_meta":{"progressToken":"request-1"}
+        }));
+        assert_eq!(response["result"], json!({}));
     }
 
     #[test]
