@@ -632,6 +632,9 @@ mod tests {
         headers.remove(DATE);
         headers.insert(LAST_MODIFIED,HeaderValue::from_static("Sun, 06 Nov 1994 08:48:00 GMT"));
         assert!(strong_last_modified(&headers).is_none());
+        headers.insert(DATE,HeaderValue::from_static("Sun, 06 Nov 1994 08:50:00 GMT"));
+        headers.append(DATE,HeaderValue::from_static("Sun, 06 Nov 1994 08:50:00 GMT"));
+        assert!(strong_last_modified(&headers).is_none());
     }
 
     #[test]
