@@ -415,7 +415,15 @@ impl DownloadManager {
         let mut buffer = vec![0_u8; BUFFER_SIZE];
         loop {
             if cancelled() { file.flush()?; file.sync_all()?; return Ok(Transfer::Paused(bytes, total)); }
-            let count = response.read(&mut buffer).context("HTTP response stream failed")?;
+            let count = match response.read(&mut buffer) {
+                Ok(count) => count,
+                Err(_error) if cancelled() => {
+                    file.flush()?;
+                    file.sync_all()?;
+                    return Ok(Transfer::Paused(bytes,total));
+                }
+                Err(error) => return Err(error).context("HTTP response stream failed"),
+            };
             if count == 0 { break; }
             let next_bytes = bytes.checked_add(count as u64).context("Download size overflow")?;
             if let Some(expected) = expected_response_end {
