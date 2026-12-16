@@ -106,11 +106,12 @@ fn run_download(args: Vec<String>) -> Result<()> {
 fn run_mcp() -> Result<()> {
     let stdin = io::stdin();
     let mut stdout = io::BufWriter::new(io::stdout().lock());
+    let mut session = McpSession::default();
     for line in stdin.lock().lines() {
         let line = line?;
         if line.trim().is_empty() { continue; }
         let response = match serde_json::from_str::<Value>(&line) {
-            Ok(request) => handle_mcp_request(request),
+            Ok(request) => session.handle(request),
             Err(error) => json!({
                 "jsonrpc": "2.0",
                 "id": null,
@@ -124,6 +125,52 @@ fn run_mcp() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[derive(Default)]
+struct McpSession {
+    initialize_accepted: bool,
+    initialized: bool,
+}
+
+impl McpSession {
+    fn handle(&mut self, request: Value) -> Value {
+        let method = request.get("method").and_then(Value::as_str).unwrap_or_default();
+        let has_id = request.get("id").is_some();
+
+        if method == "initialize" {
+            if self.initialize_accepted || self.initialized {
+                return request.get("id").cloned().map(|id| json!({
+                    "jsonrpc":"2.0","id":id,
+                    "error":{"code":-32600,"message":"Invalid Request: initialize has already been called"}
+                })).unwrap_or(Value::Null);
+            }
+            let response = handle_mcp_request(request);
+            self.initialize_accepted = response.get("result").is_some();
+            return response;
+        }
+
+        if method == "notifications/initialized" {
+            if self.initialize_accepted {
+                self.initialized = true;
+            }
+            return Value::Null;
+        }
+
+        if !self.initialized {
+            return if has_id {
+                json!({
+                    "jsonrpc":"2.0",
+                    "id":request.get("id").cloned().unwrap_or(Value::Null),
+                    "error":{"code":-32002,"message":"Server not initialized"}
+                })
+            } else {
+                Value::Null
+            };
+        }
+
+        handle_mcp_request(request)
+    }
 }
 
 fn handle_mcp_request(request: Value) -> Value {
@@ -344,6 +391,45 @@ mod tests {
         ] {
             assert_eq!(handle_mcp_request(request)["error"]["code"], -32600);
         }
+    }
+
+    #[test]
+    fn mcp_session_requires_initialize_and_initialized_notification() {
+        let mut session = McpSession::default();
+        let early = session.handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
+        assert_eq!(early["error"]["code"], -32002);
+
+        let initialized = session.handle(json!({
+            "jsonrpc":"2.0","id":2,"method":"initialize",
+            "params":{
+                "protocolVersion":"2024-11-05",
+                "capabilities":{},
+                "clientInfo":{"name":"test-client","version":"1.0"}
+            }
+        }));
+        assert_eq!(initialized["result"]["protocolVersion"], "2024-11-05");
+
+        let still_early = session.handle(json!({"jsonrpc":"2.0","id":3,"method":"tools/list"}));
+        assert_eq!(still_early["error"]["code"], -32002);
+
+        assert!(session.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_null());
+        let ready = session.handle(json!({"jsonrpc":"2.0","id":4,"method":"tools/list"}));
+        assert!(ready["result"]["tools"].is_array());
+    }
+
+    #[test]
+    fn mcp_session_rejects_repeated_initialization() {
+        let mut session = McpSession::default();
+        let request = json!({
+            "jsonrpc":"2.0","id":1,"method":"initialize",
+            "params":{
+                "protocolVersion":"2024-11-05",
+                "capabilities":{},
+                "clientInfo":{"name":"test-client","version":"1.0"}
+            }
+        });
+        assert!(session.handle(request.clone())["result"].is_object());
+        assert_eq!(session.handle(request)["error"]["code"], -32600);
     }
 
     #[test]
