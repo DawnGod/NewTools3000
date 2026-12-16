@@ -106,18 +106,18 @@ impl PreparedOcrImage {
         ensure!(u64::from(target_width) * u64::from(target_height) <= 50_000_000,
             "预处理后的 OCR 图片超过 5000 万像素限制");
 
+        if target_width != rotated_width || target_height != rotated_height {
+            image = DynamicImage::ImageRgba8(imageops::resize(
+                &image.to_rgba8(), target_width, target_height, FilterType::Lanczos3,
+            ));
+        }
+
         if let Some(threshold) = options.preprocess.binarize_threshold {
             let mut luminance = image.to_luma8();
             for pixel in luminance.pixels_mut() {
                 pixel.0[0] = if pixel.0[0] >= threshold { 255 } else { 0 };
             }
             image = DynamicImage::ImageLuma8(luminance);
-        }
-
-        if target_width != rotated_width || target_height != rotated_height {
-            image = DynamicImage::ImageRgba8(imageops::resize(
-                &image.to_rgba8(), target_width, target_height, FilterType::Lanczos3,
-            ));
         }
 
         Ok(Self {
