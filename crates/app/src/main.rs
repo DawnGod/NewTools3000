@@ -1900,7 +1900,41 @@ impl RootView {
         self.ocr_selected_region = None;
         self.ocr_selected_regions.clear();
         self.ocr_progress = 0.0;
-        self.ocr_status = "图片已更新，请重新识别。".to_owned();
+        self.ocr_status = "识别图片已更新，请重新开始识别。".to_owned();
+    }
+
+    fn select_ocr_image(&mut self) {
+        if self.ocr_task.as_ref().is_some_and(|task| !task.is_finished()) {
+            self.ocr_status = "当前已有 OCR 任务正在执行，请先取消或等待完成。".to_owned();
+            return;
+        }
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("选择需要识别的图片")
+            .add_filter("图片", &["png", "jpg", "jpeg"])
+            .pick_file() else {
+            self.ocr_status = "已取消选择图片。".to_owned();
+            return;
+        };
+        let supported = path.extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| matches!(extension.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg"));
+        if !supported {
+            self.ocr_status = "目前仅支持 PNG 和 JPEG 图片。".to_owned();
+            return;
+        }
+        match std::fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() && metadata.len() > 0 => {}
+            Ok(_) => {
+                self.ocr_status = "所选路径不是有效的非空图片文件。".to_owned();
+                return;
+            }
+            Err(error) => {
+                self.ocr_status = format!("无法读取所选图片：{error}");
+                return;
+            }
+        }
+        self.latest_capture_path = Some(Arc::from(path));
+        self.reset_ocr_for_new_capture();
     }
 
 
@@ -4035,12 +4069,13 @@ impl Render for RootView {
                                                     this.ocr_status = "正在取消模型安装…".to_owned();
                                                     cx.notify();
                                                 })))))
-                                        .child(format!("当前图片：{}", self.latest_capture_path.as_ref().map(|path| path.display().to_string()).unwrap_or_else(|| "尚无最近截图".to_owned())))
+                                        .child(format!("当前图片：{}", self.latest_capture_path.as_ref().map(|path| path.display().to_string()).unwrap_or_else(|| "尚未选择图片".to_owned())))
+                                        .child(div().flex().gap_2()
+                                            .child(div().id("ocr-select-image").px_3().py_2().rounded_md().bg(panel_border).child("选择图片")
+                                                .on_click(cx.listener(|this, _, _, cx| { this.select_ocr_image(); cx.notify(); })))
+                                            .child(div().id("ocr-run").px_3().py_2().rounded_md().bg(accent).child("开始识别")
+                                                .on_click(cx.listener(|this, _, _, cx| { this.run_ocr(); cx.notify(); }))))
                                         .child(format!("任务状态：{} · {:.0}%", self.ocr_status, self.ocr_progress * 100.0))
-                                        .child(
-                                            div().id("ocr-run").px_3().py_2().rounded_md().bg(accent).child("识别最近截图")
-                                                .on_click(cx.listener(|this, _, _, cx| { this.run_ocr(); cx.notify(); }))
-                                        )
                                         .when(self.ocr_task.is_some(), |panel_content| {
                                             panel_content.child(
                                                 div().id("ocr-cancel").px_3().py_2().rounded_md().bg(panel_border).child("取消识别")
