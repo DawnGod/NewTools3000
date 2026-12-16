@@ -2200,6 +2200,12 @@ impl RootView {
         }
     }
 
+    fn reset_ocr_options(&mut self) {
+        self.ocr_options = OcrOptions::default();
+        self.persist_ocr_options();
+        self.ocr_status = "已恢复并保存 OCR 默认参数。".to_owned();
+    }
+
     fn cycle_ocr_rotation(&mut self) {
         self.ocr_options.rotation = match self.ocr_options.rotation {
             OcrRotation::None => OcrRotation::Clockwise90,
@@ -4342,7 +4348,9 @@ impl Render for RootView {
                                                 .child(div().id("ocr-option-binarize").px_3().py_2().rounded_md().bg(panel_border).child(format!("二值化：{}", self.ocr_options.preprocess.binarize_threshold.map_or("关闭".to_owned(), |value| value.to_string())))
                                                     .on_click(cx.listener(|this, _, _, cx| { this.cycle_ocr_binarization(); cx.notify(); })))
                                                 .child(div().id("ocr-option-max-dimension").px_3().py_2().rounded_md().bg(panel_border).child(format!("处理上限：{}px", self.ocr_options.preprocess.max_dimension))
-                                                    .on_click(cx.listener(|this, _, _, cx| { this.cycle_ocr_max_dimension(); cx.notify(); }))))
+                                                    .on_click(cx.listener(|this, _, _, cx| { this.cycle_ocr_max_dimension(); cx.notify(); })))
+                                                .child(div().id("ocr-option-reset").px_3().py_2().rounded_md().bg(panel_border).child("恢复默认")
+                                                    .on_click(cx.listener(|this, _, _, cx| { this.reset_ocr_options(); cx.notify(); }))))
                                             .child(div().text_xs().text_color(muted).child("参数自动保存并应用于后续识别。二值化适合扫描件；高分辨率处理会增加内存占用。")))
                                         .child(format!("任务状态：{} · {:.0}%", self.ocr_status, self.ocr_progress * 100.0))
                                         .when(self.ocr_task.is_some(), |panel_content| {
