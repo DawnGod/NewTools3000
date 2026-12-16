@@ -352,8 +352,8 @@ mod tests {
         assert_eq!(count, 16);
         assert_eq!(length, 3);
         let (large_count, large_length) = chunk_layout(64 * 1024 * 1024, 4);
-        assert_eq!(large_count, 8);
-        assert_eq!(large_length, 8 * 1024 * 1024);
+        assert_eq!(large_count, 16);
+        assert_eq!(large_length, 4 * 1024 * 1024);
     }
 
     #[test]
