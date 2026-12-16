@@ -31,6 +31,8 @@ pub struct AppConfig {
     pub download_speed_limit_kib: u32,
     /// Number of parallel HTTP range workers per download (2, 4, 8, or 16).
     pub download_connections: u32,
+    /// Maximum number of simultaneous download tasks managed by the GPUI queue.
+    pub download_max_concurrent_tasks: u32,
     pub language: String,
 }
 
@@ -50,6 +52,7 @@ impl Default for AppConfig {
             input_expansion_enabled: false,
             download_speed_limit_kib: 0,
             download_connections: 4,
+            download_max_concurrent_tasks: 3,
             language: "system".to_owned(),
         }
     }
@@ -101,6 +104,9 @@ impl ConfigStore {
         if !matches!(config.download_connections, 2 | 4 | 8 | 16) {
             config.download_connections = 4;
         }
+        if !(1..=8).contains(&config.download_max_concurrent_tasks) {
+            config.download_max_concurrent_tasks = 3;
+        }
         Ok(config)
     }
 
@@ -112,6 +118,9 @@ impl ConfigStore {
         normalized.schema_version = 1;
         if !matches!(normalized.download_connections, 2 | 4 | 8 | 16) {
             normalized.download_connections = 4;
+        }
+        if !(1..=8).contains(&normalized.download_max_concurrent_tasks) {
+            normalized.download_max_concurrent_tasks = 3;
         }
         let contents = serde_json::to_vec_pretty(&normalized)?;
         let mut temporary = NamedTempFile::new_in(parent)?;
@@ -139,6 +148,7 @@ mod tests {
         assert!(!config.input_expansion_enabled);
         assert_eq!(config.download_speed_limit_kib, 0);
         assert_eq!(config.download_connections, 4);
+        assert_eq!(config.download_max_concurrent_tasks, 3);
     }
 
     #[test]
@@ -155,7 +165,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = ConfigStore::in_directory(dir.path());
         fs::create_dir_all(dir.path()).unwrap();
-        fs::write(store.path(), r#"{"schema_version":1,"download_connections":99}"#).unwrap();
+        fs::write(store.path(), r#"{"schema_version":1,"download_connections":99,"download_max_concurrent_tasks":99}"#).unwrap();
         assert_eq!(store.load().unwrap().download_connections, 4);
     }
 
@@ -163,12 +173,13 @@ mod tests {
     fn config_round_trips() {
         let dir = tempfile::tempdir().unwrap();
         let store = ConfigStore::in_directory(dir.path());
-        let config = AppConfig { launch_at_login: true, clipboard_template_variable_enabled: true, clipboard_capture_rich_text_enabled: true, clipboard_capture_images_enabled: true, clipboard_capture_files_enabled: true, input_expansion_enabled: true, download_speed_limit_kib: 2048, download_connections: 8, language: "zh-CN".into(), ..Default::default() };
+        let config = AppConfig { launch_at_login: true, clipboard_template_variable_enabled: true, clipboard_capture_rich_text_enabled: true, clipboard_capture_images_enabled: true, clipboard_capture_files_enabled: true, input_expansion_enabled: true, download_speed_limit_kib: 2048, download_connections: 8, download_max_concurrent_tasks: 5, language: "zh-CN".into(), ..Default::default() };
         store.save(&config).unwrap();
         assert!(store.load().unwrap().launch_at_login);
         assert_eq!(store.load().unwrap().language, "zh-CN");
         assert_eq!(store.load().unwrap().download_speed_limit_kib, 2048);
         assert_eq!(store.load().unwrap().download_connections, 8);
+        assert_eq!(store.load().unwrap().download_max_concurrent_tasks, 5);
         assert!(store.load().unwrap().clipboard_template_variable_enabled);
         assert!(store.load().unwrap().clipboard_capture_rich_text_enabled);
         assert!(store.load().unwrap().clipboard_capture_images_enabled);

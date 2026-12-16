@@ -2784,11 +2784,12 @@ impl RootView {
             return;
         }
         let active = self.download_tasks.iter().filter(|(_, task)| !task.is_finished()).count();
-        if active >= 3 {
+        let max_concurrent = self.config.download_max_concurrent_tasks.clamp(1, 8) as usize;
+        if active >= max_concurrent {
             if !self.download_pending.contains(&id) {
                 self.download_pending.push_back(id);
             }
-            self.download_status = format!("下载任务 #{id} 已加入等待队列（最多 3 个并发）");
+            self.download_status = format!("下载任务 #{id} 已加入等待队列（最多 {max_concurrent} 个并发）");
             return;
         }
         let Some(manager) = self.download_manager.clone() else {
@@ -2825,7 +2826,8 @@ impl RootView {
 
     fn pump_download_queue(&mut self) {
         self.download_tasks.retain(|(_, task)| !task.is_finished());
-        while self.download_tasks.len() < 3 {
+        let max_concurrent = self.config.download_max_concurrent_tasks.clamp(1, 8) as usize;
+        while self.download_tasks.len() < max_concurrent {
             let Some(id) = self.download_pending.pop_front() else { break; };
             self.start_download(id);
         }
@@ -3894,7 +3896,7 @@ impl Render for RootView {
                                         .child(div().flex().gap_2().flex_wrap()
                                             .child(div().id("download-add-from-clipboard").px_3().py_2().rounded_md().bg(accent).child("从剪贴板添加链接")
                                                 .on_click(cx.listener(|this, _, _, cx| { this.add_download_from_clipboard(); cx.notify(); })))
-                                            .child(div().id("download-start-queue").px_3().py_2().rounded_md().bg(panel_border).child("启动队列（最多 3 个并发）")
+                                            .child(div().id("download-start-queue").px_3().py_2().rounded_md().bg(panel_border).child(format!("启动队列（最多 {} 个并发）", self.config.download_max_concurrent_tasks))
                                                 .on_click(cx.listener(|this, _, _, cx| { this.queue_all_downloads(); cx.notify(); })))
                                             .child(div().id("download-refresh").px_3().py_2().rounded_md().bg(panel_border).child("刷新")
                                                 .on_click(cx.listener(|this, _, _, cx| { this.refresh_download_records(); cx.notify(); }))))
@@ -4210,6 +4212,15 @@ impl Render for RootView {
                                             };
                                         }))
                                         .child(div().text_xs().text_color(muted).child("连接数决定单个下载任务的并行分块 worker 数；分块数会多于 worker，空闲 worker 自动领取后续分块。连接数越多不代表突破全局限速。"))
+                                        .child(format!("同时下载任务数：{}", self.config.download_max_concurrent_tasks))
+                                        .child(self.setting_button("切换同时下载任务数（1–8）".to_owned(), "setting-download-max-concurrent", cx, |config| {
+                                            config.download_max_concurrent_tasks = if config.download_max_concurrent_tasks >= 8 {
+                                                1
+                                            } else {
+                                                config.download_max_concurrent_tasks.max(1) + 1
+                                            };
+                                        }))
+                                        .child(div().text_xs().text_color(muted).child("此设置控制队列中同时运行的任务数；每个任务内部的分段连接数由上方单独控制。"))
                                         .child(format!("系统级输入功能：{}", if self.config.input_expansion_enabled { "开启" } else { "关闭" }))
                                         .child(div().id("toggle-input-expansion").px_3().py_2().rounded_md().bg(accent)
                                             .child(if self.config.input_expansion_enabled { "关闭系统输入功能" } else { "启用系统输入功能" })
