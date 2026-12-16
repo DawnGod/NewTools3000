@@ -274,8 +274,12 @@ impl DownloadManager {
             }
             Err(error) => {
                 let bytes = fs::metadata(&partial).map(|m| m.len()).unwrap_or(existing);
-                let _ = self.set_state(id, DownloadStatus::Failed, bytes, record.total_bytes, Some(error.to_string()));
-                return Err(error);
+                if cancelled() {
+                    self.set_state(id,DownloadStatus::Paused,bytes,record.total_bytes,None)?;
+                } else {
+                    let _ = self.set_state(id, DownloadStatus::Failed, bytes, record.total_bytes, Some(error.to_string()));
+                    return Err(error);
+                }
             }
         }
         self.get(id)?.ok_or_else(|| anyhow!("Download disappeared after transfer"))
@@ -307,13 +311,13 @@ impl DownloadManager {
 
     fn transfer(&self, record: &DownloadRecord, partial: &Path, existing: u64, max_bytes: Option<u64>, cancelled: &mut impl FnMut() -> bool, progress: &mut impl FnMut(DownloadProgress)) -> Result<Transfer> {
         if cancelled() {
-            return Ok(Transfer::Paused(existing,None));
+            return Ok(Transfer::Paused(existing,record.total_bytes));
         }
         let mut request = self.client.get(&record.url);
         if existing > 0 { request = request.header(RANGE, format!("bytes={existing}-")); }
         let mut response = request.send().context("HTTP request failed")?;
         if cancelled() {
-            return Ok(Transfer::Paused(existing,None));
+            return Ok(Transfer::Paused(existing,record.total_bytes));
         }
         ensure!(response.status().is_success(), "HTTP server returned {}", response.status());
         let is_partial = response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
