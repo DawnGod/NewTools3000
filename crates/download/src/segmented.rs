@@ -343,7 +343,15 @@ impl DownloadManager {
         let mut buffer=vec![0u8;BUFFER_SIZE];
         let mut written = existing;
         while !stop.load(Ordering::Acquire) {
-            let n=response.read(&mut buffer)?;
+            let n=match response.read(&mut buffer) {
+                Ok(n)=>n,
+                Err(_error) if stop.load(Ordering::Acquire) => {
+                    file.flush()?;
+                    file.sync_all()?;
+                    return Ok(file.metadata()?.len());
+                }
+                Err(error)=>return Err(error.into()),
+            };
             if n==0{break;}
             let next_written = written.checked_add(n as u64).context("Segment byte count overflow")?;
             ensure!(next_written <= expected, "Segment response exceeded the requested byte range");
