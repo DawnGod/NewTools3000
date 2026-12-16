@@ -99,15 +99,7 @@ pub fn evaluate_dataset_with_options(
     options: &OcrOptions,
 ) -> Result<OcrEvaluationReport> {
     options.validate()?;
-    let manifest_path = manifest_path.as_ref();
-    let manifest_bytes = std::fs::read(manifest_path)
-        .with_context(|| format!("failed to read OCR evaluation manifest: {}", manifest_path.display()))?;
-    ensure!(manifest_bytes.len() <= 16 * 1024 * 1024, "OCR evaluation manifest exceeds 16 MiB");
-    let dataset: OcrEvaluationDataset = serde_json::from_slice(&manifest_bytes)
-        .context("OCR evaluation manifest is not valid JSON")?;
-    validate_dataset(&dataset)?;
-
-    let base_directory = manifest_path.parent().unwrap_or_else(|| Path::new("."));
+    let dataset = load_evaluation_dataset(manifest_path)?;
     let engine = OcrEngine::load(models).context("failed to initialize OCR evaluation engine")?;
     let mut samples = Vec::with_capacity(dataset.samples.len());
     let mut total_inference_ms = 0_u128;
@@ -122,7 +114,7 @@ pub fn evaluate_dataset_with_options(
     let mut report_text_bytes = 0_usize;
 
     for sample in &dataset.samples {
-        let image_path = resolve_sample_path(base_directory, &sample.image_path)?;
+        let image_path = sample.image_path.clone();
         let started = Instant::now();
         let image = load_ocr_image(&image_path)
             .with_context(|| format!("failed to load OCR evaluation image '{}'", sample.id))?;
@@ -198,6 +190,24 @@ pub fn evaluate_dataset_with_options(
 }
 
 /// Validate a dataset before model initialization or image access.
+/// Load and validate a dataset manifest and resolve every image to a regular local file.
+/// This preflight check does not initialize or download an OCR model.
+pub fn load_evaluation_dataset(manifest_path: impl AsRef<Path>) -> Result<OcrEvaluationDataset> {
+    let manifest_path = manifest_path.as_ref();
+    let manifest_bytes = std::fs::read(manifest_path)
+        .with_context(|| format!("failed to read OCR evaluation manifest: {}", manifest_path.display()))?;
+    ensure!(manifest_bytes.len() <= 16 * 1024 * 1024, "OCR evaluation manifest exceeds 16 MiB");
+    let mut dataset: OcrEvaluationDataset = serde_json::from_slice(&manifest_bytes)
+        .context("OCR evaluation manifest is not valid JSON")?;
+    validate_dataset(&dataset)?;
+    let base_directory = manifest_path.parent().unwrap_or_else(|| Path::new("."));
+    for sample in &mut dataset.samples {
+        sample.image_path = resolve_sample_path(base_directory, &sample.image_path)
+            .with_context(|| format!("invalid image path for OCR evaluation sample '{}'", sample.id))?;
+    }
+    Ok(dataset)
+}
+
 pub fn validate_dataset(dataset: &OcrEvaluationDataset) -> Result<()> {
     ensure!(dataset.version == DATASET_VERSION, "unsupported OCR evaluation dataset version: {}", dataset.version);
     ensure!(!dataset.samples.is_empty(), "OCR evaluation dataset must contain at least one sample");
@@ -263,6 +273,42 @@ fn levenshtein<T: Eq>(left: &[T], right: &[T]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loads_manifest_and_resolves_relative_image_paths() {
+        let directory = tempfile::tempdir().unwrap();
+        let image_path = directory.path().join("sample.png");
+        let manifest_path = directory.path().join("dataset.json");
+        std::fs::write(&image_path, b"placeholder image bytes").unwrap();
+        let dataset = OcrEvaluationDataset {
+            version: 1,
+            samples: vec![OcrEvaluationSample {
+                id: "sample-1".to_owned(),
+                image_path: PathBuf::from("sample.png"),
+                expected_text: "hello".to_owned(),
+            }],
+        };
+        std::fs::write(&manifest_path, serde_json::to_vec(&dataset).unwrap()).unwrap();
+
+        let loaded = load_evaluation_dataset(&manifest_path).unwrap();
+        assert_eq!(loaded.samples[0].image_path, image_path.canonicalize().unwrap());
+    }
+
+    #[test]
+    fn manifest_preflight_rejects_missing_images() {
+        let directory = tempfile::tempdir().unwrap();
+        let manifest_path = directory.path().join("dataset.json");
+        let dataset = OcrEvaluationDataset {
+            version: 1,
+            samples: vec![OcrEvaluationSample {
+                id: "missing".to_owned(),
+                image_path: PathBuf::from("missing.png"),
+                expected_text: "hello".to_owned(),
+            }],
+        };
+        std::fs::write(&manifest_path, serde_json::to_vec(&dataset).unwrap()).unwrap();
+        assert!(load_evaluation_dataset(&manifest_path).is_err());
+    }
 
     #[test]
     fn levenshtein_handles_insertions_deletions_and_unicode() {
