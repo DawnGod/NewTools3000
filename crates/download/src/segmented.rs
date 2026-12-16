@@ -280,7 +280,17 @@ impl DownloadManager {
             }
             false
         };
-        let merge_result = merge_segments_cancellable(&whole,chunk_count,probe.total,&mut merge_cancelled);
+        let merge_result = merge_segments_cancellable_with_install(
+            &whole,
+            chunk_count,
+            probe.total,
+            &mut merge_cancelled,
+            &mut |temp, whole, backup, had_previous| {
+                self.with_worker_lease(id, generation, || {
+                    install_merged_file(temp, whole, backup, had_previous)
+                })
+            },
+        );
         drop(merge_cancelled);
         if merge_lease_lost {
             return Err(anyhow!("Download task ownership was lost during segment merge"));
@@ -478,6 +488,22 @@ fn segment_path(whole:&Path,index:usize)->PathBuf{
     whole.with_file_name(format!("{}.segment-{index:05}",whole.file_name().and_then(|v|v.to_str()).unwrap_or("download")))
 }
 
+fn install_merged_file(temp:&Path,whole:&Path,backup:&Path,had_previous:bool)->Result<()>{
+    if had_previous {
+        fs::rename(whole,backup).context("Unable to preserve the previous partial download")?;
+    }
+    if let Err(error)=fs::rename(temp,whole) {
+        if had_previous {
+            fs::rename(backup,whole).context("Merge failed and the previous partial could not be restored")?;
+        }
+        return Err(error).context("Unable to install merged download");
+    }
+    if had_previous {
+        fs::remove_file(backup).context("Merged file is ready, but the previous partial backup could not be removed")?;
+    }
+    Ok(())
+}
+
 fn remove_segment_files(whole: &Path) {
     let Some(parent) = whole.parent() else { return; };
     let prefix = format!("{}.segment-", whole.file_name().and_then(|name| name.to_str()).unwrap_or("download"));
@@ -539,6 +565,19 @@ fn merge_segments_cancellable(
     total:u64,
     cancelled:&mut impl FnMut()->bool,
 )->Result<bool>{
+    let mut install = |temp:&Path,whole:&Path,backup:&Path,had_previous:bool| {
+        install_merged_file(temp,whole,backup,had_previous)
+    };
+    merge_segments_cancellable_with_install(whole,count,total,cancelled,&mut install)
+}
+
+fn merge_segments_cancellable_with_install(
+    whole:&Path,
+    count:usize,
+    total:u64,
+    cancelled:&mut impl FnMut()->bool,
+    install:&mut impl FnMut(&Path,&Path,&Path,bool)->Result<()>,
+)->Result<bool>{
     let temp=whole.with_extension("merge");
     let backup=whole.with_extension("merge-backup");
     let result=(||->Result<bool>{
@@ -588,25 +627,11 @@ fn merge_segments_cancellable(
         }
         drop(output);
 
-        // Preserve a pre-existing partial until the new merged file is ready.
-        // The backup also makes replacement work on platforms where rename
-        // cannot overwrite an existing destination.
+        // The caller holds the SQLite immediate transaction while these
+        // final renames run. A competing manager cannot claim a new generation
+        // between the ownership check and replacement of the partial file.
         let had_previous=whole.exists();
-        if had_previous { fs::rename(whole,&backup).context("Unable to preserve the previous partial download")?; }
-        if cancelled() {
-            if had_previous {
-                fs::rename(&backup,whole).context("Merge cancelled and the previous partial could not be restored")?;
-            }
-            let _=fs::remove_file(&temp);
-            return Ok(true);
-        }
-        if let Err(error)=fs::rename(&temp,whole) {
-            if had_previous {
-                fs::rename(&backup,whole).context("Merge failed and the previous partial could not be restored")?;
-            }
-            return Err(error).context("Unable to install merged download");
-        }
-        if had_previous { fs::remove_file(&backup).context("Merged file is ready, but the previous partial backup could not be removed")?; }
+        install(&temp,whole,&backup,had_previous)?;
         Ok(false)
     })();
     if result.is_err() { let _=fs::remove_file(&temp); }
