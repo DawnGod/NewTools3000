@@ -1928,6 +1928,22 @@ impl RootView {
         self.action_tasks.push(task);
     }
 
+    fn is_ocr_text_editing(&self) -> bool {
+        self.input_field_editing
+            .as_ref()
+            .is_some_and(|(_, field)| *field == InputRuleField::OcrText)
+    }
+
+    /// Keep OCR result indices stable while a text editor is bound to one region.
+    fn reject_ocr_action_during_text_edit(&mut self, action: &str) -> bool {
+        if self.is_ocr_text_editing() {
+            self.ocr_status = format!("请先保存或取消当前文本编辑，再{action}。");
+            true
+        } else {
+            false
+        }
+    }
+
     fn reset_ocr_for_new_capture(&mut self) {
         if let Some(task) = self.ocr_task.take() {
             task.cancel();
@@ -1947,6 +1963,7 @@ impl RootView {
     }
 
     fn select_ocr_image(&mut self) {
+        if self.reject_ocr_action_during_text_edit("更换识别图片") { return; }
         if self.ocr_task.as_ref().is_some_and(|task| !task.is_finished()) {
             self.ocr_status = "当前已有 OCR 任务正在执行，请先取消或等待完成。".to_owned();
             return;
@@ -2258,6 +2275,7 @@ impl RootView {
     }
 
     fn run_ocr(&mut self) {
+        if self.reject_ocr_action_during_text_edit("开始新的识别") { return; }
         let Some(image_path) = self.latest_capture_path.as_ref().map(|path| path.to_path_buf()) else {
             self.ocr_status = "请先在“截图与标注”页面截取一张图片。".to_owned();
             return;
@@ -2330,6 +2348,7 @@ impl RootView {
     }
 
     fn remove_ocr_region(&mut self, index: usize) {
+        if self.reject_ocr_action_during_text_edit("删除识别结果") { return; }
         if (self.ocr_region_target.is_some() || self.ocr_region_append)
             && self.ocr_task.as_ref().is_some_and(|task| !task.is_finished())
         {
@@ -2352,6 +2371,7 @@ impl RootView {
     }
 
     fn toggle_ocr_region_selection(&mut self, index: usize) {
+        if self.reject_ocr_action_during_text_edit("调整批量选择") { return; }
         if self.ocr_task.as_ref().is_some_and(|task| !task.is_finished())
             && (self.ocr_region_target.is_some() || self.ocr_region_append)
         {
@@ -2367,6 +2387,7 @@ impl RootView {
     }
 
     fn select_all_ocr_regions(&mut self) {
+        if self.reject_ocr_action_during_text_edit("调整批量选择") { return; }
         let count = self.ocr_document.as_ref().map_or(0, |document| document.regions.len());
         if self.ocr_selected_regions.len() == count {
             self.ocr_selected_regions.clear();
@@ -2377,6 +2398,7 @@ impl RootView {
     }
 
     fn copy_selected_ocr_regions(&mut self) {
+        if self.reject_ocr_action_during_text_edit("复制识别结果") { return; }
         let Some(document) = self.ocr_document.as_ref() else { return; };
         let indices = self.ocr_selected_regions.iter().copied().collect::<Vec<_>>();
         let text = document.selected_text(&indices);
@@ -2391,6 +2413,7 @@ impl RootView {
     }
 
     fn delete_selected_ocr_regions(&mut self) {
+        if self.reject_ocr_action_during_text_edit("批量删除结果") { return; }
         if self.ocr_task.as_ref().is_some_and(|task| !task.is_finished())
             && (self.ocr_region_target.is_some() || self.ocr_region_append)
         {
@@ -2418,6 +2441,7 @@ impl RootView {
     }
 
     fn move_ocr_region(&mut self, index: usize, target: usize) {
+        if self.reject_ocr_action_during_text_edit("调整结果顺序") { return; }
         if self.ocr_task.as_ref().is_some_and(|task| !task.is_finished())
             && (self.ocr_region_target.is_some() || self.ocr_region_append)
         {
@@ -2438,6 +2462,7 @@ impl RootView {
     }
 
     fn copy_ocr_text(&mut self) {
+        if self.reject_ocr_action_during_text_edit("复制识别结果") { return; }
         let Some(document) = self.ocr_document.as_ref() else { return; };
         let text = document.plain_text();
         if text.is_empty() {
@@ -2455,6 +2480,7 @@ impl RootView {
     }
 
     fn copy_ocr_region(&mut self, index: usize) {
+        if self.reject_ocr_action_during_text_edit("复制识别结果") { return; }
         let Some(region) = self.ocr_document.as_ref().and_then(|document| document.regions.get(index)) else { return; };
         let text = region.text.clone();
         let task = self.runtime.spawn("ocr-copy-region", move |context| {
@@ -2468,6 +2494,7 @@ impl RootView {
     }
 
     fn export_ocr_text(&mut self) {
+        if self.reject_ocr_action_during_text_edit("导出识别结果") { return; }
         let Some(document) = self.ocr_document.as_ref() else { return; };
         let Some(source) = self.latest_capture_path.as_ref() else {
             self.ocr_status = "找不到本次识别对应的图片路径。".to_owned();
@@ -2513,6 +2540,7 @@ impl RootView {
     }
 
     fn export_ocr_json(&mut self) {
+        if self.reject_ocr_action_during_text_edit("导出识别结果") { return; }
         let Some(document) = self.ocr_document.as_ref() else { return; };
         let Some(source) = self.latest_capture_path.as_ref() else { return; };
         if let Err(error) = document.validate() {
