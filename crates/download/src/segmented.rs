@@ -145,6 +145,7 @@ impl DownloadManager {
                                     SegmentRange { start, end, total: probe.total },
                                     validator_name.zip(validator.as_deref()),
                                     &stop,
+                                    Some((id, generation)),
                                 ) {
                                     Ok(bytes) if bytes == end - start + 1 => {
                                         completed = true;
@@ -212,7 +213,7 @@ impl DownloadManager {
                     last_sample_at = now;
                     let eta_seconds = (speed > 0).then(|| probe.total.saturating_sub(current).div_ceil(speed));
                     let _ = self.connection().and_then(|connection| {
-                        connection.execute(
+                        let changed = connection.execute(
                             "UPDATE downloads SET downloaded_bytes=?1,total_bytes=?2 WHERE id=?3 AND status='downloading' AND lease_generation=?4",
                             params![
                                 current.min(i64::MAX as u64) as i64,
@@ -221,6 +222,7 @@ impl DownloadManager {
                                 generation
                             ],
                         )?;
+                        ensure!(changed == 1, "Download task ownership was lost before progress commit");
                         Ok(())
                     });
                     progress(DownloadProgress {
@@ -353,7 +355,8 @@ impl DownloadManager {
     }
 
     fn download_segment(&self,url:&str,path:&Path,range:SegmentRange,
-        validator:Option<(&str,&str)>,stop:&AtomicBool)->Result<u64>{
+        validator:Option<(&str,&str)>,stop:&AtomicBool,owner:Option<(i64,i64)>)->Result<u64>{
+        if let Some((id,generation))=owner { self.ensure_worker_lease(id,generation)?; }
         let expected=range.end-range.start+1;
         let raw_existing=fs::metadata(path).map(|m|m.len()).unwrap_or(0);
         let existing = if raw_existing > expected {
@@ -403,6 +406,8 @@ impl DownloadManager {
                 if stop.load(Ordering::Acquire){file.flush()?;file.sync_all()?;return Ok(file.metadata()?.len());}
                 std::thread::sleep(deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(20)));
             }
+            if let Some((id,generation))=owner { self.ensure_worker_lease(id,generation)?; }
+            if stop.load(Ordering::Acquire) { break; }
             file.write_all(&buffer[..n])?;
             written = next_written;
         }
@@ -861,7 +866,7 @@ mod tests {
         let manager=DownloadManager::open(dir.path().join("downloads.db")).unwrap();
         let stop=AtomicBool::new(false);
         let size=manager.download_segment(&format!("http://{address}/file"),&path,SegmentRange{start:0,end:9,total:10},
-            Some(("etag","\"v1\"")),&stop).unwrap();
+            Some(("etag","\"v1\"")) ,&stop,None).unwrap();
         server.join().unwrap();
         assert_eq!(size,10);
         assert_eq!(fs::read(path).unwrap(),b"0123456789");
@@ -894,7 +899,7 @@ mod tests {
         let manager=DownloadManager::open(dir.path().join("downloads.db")).unwrap();
         let stop=AtomicBool::new(false);
         let size=manager.download_segment(&format!("http://{address}/file"),&path,
-            SegmentRange{start:0,end:9,total:10},Some(("etag","\"v1\"")),&stop).unwrap();
+            SegmentRange{start:0,end:9,total:10},Some(("etag","\"v1\"")) ,&stop,None).unwrap();
         server.join().unwrap();
         assert_eq!(size,10);
         assert_eq!(fs::read(path).unwrap(),b"0123456789");
@@ -922,7 +927,7 @@ mod tests {
         let manager=DownloadManager::open(dir.path().join("downloads.db")).unwrap();
         let stop=AtomicBool::new(false);
         let result=manager.download_segment(&format!("http://{address}/file"),&path,
-            SegmentRange{start:0,end:9,total:10},Some(("etag","\"v1\"")),&stop);
+            SegmentRange{start:0,end:9,total:10},Some(("etag","\"v1\"")) ,&stop,None);
         server.join().unwrap();
         assert!(result.is_err());
         assert!(!path.exists() || fs::metadata(path).unwrap().len() <= 10);
@@ -950,7 +955,7 @@ mod tests {
         let manager=DownloadManager::open(dir.path().join("downloads.db")).unwrap();
         let stop=AtomicBool::new(false);
         let result=manager.download_segment(&format!("http://{address}/file"),&path,
-            SegmentRange{start:0,end:9,total:10},Some(("etag","\"v1\"")),&stop);
+            SegmentRange{start:0,end:9,total:10},Some(("etag","\"v1\"")) ,&stop,None);
         server.join().unwrap();
         assert!(result.is_err());
         assert_eq!(fs::read(path).unwrap(),b"0123456789");
