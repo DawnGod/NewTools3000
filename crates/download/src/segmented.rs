@@ -68,9 +68,10 @@ impl DownloadManager {
         }
         // Claim before touching the segment manifest or deleting stale chunks.
         // A concurrent run for this task must fail its claim first.
-        self.claim_download(id,record.downloaded_bytes,Some(probe.total))?;
+        let preclaim_bytes=self.segment_bytes(id).unwrap_or(record.downloaded_bytes).min(probe.total);
+        self.claim_download(id,preclaim_bytes,Some(probe.total))?;
         if cancelled() {
-            self.set_state(id,DownloadStatus::Paused,record.downloaded_bytes,Some(probe.total),None)?;
+            self.set_state(id,DownloadStatus::Paused,preclaim_bytes,Some(probe.total),None)?;
             return self.get(id)?.ok_or_else(|| anyhow!("Download disappeared"));
         }
         let (preferred_count, _) = chunk_layout(probe.total);
