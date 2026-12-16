@@ -1,7 +1,7 @@
 use anyhow::{Result, bail};
 use newtools_search::{SearchOptions, search_files};
 use newtools_download::{DownloadManager, DownloadStatus, SegmentDownloadOptions};
-use newtools_ocr::{OcrModelFiles, OcrOptions, evaluate_dataset_with_options};
+use newtools_ocr::{OcrModelFiles, OcrOptions, evaluate_dataset_with_options, load_evaluation_dataset};
 use std::path::PathBuf;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
@@ -29,7 +29,7 @@ fn main() -> Result<()> {
   download show <id>              Show one download record
   download run <id> [connections] Run or resume one download (2/4/8/16 connections)
   download remove <id> [--keep-partial] Remove a task; optionally keep partial data
-  ocr evaluate <model-dir> <dataset.json> [report.json]  Evaluate an offline OCR corpus\n  mcp                             Start the local stdio MCP server");
+  ocr validate <dataset.json>                           Validate a local OCR dataset\n  ocr evaluate <model-dir> <dataset.json> [report.json]  Evaluate an offline OCR corpus\n  mcp                             Start the local stdio MCP server");
         }
     }
     Ok(())
@@ -107,6 +107,17 @@ fn run_download(args: Vec<String>) -> Result<()> {
 
 fn run_ocr(args: Vec<String>) -> Result<()> {
     match args.first().map(String::as_str) {
+        Some("validate") if args.len() == 2 => {
+            let dataset = load_evaluation_dataset(&args[1])?;
+            println!(
+                "Valid OCR dataset: version={} samples={}",
+                dataset.version,
+                dataset.samples.len()
+            );
+            for sample in dataset.samples {
+                println!("{}\t{}", sample.id, sample.image_path.display());
+            }
+        }
         Some("evaluate") if (3..=4).contains(&args.len()) => {
             let models = OcrModelFiles::pp_ocr_v6_small(&args[1]);
             let options = OcrOptions::default();
@@ -130,7 +141,7 @@ fn run_ocr(args: Vec<String>) -> Result<()> {
                 report.average_inference_ms
             );
         }
-        _ => bail!("Usage: newtools3000-cli ocr evaluate <model-directory> <dataset.json> [report.json]"),
+        _ => bail!("Usage: newtools3000-cli ocr validate <dataset.json> | evaluate <model-directory> <dataset.json> [report.json]"),
     }
     Ok(())
 }
@@ -435,7 +446,7 @@ mod tests {
     #[test]
     fn ocr_cli_requires_the_evaluate_subcommand_and_arguments() {
         assert!(run_ocr(Vec::new()).is_err());
-        assert!(run_ocr(vec!["unknown".to_owned()]).is_err());
+        assert!(run_ocr(vec!["unknown".to_owned()]).is_err());\n        assert!(run_ocr(vec!["validate".to_owned()]).is_err());\n        assert!(run_ocr(vec!["validate".to_owned(), "dataset.json".to_owned(), "extra".to_owned()]).is_err());
         assert!(run_ocr(vec!["evaluate".to_owned(), "models".to_owned()]).is_err());
         assert!(run_ocr(vec![
             "evaluate".to_owned(),
