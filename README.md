@@ -52,7 +52,7 @@ Tools3000 的独立 Rust + GPUI 重构版本。本仓库与原版 `DawnGod/Tools
 
 ## MCP 工具
 
-stdio JSON-RPC MCP 服务目前开放只读工具：`search_files`（模糊搜索文件名）、`list_downloads`（列出本地下载任务）和 `get_download`（查询单个任务）。下载工具仅返回任务状态、文件名、目标路径、字节进度、创建时间和错误标记（不返回原始错误文本），不暴露源 URL，也不提供启动、暂停、删除等写操作；工具声明只读/非破坏性注解，并校验 JSON-RPC 请求封装与工具参数。
+stdio JSON-RPC MCP 服务目前开放只读工具：`search_files`（模糊搜索文件名）、`list_downloads`（列出本地下载任务）和 `get_download`（查询单个任务）。服务端执行 `initialize` / `notifications/initialized` 生命周期门控，校验初始化元数据和工具调用参数；只声明实际支持的 tools 能力。下载工具仅返回任务状态、文件名、目标路径、字节进度、创建时间和错误标记（不返回原始错误文本），不暴露源 URL，也不提供启动、暂停、删除等写操作。协议、隐私边界和启动方式见 [MCP 服务文档](docs/MCP_SERVER.md)。
 
 ## 功能路线图
 
