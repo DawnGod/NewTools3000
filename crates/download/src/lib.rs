@@ -889,6 +889,87 @@ mod tests {
     }
 
     #[test]
+    fn single_stream_resume_rejects_a_changed_entity_validator_before_appending() {
+        use std::io::{BufRead,BufReader,Read,Write};
+        use std::net::TcpListener;
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let address=listener.local_addr().unwrap();
+        let server=std::thread::spawn(move || {
+            let (stream,_)=listener.accept().unwrap();
+            let mut reader=BufReader::new(stream);
+            let mut request=String::new();
+            loop {
+                let mut line=String::new();
+                if reader.read_line(&mut line).unwrap()==0 || line=="\r\n" { break; }
+                request.push_str(&line);
+            }
+            let lower=request.to_ascii_lowercase();
+            assert!(lower.contains("range: bytes=3-"));
+            assert!(lower.contains("if-range: \"v1\""));
+            let stream=reader.get_mut();
+            write!(stream,"HTTP/1.1 206 Partial Content\r\nContent-Length: 7\r\nContent-Range: bytes 3-9/10\r\nETag: \"v2\"\r\nConnection: close\r\n\r\n").unwrap();
+            stream.write_all(b"newdata").unwrap();
+        });
+
+        let temp=tempfile::tempdir().unwrap();
+        let output=temp.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let manager=DownloadManager::open(temp.path().join("downloads.db")).unwrap();
+        let task=manager.enqueue(&format!("http://{address}/file.bin"),&output).unwrap();
+        let partial=partial_path(&task);
+        fs::write(&partial,b"old").unwrap();
+        manager.set_state(task.id,DownloadStatus::Paused,3,Some(10),None).unwrap();
+        manager.save_http_resume_validator(task.id,Some(10),Some(("etag","\"v1\""))).unwrap();
+
+        assert!(manager.run(task.id,||false, |_|{}).is_err());
+        server.join().unwrap();
+        assert_eq!(fs::read(&partial).unwrap(),b"old");
+        assert!(!task.destination.exists());
+    }
+
+    #[test]
+    fn single_stream_resume_without_strong_validator_restarts_from_zero() {
+        use std::io::{BufRead,BufReader,Read,Write};
+        use std::net::TcpListener;
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let address=listener.local_addr().unwrap();
+        let server=std::thread::spawn(move || {
+            let (stream,_)=listener.accept().unwrap();
+            let mut reader=BufReader::new(stream);
+            let mut request=String::new();
+            loop {
+                let mut line=String::new();
+                if reader.read_line(&mut line).unwrap()==0 || line=="\r\n" { break; }
+                request.push_str(&line);
+            }
+            let lower=request.to_ascii_lowercase();
+            assert!(!lower.contains("range:"));
+            assert!(!lower.contains("if-range:"));
+            let stream=reader.get_mut();
+            write!(stream,"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nETag: \"v2\"\r\nConnection: close\r\n\r\n").unwrap();
+            stream.write_all(b"new").unwrap();
+        });
+
+        let temp=tempfile::tempdir().unwrap();
+        let output=temp.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let manager=DownloadManager::open(temp.path().join("downloads.db")).unwrap();
+        let task=manager.enqueue(&format!("http://{address}/file.bin"),&output).unwrap();
+        let partial=partial_path(&task);
+        fs::write(&partial,b"old-partial").unwrap();
+        manager.set_state(task.id,DownloadStatus::Paused,11,None,None).unwrap();
+
+        let completed=manager.run(task.id,||false, |_|{}).unwrap();
+        server.join().unwrap();
+        assert_eq!(completed.status,DownloadStatus::Completed);
+        assert_eq!(fs::read(&task.destination).unwrap(),b"new");
+        assert!(!partial.exists());
+        let validator=manager.load_http_resume_validator(task.id).unwrap().unwrap();
+        assert_eq!(validator.name,"etag");
+        assert_eq!(validator.value,"\"v2\"");
+    }
+
+    #[test]
     fn cancellation_does_not_claim_or_start_single_stream_download() {
         let temp=tempfile::tempdir().unwrap();
         let output=temp.path().join("out");
