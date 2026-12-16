@@ -639,7 +639,12 @@ fn files_equal(left:&Path,right:&Path)->std::io::Result<bool>{
 
 fn finalize_partial_without_overwrite(partial:&Path,destination:&Path)->std::io::Result<()>{
     match fs::hard_link(partial,destination) {
-        Ok(()) => fs::remove_file(partial),
+        Ok(()) => {
+            // The destination is already complete. A failed cleanup must not
+            // turn a successful no-clobber install into a failed download.
+            let _=fs::remove_file(partial);
+            Ok(())
+        }
         Err(error) if error.kind()==std::io::ErrorKind::AlreadyExists => Err(error),
         Err(_) => {
             let mut input=fs::File::open(partial)?;
@@ -652,7 +657,8 @@ fn finalize_partial_without_overwrite(partial:&Path,destination:&Path)->std::io:
             output.flush()?;
             output.sync_all()?;
             drop(output);
-            fs::remove_file(partial)
+            let _=fs::remove_file(partial);
+            Ok(())
         }
     }
 }
