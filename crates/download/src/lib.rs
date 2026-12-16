@@ -993,6 +993,44 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_during_blocked_response_read_finishes_as_paused() {
+        use std::io::{Read,Write};
+        use std::net::TcpListener;
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let address=listener.local_addr().unwrap();
+        let server=std::thread::spawn(move || {
+            let (mut stream,_)=listener.accept().unwrap();
+            let mut request=[0u8;1024];
+            let _=stream.read(&mut request);
+            write!(stream,"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n").unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+        });
+
+        let temp=tempfile::tempdir().unwrap();
+        let output=temp.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let mut manager=DownloadManager::open(temp.path().join("downloads.db")).unwrap();
+        manager.client=Client::builder()
+            .connect_timeout(Duration::from_secs(1))
+            .timeout(Duration::from_millis(200))
+            .build().unwrap();
+        let task=manager.enqueue(&format!("http://{address}/slow.bin"),&output).unwrap();
+        manager.set_state(task.id,DownloadStatus::Paused,1,None,None).unwrap();
+        let cancelled=Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let signal=cancelled.clone();
+        let canceller=std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            signal.store(true,Ordering::Release);
+        });
+
+        let result=manager.run(task.id,||cancelled.load(Ordering::Acquire), |_|{}).unwrap();
+        canceller.join().unwrap();
+        server.join().unwrap();
+        assert_eq!(result.status,DownloadStatus::Paused);
+        assert_eq!(manager.get(task.id).unwrap().unwrap().status,DownloadStatus::Paused);
+    }
+
+    #[test]
     fn bounded_download_rejects_declared_oversized_response_before_writing() {
         use std::io::{Read, Write};
         use std::net::TcpListener;
