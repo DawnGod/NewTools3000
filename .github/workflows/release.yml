@@ -106,8 +106,11 @@ jobs:
           mkdir -p "$stage/NewTools3000.app/Contents/MacOS" "$stage/NewTools3000.app/Contents/Resources"
           cp target/release/NewTools3000 "$stage/NewTools3000.app/Contents/MacOS/NewTools3000"
           cp target/release/newtools3000-cli "$stage/newtools3000-cli"
-          cp README.md "$stage/"
-          cat > "$stage/NewTools3000.app/Contents/Info.plist" <<'PLIST'
+          cp README.md LICENSE "$stage/"
+          app_version="${GITHUB_REF_NAME#v}"
+          app_version="${app_version%%-*}"
+          if [[ -z "$app_version" || "$GITHUB_REF_TYPE" != "tag" ]]; then app_version="$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)"; fi
+          cat > "$stage/NewTools3000.app/Contents/Info.plist" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -117,8 +120,8 @@ jobs:
             <key>CFBundleIdentifier</key><string>com.dawngod.newtools3000</string>
             <key>CFBundleExecutable</key><string>NewTools3000</string>
             <key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleVersion</key><string>1</string>
-            <key>CFBundleShortVersionString</key><string>0.1.0</string>
+            <key>CFBundleVersion</key><string>${app_version}</string>
+            <key>CFBundleShortVersionString</key><string>${app_version}</string>
             <key>LSMinimumSystemVersion</key><string>12.0</string>
           </dict>
           </plist>
