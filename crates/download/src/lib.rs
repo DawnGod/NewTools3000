@@ -831,6 +831,17 @@ mod tests {
     }
 
     #[test]
+    fn finalization_installs_complete_partial_without_replacing_existing_files() {
+        let temp=tempfile::tempdir().unwrap();
+        let partial=temp.path().join("partial.part");
+        let destination=temp.path().join("final.bin");
+        fs::write(&partial,b"complete-data").unwrap();
+        finalize_partial_without_overwrite(&partial,&destination).unwrap();
+        assert!(!partial.exists());
+        assert_eq!(fs::read(&destination).unwrap(),b"complete-data");
+    }
+
+    #[test]
     fn finalization_never_overwrites_an_existing_destination() {
         let temp=tempfile::tempdir().unwrap();
         let partial=temp.path().join("partial.part");
