@@ -120,13 +120,13 @@ impl DownloadManager {
             for handle in handles { if handle.join().is_err() && first_error.is_none() { first_error = Some(anyhow!("Segment worker panicked")); } }
         });
         let downloaded = self.segment_bytes(id)?;
-        if let Some(error) = first_error {
-            self.set_state(id, DownloadStatus::Paused, downloaded, Some(probe.total), Some(error.to_string()))?;
-            return Err(error);
-        }
         if cancelled() {
             self.set_state(id, DownloadStatus::Paused, downloaded, Some(probe.total), None)?;
             return self.get(id)?.ok_or_else(|| anyhow!("Download disappeared"));
+        }
+        if let Some(error) = first_error {
+            self.set_state(id, DownloadStatus::Paused, downloaded, Some(probe.total), Some(error.to_string()))?;
+            return Err(error);
         }
         ensure!(downloaded == probe.total, "Segmented download is incomplete");
         merge_segments(&whole, segment_count, probe.total)?;
