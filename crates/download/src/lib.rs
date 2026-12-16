@@ -427,12 +427,17 @@ fn content_disposition_filename(value: &str) -> Option<String> {
     let mut plain = None;
     let mut extended = None;
     for parameter in split_header_parameters(value).into_iter().skip(1) {
-        let (key, raw) = parameter.split_once('=')?;
+        let Some((key, raw)) = parameter.split_once('=') else { continue; };
         let key = key.trim();
         let raw = raw.trim().trim_matches('"');
         if key.eq_ignore_ascii_case("filename*") {
-            let (_, encoded) = raw.split_once("''")?;
-            extended = percent_decode_header_value(encoded);
+            let mut parts = raw.splitn(3, '\'');
+            let charset = parts.next().unwrap_or_default();
+            let _language = parts.next();
+            let encoded = parts.next();
+            if charset.eq_ignore_ascii_case("utf-8") {
+                extended = encoded.and_then(percent_decode_header_value);
+            }
         } else if key.eq_ignore_ascii_case("filename") {
             plain = Some(raw.replace("\\\"", "\""));
         }
