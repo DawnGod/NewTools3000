@@ -2184,6 +2184,7 @@ impl RootView {
         self.config.ocr_contrast = self.ocr_options.preprocess.contrast;
         self.config.ocr_upscale = self.ocr_options.preprocess.upscale;
         self.config.ocr_max_dimension = self.ocr_options.preprocess.max_dimension;
+        self.config.ocr_binarize_threshold = self.ocr_options.preprocess.binarize_threshold;
         if let Some(store) = self.config_store.as_ref() {
             if let Err(error) = store.save(&self.config) {
                 self.ocr_status = format!("OCR 参数已修改，但配置保存失败：{error}");
@@ -2222,6 +2223,27 @@ impl RootView {
         };
         self.persist_ocr_options();
         self.ocr_status = "已更新并保存小字放大设置；下次识别生效。".to_owned();
+    }
+
+    fn cycle_ocr_binarization(&mut self) {
+        self.ocr_options.preprocess.binarize_threshold = match self.ocr_options.preprocess.binarize_threshold {
+            None => Some(160),
+            Some(160) => Some(190),
+            Some(190) => Some(220),
+            _ => None,
+        };
+        self.persist_ocr_options();
+        self.ocr_status = "已更新并保存二值化设置；适合扫描件，普通照片建议关闭。".to_owned();
+    }
+
+    fn cycle_ocr_max_dimension(&mut self) {
+        self.ocr_options.preprocess.max_dimension = match self.ocr_options.preprocess.max_dimension {
+            4096 => 6144,
+            6144 => 8192,
+            _ => 4096,
+        };
+        self.persist_ocr_options();
+        self.ocr_status = "已更新并保存最大处理边长；较高值会增加内存占用。".to_owned();
     }
 
     fn run_ocr(&mut self) {
@@ -4306,7 +4328,11 @@ impl Render for RootView {
                                                 .child(div().id("ocr-option-contrast").px_3().py_2().rounded_md().bg(panel_border).child(format!("对比度：{:.0}", self.ocr_options.preprocess.contrast))
                                                     .on_click(cx.listener(|this, _, _, cx| { this.cycle_ocr_contrast(); cx.notify(); })))
                                                 .child(div().id("ocr-option-upscale").px_3().py_2().rounded_md().bg(panel_border).child(format!("小字放大：{:.1}×", self.ocr_options.preprocess.upscale))
-                                                    .on_click(cx.listener(|this, _, _, cx| { this.cycle_ocr_upscale(); cx.notify(); }))))
+                                                    .on_click(cx.listener(|this, _, _, cx| { this.cycle_ocr_upscale(); cx.notify(); })))
+                                                .child(div().id("ocr-option-binarize").px_3().py_2().rounded_md().bg(panel_border).child(format!("二值化：{}", self.ocr_options.preprocess.binarize_threshold.map_or("关闭".to_owned(), |value| value.to_string())))
+                                                    .on_click(cx.listener(|this, _, _, cx| { this.cycle_ocr_binarization(); cx.notify(); })))
+                                                .child(div().id("ocr-option-max-dimension").px_3().py_2().rounded_md().bg(panel_border).child(format!("处理上限：{}px", self.ocr_options.preprocess.max_dimension))
+                                                    .on_click(cx.listener(|this, _, _, cx| { this.cycle_ocr_max_dimension(); cx.notify(); }))))
                                             .child(div().text_xs().text_color(muted).child("参数仅影响下一次识别；方向可手动纠正横竖方向，对比度与灰度适用于低对比度图片，小字放大可改善小字号识别。")))
                                         .child(div().id("ocr-run").px_3().py_2().rounded_md().bg(accent).child("开始识别")
                                                 .on_click(cx.listener(|this, _, _, cx| { this.run_ocr(); cx.notify(); }))))
@@ -5013,6 +5039,7 @@ fn main() {
                         contrast: config.ocr_contrast,
                         upscale: config.ocr_upscale,
                         max_dimension: config.ocr_max_dimension,
+                        binarize_threshold: config.ocr_binarize_threshold,
                     },
                 };
                 let mut view = RootView {
