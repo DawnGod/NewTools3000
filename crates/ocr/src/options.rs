@@ -98,9 +98,9 @@ impl PreparedOcrImage {
         }
 
         let max_edge = rotated_width.max(rotated_height).max(1);
-        let downscale = (options.preprocess.max_dimension as f64 / max_edge as f64).min(1.0);
+        let maximum_scale = options.preprocess.max_dimension as f64 / max_edge as f64;
         let requested_scale = options.preprocess.upscale as f64;
-        let scale = requested_scale.min(downscale).max(1.0 / max_edge as f64);
+        let scale = requested_scale.min(maximum_scale).max(1.0 / max_edge as f64);
         let target_width = ((rotated_width as f64 * scale).round() as u32).max(1);
         let target_height = ((rotated_height as f64 * scale).round() as u32).max(1);
         ensure!(u64::from(target_width) * u64::from(target_height) <= 50_000_000,
