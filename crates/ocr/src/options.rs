@@ -48,6 +48,8 @@ impl OcrPreprocessOptions {
             "OCR upscale must be between 1.0 and 2.5");
         ensure!((1024..=8192).contains(&self.max_dimension),
             "OCR maximum dimension must be between 1024 and 8192");
+        ensure!(self.binarize_threshold.is_none_or(|value| (1..=254).contains(&value)),
+            "OCR binarization threshold must be between 1 and 254");
         Ok(())
     }
 }
