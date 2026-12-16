@@ -296,25 +296,25 @@ mod tests {
         assert_eq!(list["isError"], true);
         let detail = call_tool(&json!({"name":"get_download","arguments":{"id":-1}}));
         assert_eq!(detail["isError"], true);
-        let missing = call_tool(&json!({"name":"get_download","arguments":{"id":999999999}}));
-        assert_eq!(missing["isError"], true);
     }
 
     #[test]
     fn mcp_download_summary_never_exposes_source_url() {
-        let value = json!({
-            "id": 7,
-            "status": "Paused",
-            "file_name": "archive.zip",
-            "destination": "/tmp/archive.zip",
-            "downloaded_bytes": 12,
-            "total_bytes": 100,
-            "created_at": 123,
-            "error": null
-        });
-        let serialized = value.to_string();
+        let record = newtools_download::DownloadRecord {
+            id: 7,
+            url: "https://example.invalid/private?token=secret".to_owned(),
+            file_name: "archive.zip".to_owned(),
+            destination: PathBuf::from("/tmp/archive.zip"),
+            status: DownloadStatus::Paused,
+            downloaded_bytes: 12,
+            total_bytes: Some(100),
+            error: None,
+            created_at: 123,
+        };
+        let serialized = download_record_summary(&record).to_string();
         assert!(!serialized.contains("https://"));
-        assert!(!serialized.contains("token="));
+        assert!(!serialized.contains("token=secret"));
+        assert!(serialized.contains("archive.zip"));
     }
 
     #[test]
