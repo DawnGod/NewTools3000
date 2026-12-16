@@ -8,7 +8,7 @@ use newtools_capture::annotation::{Annotation, AnnotationCanvasTransform, Annota
 use newtools_capture::{capture_desktop_region, capture_monitor_by_id, capture_primary_region, capture_primary_screen, capture_window_by_id, stitch_vertical_capture_files, DesktopPoint, DesktopSelectionSession, list_capturable_monitors, list_capturable_windows, match_display_coordinate_maps, LogicalDisplayBounds, MonitorInfo, WindowInfo};
 use newtools_clipboard::{ClipboardCaptureOptions, ClipboardEntry, ClipboardGroup, ClipboardKind, ClipboardStore, get_clipboard_text, set_clipboard_text, watch_clipboard_with_options_and_callback};
 use newtools_download::{DownloadManager, DownloadRecord, DownloadStatus, SegmentDownloadOptions, spawn_download_with_options_and_speed_limit};
-use newtools_ocr::{ImageRect, OcrDocument, OcrModelBundleManifest, OcrModelFiles, OcrTask, PP_OCR_V6_SMALL_MODEL_ID, PP_OCR_V6_SMALL_MODEL_VERSION, download_and_install_model_bundle_with_manager, spawn_ocr_file, spawn_ocr_region_file};
+use newtools_ocr::{ImageRect, OcrDocument, OcrModelBundleManifest, OcrModelFiles, OcrTask, OcrOptions, OcrRotation, PP_OCR_V6_SMALL_MODEL_ID, PP_OCR_V6_SMALL_MODEL_VERSION, download_and_install_model_bundle_with_manager, spawn_ocr_file_with_options, spawn_ocr_region_file_with_options};
 use newtools_input::{RuleSet, RuleStore, TemplateContext, TextRule, TriggerEnd, TriggerMode, render_template};
 use newtools_input::platform::SystemInputAdapter;
 use newtools_core::{AppConfig, ConfigStore, CoreEvent, CoreRuntime, TaskHandle, ThemeMode};
@@ -194,6 +194,7 @@ struct RootView {
     region_width: u32,
     region_height: u32,
     ocr_model_directory: PathBuf,
+    ocr_options: OcrOptions,
     ocr_model_available: bool,
     ocr_status: String,
     ocr_progress: f32,
@@ -2084,7 +2085,7 @@ impl RootView {
         self.ocr_region_append = true;
         self.ocr_progress = 0.0;
         self.ocr_status = "正在识别所选区域，结果将追加到当前列表…".to_owned();
-        let task = spawn_ocr_region_file(&self.runtime, models, image_path, bounds);
+        let task = spawn_ocr_region_file_with_options(&self.runtime, models, image_path, bounds, self.ocr_options.clone());
         self.ocr_task_id = Some(task.id());
         self.ocr_task = Some(task);
     }
@@ -2172,6 +2173,35 @@ impl RootView {
         self.ocr_model_install_task = Some(task);
     }
 
+    fn cycle_ocr_rotation(&mut self) {
+        self.ocr_options.rotation = match self.ocr_options.rotation {
+            OcrRotation::None => OcrRotation::Clockwise90,
+            OcrRotation::Clockwise90 => OcrRotation::HalfTurn,
+            OcrRotation::HalfTurn => OcrRotation::CounterClockwise90,
+            OcrRotation::CounterClockwise90 => OcrRotation::None,
+        };
+        self.ocr_status = "已更新识别方向；下次识别生效。".to_owned();
+    }
+
+    fn toggle_ocr_grayscale(&mut self) {
+        self.ocr_options.preprocess.grayscale = !self.ocr_options.preprocess.grayscale;
+        self.ocr_status = "已更新灰度预处理设置；下次识别生效。".to_owned();
+    }
+
+    fn cycle_ocr_contrast(&mut self) {
+        self.ocr_options.preprocess.contrast = match self.ocr_options.preprocess.contrast as i32 {
+            -20 => 0.0, 0 => 12.0, 12 => 25.0, _ => -20.0,
+        };
+        self.ocr_status = "已更新对比度设置；下次识别生效。".to_owned();
+    }
+
+    fn cycle_ocr_upscale(&mut self) {
+        self.ocr_options.preprocess.upscale = match (self.ocr_options.preprocess.upscale * 10.0).round() as i32 {
+            10 => 1.5, 15 => 2.0, _ => 1.0,
+        };
+        self.ocr_status = "已更新小字放大设置；下次识别生效。".to_owned();
+    }
+
     fn run_ocr(&mut self) {
         let Some(image_path) = self.latest_capture_path.as_ref().map(|path| path.to_path_buf()) else {
             self.ocr_status = "请先在“截图与标注”页面截取一张图片。".to_owned();
@@ -2199,7 +2229,7 @@ impl RootView {
         self.ocr_selected_regions.clear();
         self.ocr_progress = 0.0;
         self.ocr_status = "正在准备离线识别…".to_owned();
-        let task = spawn_ocr_file(&self.runtime, models, image_path);
+        let task = spawn_ocr_file_with_options(&self.runtime, models, image_path, self.ocr_options.clone());
         self.ocr_task_id = Some(task.id());
         self.ocr_task = Some(task);
     }
@@ -4256,7 +4286,19 @@ impl Render for RootView {
                                         .child(div().flex().gap_2()
                                             .child(div().id("ocr-select-image").px_3().py_2().rounded_md().bg(panel_border).child("选择图片")
                                                 .on_click(cx.listener(|this, _, _, cx| { this.select_ocr_image(); cx.notify(); })))
-                                            .child(div().id("ocr-run").px_3().py_2().rounded_md().bg(accent).child("开始识别")
+                                             .child(div().p_3().rounded_md().bg(background).border_1().border_color(panel_border).gap_2()
+                                            .child("识别参数与图像预处理")
+                                            .child(div().flex().flex_wrap().gap_2()
+                                                .child(div().id("ocr-option-rotation").px_3().py_2().rounded_md().bg(panel_border).child(format!("方向：{}", match self.ocr_options.rotation { OcrRotation::None => "原图", OcrRotation::Clockwise90 => "顺时针 90°", OcrRotation::HalfTurn => "旋转 180°", OcrRotation::CounterClockwise90 => "逆时针 90°" }))
+                                                    .on_click(cx.listener(|this, _, _, cx| { this.cycle_ocr_rotation(); cx.notify(); })))
+                                                .child(div().id("ocr-option-grayscale").px_3().py_2().rounded_md().bg(if self.ocr_options.preprocess.grayscale { accent } else { panel_border }).child(if self.ocr_options.preprocess.grayscale { "灰度：开启" } else { "灰度：关闭" })
+                                                    .on_click(cx.listener(|this, _, _, cx| { this.toggle_ocr_grayscale(); cx.notify(); })))
+                                                .child(div().id("ocr-option-contrast").px_3().py_2().rounded_md().bg(panel_border).child(format!("对比度：{:.0}", self.ocr_options.preprocess.contrast))
+                                                    .on_click(cx.listener(|this, _, _, cx| { this.cycle_ocr_contrast(); cx.notify(); })))
+                                                .child(div().id("ocr-option-upscale").px_3().py_2().rounded_md().bg(panel_border).child(format!("小字放大：{:.1}×", self.ocr_options.preprocess.upscale))
+                                                    .on_click(cx.listener(|this, _, _, cx| { this.cycle_ocr_upscale(); cx.notify(); }))))
+                                            .child(div().text_xs().text_color(muted).child("参数仅影响下一次识别；方向可手动纠正横竖方向，对比度与灰度适用于低对比度图片，小字放大可改善小字号识别。")))
+                                        .child(div().id("ocr-run").px_3().py_2().rounded_md().bg(accent).child("开始识别")
                                                 .on_click(cx.listener(|this, _, _, cx| { this.run_ocr(); cx.notify(); }))))
                                         .child(format!("任务状态：{} · {:.0}%", self.ocr_status, self.ocr_progress * 100.0))
                                         .when(self.ocr_task.is_some(), |panel_content| {
@@ -5030,6 +5072,7 @@ fn main() {
                     region_width: 640,
                     region_height: 360,
                     ocr_model_directory: PathBuf::from(&config_path).parent().unwrap_or_else(|| std::path::Path::new(".")).join("models").join("ocr").join(PP_OCR_V6_SMALL_MODEL_ID).join(PP_OCR_V6_SMALL_MODEL_VERSION),
+                    ocr_options: OcrOptions::default(),
                     ocr_model_available: false,
                     ocr_status: "尚未开始识别；需要先安装模型文件。".to_owned(),
                     ocr_progress: 0.0,
