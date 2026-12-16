@@ -20,7 +20,7 @@ The first engine increment supports ordinary HTTP and HTTPS file downloads. It i
 - Redirect count, connection timeout, per-read stall timeout, and read buffer size are bounded. There is no fixed total-transfer timeout, so large downloads may run longer than 60 seconds while data continues to arrive.
 - A global aggregate byte-rate cap can be configured. All concurrent tasks spawned from the same manager share one bandwidth budget; the limiter waits in short cancellation-aware intervals and keeps the partial file resumable when paused.
 - Progress callbacks include measured throughput and estimated remaining seconds when the server supplies a total size.
-- URL path filenames are treated as untrusted input and stripped of path separators, control characters, and platform-reserved characters.
+- URL path and `Content-Disposition` filenames are treated as untrusted input and stripped of path separators, control characters, and platform-reserved characters. Windows trailing dots/spaces are removed, reserved device basenames (including superscript-digit COM/LPT variants) are prefixed, and truncation is applied before the final portability check.
 - The caller chooses an existing destination directory; the engine does not write arbitrary paths supplied by the server.
 - Destination reservations compare normalized, case-insensitive paths to avoid collisions on common case-insensitive filesystems; exhausted unique-name candidates return an error rather than an unreserved fallback.
 - Segmented responses must match the requested `Content-Range`; a supplied `Content-Length` must be a valid unsigned integer equal to the remaining requested range. Streaming writes are capped at the requested range length even when the server uses chunked transfer encoding.
