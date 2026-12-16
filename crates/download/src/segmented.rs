@@ -265,11 +265,9 @@ impl DownloadManager {
         let value = response.headers().get(CONTENT_RANGE).and_then(|v| v.to_str().ok());
         let Some((start,end,Some(total))) = value.and_then(|v| parse_content_range(v).ok()) else { return Ok(None); };
         if start != 0 || end != 0 || total < 2 { return Ok(None); }
-        let (validator_name, validator) = if let Some(v) = strong_etag(response.headers()) {
-            (Some("etag"), Some(v))
-        } else if let Some(v) = strong_last_modified(response.headers()) {
-            (Some("last_modified"), Some(v))
-        } else { (None,None) };
+        let (validator_name,validator)=response_validator(response.headers())
+            .map(|(name,value)|(Some(name),Some(value)))
+            .unwrap_or((None,None));
         Ok(Some(Probe { total, validator_name, validator }))
     }
 
@@ -418,7 +416,7 @@ fn remove_segment_files(whole: &Path) {
     }
 }
 
-fn single_header_value<'a>(headers:&'a reqwest::header::HeaderMap,name:&reqwest::header::HeaderName)->Option<&'a str>{
+pub(super) fn single_header_value<'a>(headers:&'a reqwest::header::HeaderMap,name:&reqwest::header::HeaderName)->Option<&'a str>{
     let mut values=headers.get_all(name).iter();
     let value=values.next()?.to_str().ok()?;
     if values.next().is_some() { return None; }
@@ -441,6 +439,11 @@ fn strong_last_modified(headers:&reqwest::header::HeaderMap)->Option<String>{
     date.duration_since(modified).ok()
         .filter(|age|*age>=Duration::from_secs(60))?;
     Some(single_header_value(headers,&LAST_MODIFIED)?.to_owned())
+}
+
+pub(super) fn response_validator(headers:&reqwest::header::HeaderMap)->Option<(&'static str,String)>{
+    strong_etag(headers).map(|value|("etag",value))
+        .or_else(||strong_last_modified(headers).map(|value|("last_modified",value)))
 }
 
 fn validate_segment_content_length(headers:&reqwest::header::HeaderMap,remaining:u64)->Result<()>{
