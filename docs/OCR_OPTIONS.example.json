@@ -1,0 +1,10 @@
+{
+  "rotation": "none",
+  "preprocess": {
+    "grayscale": false,
+    "contrast": 12.0,
+    "upscale": 1.0,
+    "max_dimension": 4096,
+    "binarize_threshold": null
+  }
+}
