@@ -84,9 +84,9 @@ impl DownloadManager {
         // Claim before touching the segment manifest or deleting stale chunks.
         // A concurrent run for this task must fail its claim first.
         let preclaim_bytes=self.segment_bytes(id).unwrap_or(record.downloaded_bytes).min(probe.total);
-        self.claim_download(id,preclaim_bytes,Some(probe.total))?;
+        let generation = self.claim_download(id,preclaim_bytes,Some(probe.total))?;
         if cancelled() {
-            self.set_state(id,DownloadStatus::Paused,preclaim_bytes,Some(probe.total),None)?;
+            self.set_worker_state(id,generation,DownloadStatus::Paused,preclaim_bytes,Some(probe.total),None)?;
             return self.get(id)?.ok_or_else(|| anyhow!("Download disappeared"));
         }
         let (preferred_count, _) = chunk_layout(probe.total);
@@ -94,16 +94,16 @@ impl DownloadManager {
             Ok(layout)=>layout,
             Err(error)=>{
                 let bytes=self.segment_bytes(id).unwrap_or(record.downloaded_bytes);
-                let _=self.set_state(id,DownloadStatus::Paused,bytes,Some(probe.total),Some(error.to_string()));
+                let _=self.set_worker_state(id,generation,DownloadStatus::Paused,bytes,Some(probe.total),Some(error.to_string()));
                 return Err(error);
             }
         };
         let worker_count = options.connections.min(chunk_count);
         let whole = partial_path(&record);
         let initial_bytes=self.segment_bytes(id)?;
-        self.set_state(id,DownloadStatus::Downloading,initial_bytes,Some(probe.total),None)?;
+        self.set_worker_state(id,generation,DownloadStatus::Downloading,initial_bytes,Some(probe.total),None)?;
         if cancelled() {
-            self.set_state(id,DownloadStatus::Paused,initial_bytes,Some(probe.total),None)?;
+            self.set_worker_state(id,generation,DownloadStatus::Paused,initial_bytes,Some(probe.total),None)?;
             return self.get(id)?.ok_or_else(|| anyhow!("Download disappeared"));
         }
 
@@ -180,7 +180,7 @@ impl DownloadManager {
             let mut last_lease_renewal = Instant::now();
             while finished_workers < worker_count {
                 if last_lease_renewal.elapsed() >= Duration::from_secs(30) {
-                    if let Err(error) = self.renew_download_lease(id) {
+                    if let Err(error) = self.renew_download_lease(id,generation) {
                         if first_error.is_none() { first_error = Some(error); }
                         stop.store(true, Ordering::Release);
                     }
@@ -213,11 +213,12 @@ impl DownloadManager {
                     let eta_seconds = (speed > 0).then(|| probe.total.saturating_sub(current).div_ceil(speed));
                     let _ = self.connection().and_then(|connection| {
                         connection.execute(
-                            "UPDATE downloads SET downloaded_bytes=?1,total_bytes=?2 WHERE id=?3 AND status='downloading'",
+                            "UPDATE downloads SET downloaded_bytes=?1,total_bytes=?2 WHERE id=?3 AND status='downloading' AND lease_generation=?4",
                             params![
                                 current.min(i64::MAX as u64) as i64,
                                 probe.total.min(i64::MAX as u64) as i64,
-                                id
+                                id,
+                                generation
                             ],
                         )?;
                         Ok(())
@@ -239,40 +240,39 @@ impl DownloadManager {
 
         let downloaded = self.segment_bytes(id)?;
         if cancellation_requested || cancelled() {
-            self.set_state(id, DownloadStatus::Paused, downloaded, Some(probe.total), None)?;
+            self.set_worker_state(id,generation, DownloadStatus::Paused, downloaded, Some(probe.total), None)?;
             return self.get(id)?.ok_or_else(|| anyhow!("Download disappeared"));
         }
         if let Some(error) = first_error {
-            self.set_state(id, DownloadStatus::Paused, downloaded, Some(probe.total), Some(error.to_string()))?;
+            self.set_worker_state(id,generation, DownloadStatus::Paused, downloaded, Some(probe.total), Some(error.to_string()))?;
             return Err(error);
         }
         if downloaded != probe.total {
             let error=anyhow!("Segmented download is incomplete");
-            self.set_state(id,DownloadStatus::Paused,downloaded,Some(probe.total),Some(error.to_string()))?;
+            self.set_worker_state(id,generation,DownloadStatus::Paused,downloaded,Some(probe.total),Some(error.to_string()))?;
             return Err(error);
         }
         if cancelled() {
-            self.set_state(id,DownloadStatus::Paused,downloaded,Some(probe.total),None)?;
+            self.set_worker_state(id,generation,DownloadStatus::Paused,downloaded,Some(probe.total),None)?;
             return self.get(id)?.ok_or_else(|| anyhow!("Download disappeared"));
         }
         match merge_segments_cancellable(&whole,chunk_count,probe.total,&mut cancelled) {
             Ok(true) => {
-                self.set_state(id,DownloadStatus::Paused,downloaded,Some(probe.total),None)?;
+                self.set_worker_state(id,generation,DownloadStatus::Paused,downloaded,Some(probe.total),None)?;
                 return self.get(id)?.ok_or_else(||anyhow!("Download disappeared"));
             }
             Ok(false) => {}
             Err(error) => {
-                self.set_state(id,DownloadStatus::Paused,downloaded,Some(probe.total),Some(error.to_string()))?;
+                self.set_worker_state(id,generation,DownloadStatus::Paused,downloaded,Some(probe.total),Some(error.to_string()))?;
                 return Err(error);
             }
         }
         if cancelled() {
-            self.set_state(id,DownloadStatus::Paused,probe.total,Some(probe.total),None)?;
+            self.set_worker_state(id,generation,DownloadStatus::Paused,probe.total,Some(probe.total),None)?;
             return self.get(id)?.ok_or_else(|| anyhow!("Download disappeared"));
         }
         if record.destination.exists() {
-            self.set_state(
-                id,
+            self.set_worker_state(id,generation,
                 DownloadStatus::Failed,
                 probe.total,
                 Some(probe.total),
@@ -280,14 +280,14 @@ impl DownloadManager {
             )?;
             bail!("Destination already exists; refusing to overwrite");
         }
-        self.set_state(id,DownloadStatus::Downloading,probe.total,Some(probe.total),Some("Finalizing download".into()))?;
+        self.set_worker_state(id,generation,DownloadStatus::Downloading,probe.total,Some(probe.total),Some("Finalizing download".into()))?;
         if let Err(error)=finalize_partial_without_overwrite(&whole,&record.destination) {
             let status=if error.kind()==std::io::ErrorKind::AlreadyExists { DownloadStatus::Failed } else { DownloadStatus::Paused };
-            let _=self.set_state(id,status,probe.total,Some(probe.total),Some(error.to_string()));
+            let _=self.set_worker_state(id,generation,status,probe.total,Some(probe.total),Some(error.to_string()));
             return Err(error).with_context(||format!("Unable to finalize {}",record.destination.display()));
         }
         remove_segment_files(&whole);
-        self.set_state(id, DownloadStatus::Completed, probe.total, Some(probe.total), None)?;
+        self.set_worker_state(id,generation, DownloadStatus::Completed, probe.total, Some(probe.total), None)?;
         progress(DownloadProgress {
             downloaded_bytes: probe.total,
             total_bytes: Some(probe.total),
