@@ -127,9 +127,22 @@ fn run_mcp() -> Result<()> {
 }
 
 fn handle_mcp_request(request: Value) -> Value {
-    let id = request.get("id").cloned();
-    let method = request.get("method").and_then(Value::as_str).unwrap_or_default();
-    let params = request.get("params").cloned().unwrap_or(Value::Null);
+    let Some(object) = request.as_object() else {
+        return json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}});
+    };
+    if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+        || object.get("method").and_then(Value::as_str).is_none()
+        || object.get("method").and_then(Value::as_str).is_some_and(str::is_empty)
+        || object.keys().any(|key| !matches!(key.as_str(), "jsonrpc" | "id" | "method" | "params"))
+    {
+        return json!({"jsonrpc":"2.0","id":object.get("id").cloned().unwrap_or(Value::Null),"error":{"code":-32600,"message":"Invalid Request"}});
+    }
+    let id = object.get("id").cloned();
+    if id.as_ref().is_some_and(|value| !(value.is_string() || value.is_number())) {
+        return json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}});
+    }
+    let method = object.get("method").and_then(Value::as_str).unwrap_or_default();
+    let params = object.get("params").cloned().unwrap_or(Value::Null);
 
     let result = match method {
         "initialize" => Some(json!({
@@ -143,6 +156,7 @@ fn handle_mcp_request(request: Value) -> Value {
             "tools": [
                 {
                     "name": "search_files",
+                    "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
                     "description": "Fuzzy-search file and folder names under the current user's home directory. Hidden paths are skipped.",
                     "inputSchema": {
                         "type": "object",
@@ -153,6 +167,7 @@ fn handle_mcp_request(request: Value) -> Value {
                 },
                 {
                     "name": "list_downloads",
+                    "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
                     "description": "List local HTTP/HTTPS download tasks. Sensitive source URLs are intentionally omitted.",
                     "inputSchema": {
                         "type": "object",
@@ -162,6 +177,7 @@ fn handle_mcp_request(request: Value) -> Value {
                 },
                 {
                     "name": "get_download",
+                    "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
                     "description": "Get the status and local destination of one download task. Sensitive source URLs are intentionally omitted.",
                     "inputSchema": {
                         "type": "object",
@@ -214,8 +230,11 @@ fn call_tool(params: &Value) -> Value {
     let args = params.get("arguments").cloned().unwrap_or(Value::Null);
     let result = match name {
         "search_files" => {
+            let valid_keys = args.as_object().is_some_and(|object| object.len() == 1 && object.contains_key("query"));
             let query = args.get("query").and_then(Value::as_str).unwrap_or_default();
-            if query.trim().is_empty() {
+            if !valid_keys {
+                Err("arguments must contain only a string query".to_owned())
+            } else if query.trim().is_empty() {
                 Err("query must not be empty".to_owned())
             } else {
                 search_files(query, &SearchOptions::user_locations(), || false)
@@ -239,13 +258,16 @@ fn call_tool(params: &Value) -> Value {
             }
         }
         "list_downloads" => {
-            let limit = match args.get("limit") {
+            let valid_keys = args.as_object().is_some_and(|object| object.keys().all(|key| key == "limit"));
+            let limit = if !valid_keys {
+                Err("arguments may contain only limit".to_owned())
+            } else { match args.get("limit") {
                 None => Ok(50usize),
                 Some(value) => value.as_u64()
                     .and_then(|value| usize::try_from(value).ok())
                     .filter(|value| (1..=100).contains(value))
                     .ok_or_else(|| "limit must be an integer from 1 to 100".to_owned()),
-            };
+            }};
             limit.and_then(|limit| {
                 DownloadManager::open(download_database_path().map_err(|error| error.to_string())?)
                     .and_then(|manager| manager.list(limit).map_err(Into::into))
@@ -257,9 +279,12 @@ fn call_tool(params: &Value) -> Value {
             })
         }
         "get_download" => {
-            let id = args.get("id").and_then(Value::as_i64)
-                .filter(|id| *id > 0)
-                .ok_or_else(|| "id must be a positive integer".to_owned());
+            let valid_keys = args.as_object().is_some_and(|object| object.len() == 1 && object.contains_key("id"));
+            let id = if !valid_keys { Err("arguments must contain only id".to_owned()) } else {
+                args.get("id").and_then(Value::as_i64)
+                    .filter(|id| *id > 0)
+                    .ok_or_else(|| "id must be a positive integer".to_owned())
+            };
             id.and_then(|id| {
                 DownloadManager::open(download_database_path().map_err(|error| error.to_string())?)
                     .and_then(|manager| manager.get(id).map_err(Into::into))
@@ -280,6 +305,39 @@ fn call_tool(params: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_rejects_invalid_json_rpc_envelopes() {
+        for request in [
+            json!(null),
+            json!({"jsonrpc":"1.0","id":1,"method":"ping"}),
+            json!({"jsonrpc":"2.0","id":1,"method":""}),
+            json!({"jsonrpc":"2.0","id":1,"method":"ping","unexpected":true}),
+            json!({"jsonrpc":"2.0","id":[],"method":"ping"}),
+        ] {
+            assert_eq!(handle_mcp_request(request)["error"]["code"], -32600);
+        }
+    }
+
+    #[test]
+    fn mcp_tools_are_explicitly_read_only() {
+        let response = handle_mcp_request(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
+        for tool in response["result"]["tools"].as_array().unwrap() {
+            assert_eq!(tool["annotations"]["readOnlyHint"], true);
+            assert_eq!(tool["annotations"]["destructiveHint"], false);
+            assert_eq!(tool["annotations"]["openWorldHint"], false);
+        }
+    }
+
+    #[test]
+    fn mcp_tool_arguments_reject_unknown_fields() {
+        let search = call_tool(&json!({"name":"search_files","arguments":{"query":"report","extra":true}}));
+        assert_eq!(search["isError"], true);
+        let list = call_tool(&json!({"name":"list_downloads","arguments":{"limit":5,"extra":true}}));
+        assert_eq!(list["isError"], true);
+        let detail = call_tool(&json!({"name":"get_download","arguments":{"id":1,"extra":true}}));
+        assert_eq!(detail["isError"], true);
+    }
 
     #[test]
     fn mcp_lists_only_read_only_tools() {
