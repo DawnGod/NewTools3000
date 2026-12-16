@@ -265,8 +265,8 @@ impl DownloadManager {
         if start != 0 || end != 0 || total < 2 { return Ok(None); }
         let (validator_name, validator) = if let Some(v) = response.headers().get(ETAG).and_then(|v| v.to_str().ok()).filter(|v| !v.starts_with("W/")) {
             (Some("etag"), Some(v.to_owned()))
-        } else if let Some(v) = response.headers().get(LAST_MODIFIED).and_then(|v| v.to_str().ok()) {
-            (Some("last_modified"), Some(v.to_owned()))
+        } else if let Some(v) = strong_last_modified(response.headers()) {
+            (Some("last_modified"), Some(v))
         } else { (None,None) };
         Ok(Some(Probe { total, validator_name, validator }))
     }
@@ -414,6 +414,16 @@ fn remove_segment_files(whole: &Path) {
             }
         }
     }
+}
+
+fn strong_last_modified(headers:&reqwest::header::HeaderMap)->Option<String>{
+    let modified=headers.get(LAST_MODIFIED)?.to_str().ok()?;
+    let date=headers.get(reqwest::header::DATE)?.to_str().ok()?;
+    let modified=httpdate::parse_http_date(modified).ok()?;
+    let date=httpdate::parse_http_date(date).ok()?;
+    date.duration_since(modified).ok()
+        .filter(|age|*age>=Duration::from_secs(60))?;
+    Some(headers.get(LAST_MODIFIED)?.to_str().ok()?.to_owned())
 }
 
 fn validate_segment_content_length(headers:&reqwest::header::HeaderMap,remaining:u64)->Result<()>{
@@ -566,6 +576,25 @@ mod tests {
         let result=manager.run_segmented(task.id,SegmentDownloadOptions{connections:4},||true, |_|{}).unwrap();
         assert_eq!(result.status,DownloadStatus::Queued);
         assert_eq!(manager.get(task.id).unwrap().unwrap().status,DownloadStatus::Queued);
+    }
+
+    #[test]
+    fn last_modified_is_accepted_only_when_date_proves_strong_validator() {
+        use reqwest::header::{HeaderMap,HeaderValue,DATE,LAST_MODIFIED};
+        let mut headers=HeaderMap::new();
+        headers.insert(DATE,HeaderValue::from_static("Sun, 06 Nov 1994 08:50:00 GMT"));
+        headers.insert(LAST_MODIFIED,HeaderValue::from_static("Sun, 06 Nov 1994 08:48:59 GMT"));
+        assert!(strong_last_modified(&headers).is_some());
+
+        headers.insert(LAST_MODIFIED,HeaderValue::from_static("Sun, 06 Nov 1994 08:49:30 GMT"));
+        assert!(strong_last_modified(&headers).is_none());
+        headers.insert(LAST_MODIFIED,HeaderValue::from_static("Sun, 06 Nov 1994 08:51:00 GMT"));
+        assert!(strong_last_modified(&headers).is_none());
+        headers.insert(LAST_MODIFIED,HeaderValue::from_static("not-an-http-date"));
+        assert!(strong_last_modified(&headers).is_none());
+        headers.remove(DATE);
+        headers.insert(LAST_MODIFIED,HeaderValue::from_static("Sun, 06 Nov 1994 08:48:00 GMT"));
+        assert!(strong_last_modified(&headers).is_none());
     }
 
     #[test]
