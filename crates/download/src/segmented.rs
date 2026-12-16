@@ -52,17 +52,9 @@ impl DownloadManager {
         let probe = match probe_result {
             Ok(Some(probe)) if probe.total >= options.connections as u64 && probe.validator.is_some() => probe,
             _ => {
-                cleanup_segment_files(&record);
-                if let Ok(connection) = self.connection() {
-                    let exists: bool = connection.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='download_segment_meta')",
-                        [],
-                        |row| row.get(0),
-                    )?;
-                    if exists {
-                        connection.execute("DELETE FROM download_segment_meta WHERE download_id=?1", [id])?;
-                    }
-                }
+                // Do not mutate segment state before the single-stream path
+                // successfully claims the task. Existing chunks are inert in
+                // this mode and can be safely reconsidered by a later probe.
                 return self.run(id, cancelled, progress);
             }
         };
@@ -70,15 +62,30 @@ impl DownloadManager {
         // Keep several more durable chunks than workers. A fast worker can
         // claim additional ranges while a slow worker is still transferring
         // its current chunk, avoiding the fixed-segment tail bottleneck.
-        let (preferred_count, _) = chunk_layout(probe.total);
-        let (chunk_count, chunk_len) = self.ensure_segment_metadata(id, &probe, preferred_count)?;
-        let worker_count = options.connections.min(chunk_count);
-        let whole = partial_path(&record);
+        ensure!(probe.total<=i64::MAX as u64,"Remote resource is too large for the download database");
         if cancelled() {
             return self.get(id)?.ok_or_else(|| anyhow!("Download disappeared"));
         }
-        let initial_bytes = self.segment_bytes(id)?;
-        self.claim_download(id, initial_bytes, Some(probe.total))?;
+        // Claim before touching the segment manifest or deleting stale chunks.
+        // A concurrent run for this task must fail its claim first.
+        self.claim_download(id,record.downloaded_bytes,Some(probe.total))?;
+        if cancelled() {
+            self.set_state(id,DownloadStatus::Paused,record.downloaded_bytes,Some(probe.total),None)?;
+            return self.get(id)?.ok_or_else(|| anyhow!("Download disappeared"));
+        }
+        let (preferred_count, _) = chunk_layout(probe.total);
+        let (chunk_count,chunk_len)=match self.ensure_segment_metadata(id,&probe,preferred_count) {
+            Ok(layout)=>layout,
+            Err(error)=>{
+                let bytes=self.segment_bytes(id).unwrap_or(record.downloaded_bytes);
+                let _=self.set_state(id,DownloadStatus::Paused,bytes,Some(probe.total),Some(error.to_string()));
+                return Err(error);
+            }
+        };
+        let worker_count = options.connections.min(chunk_count);
+        let whole = partial_path(&record);
+        let initial_bytes=self.segment_bytes(id)?;
+        self.set_state(id,DownloadStatus::Downloading,initial_bytes,Some(probe.total),None)?;
         if cancelled() {
             self.set_state(id,DownloadStatus::Paused,initial_bytes,Some(probe.total),None)?;
             return self.get(id)?.ok_or_else(|| anyhow!("Download disappeared"));
