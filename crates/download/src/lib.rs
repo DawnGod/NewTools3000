@@ -463,12 +463,15 @@ impl DownloadManager {
         } else {
             response_validator.as_ref().map(|(name,value)|(*name,value.as_str()))
         };
-        self.save_http_resume_validator(record.id,total,validator_for_save)?;
         let mut file=if append {
             OpenOptions::new().create(true).append(true).open(partial)?
         } else {
             OpenOptions::new().create(true).write(true).truncate(true).open(partial)?
         };
+        // Persist the new validator only after a non-resume response has
+        // successfully truncated the old partial. Otherwise a failed truncate
+        // could pair old bytes with the new representation's validator.
+        self.save_http_resume_validator(record.id,total,validator_for_save)?;
         let mut bytes = offset;
         let transfer_started = Instant::now();
         let mut buffer = vec![0_u8; BUFFER_SIZE];
