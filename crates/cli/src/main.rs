@@ -570,7 +570,9 @@ mod tests {
     #[test]
     fn ocr_cli_requires_the_evaluate_subcommand_and_arguments() {
         assert!(run_ocr(Vec::new()).is_err());
-        assert!(run_ocr(vec!["unknown".to_owned()]).is_err());\n        assert!(run_ocr(vec!["validate".to_owned()]).is_err());\n        assert!(run_ocr(vec!["validate".to_owned(), "dataset.json".to_owned(), "extra".to_owned()]).is_err());
+        assert!(run_ocr(vec!["unknown".to_owned()]).is_err());
+        assert!(run_ocr(vec!["validate".to_owned()]).is_err());
+        assert!(run_ocr(vec!["validate".to_owned(), "dataset.json".to_owned(), "extra".to_owned()]).is_err());
         assert!(run_ocr(vec!["evaluate".to_owned(), "models".to_owned()]).is_err());
         assert!(run_ocr(vec![
             "evaluate".to_owned(),
