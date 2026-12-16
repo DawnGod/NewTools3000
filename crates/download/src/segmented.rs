@@ -240,8 +240,10 @@ impl DownloadManager {
             )?;
             bail!("Destination already exists; refusing to overwrite");
         }
-        if let Err(error)=fs::rename(&whole,&record.destination) {
-            self.set_state(id,DownloadStatus::Paused,probe.total,Some(probe.total),Some(error.to_string()))?;
+        self.set_state(id,DownloadStatus::Downloading,probe.total,Some(probe.total),Some("Finalizing download".into()))?;
+        if let Err(error)=finalize_partial_without_overwrite(&whole,&record.destination) {
+            let status=if error.kind()==std::io::ErrorKind::AlreadyExists { DownloadStatus::Failed } else { DownloadStatus::Paused };
+            let _=self.set_state(id,status,probe.total,Some(probe.total),Some(error.to_string()));
             return Err(error).with_context(||format!("Unable to finalize {}",record.destination.display()));
         }
         remove_segment_files(&whole);
