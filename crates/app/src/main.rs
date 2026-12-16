@@ -5424,3 +5424,21 @@ mod annotation_text_input_tests {
     }
 }
 
+
+
+#[cfg(test)]
+mod ocr_selection_tests {
+    use super::*;
+
+    #[test]
+    fn selection_rectangle_normalizes_reverse_drag_and_includes_endpoints() {
+        assert_eq!(
+            selection_image_rect((90, 70), (10, 20)),
+            ImageRect { x: 10, y: 20, width: 81, height: 51 }
+        );
+        assert_eq!(
+            selection_image_rect((5, 5), (5, 5)),
+            ImageRect { x: 5, y: 5, width: 1, height: 1 }
+        );
+    }
+}
