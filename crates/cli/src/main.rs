@@ -39,14 +39,22 @@ fn download_database_path() -> Result<PathBuf> {
     Ok(root.join("NewTools3000").join("downloads.db"))
 }
 
+fn parse_connection_count(value: Option<&str>) -> Result<usize> {
+    let connections = value.map(str::parse::<usize>).transpose()?.unwrap_or(4);
+    if !matches!(connections, 2 | 4 | 8 | 16) {
+        bail!("Connection count must be one of: 2, 4, 8, 16");
+    }
+    Ok(connections)
+}
+
 fn run_download(args: Vec<String>) -> Result<()> {
     let manager = DownloadManager::open(download_database_path()?)?;
     match args.first().map(String::as_str) {
-        Some("add") if args.len() >= 3 => {
+        Some("add") if args.len() == 3 => {
             let record = manager.enqueue(&args[1], PathBuf::from(&args[2]))?;
             println!("Queued #{} {} -> {}", record.id, record.url, record.destination.display());
         }
-        Some("list") => {
+        Some("list") if args.len() == 1 => {
             for record in manager.list(500)? {
                 println!("#{}\t{:?}\t{} / {}\t{}", record.id, record.status, record.downloaded_bytes,
                     record.total_bytes.map(|v| v.to_string()).unwrap_or_else(|| "?".into()), record.destination.display());
@@ -81,13 +89,10 @@ fn run_download(args: Vec<String>) -> Result<()> {
         }
         Some("run") if (2..=3).contains(&args.len()) => {
             let id = args[1].parse::<i64>()?;
-            let connections = args.get(2).map(|value| value.parse::<usize>()).transpose()?.unwrap_or(4);
-            if !matches!(connections, 2 | 4 | 8 | 16) {
-                bail!("Connection count must be one of: 2, 4, 8, 16");
-            }
+            let connections = parse_connection_count(args.get(2).map(String::as_str))?;
             let record = manager.run_segmented(id, SegmentDownloadOptions { connections }, || false, |progress| {
                 let total = progress.total_bytes.map(|v| v.to_string()).unwrap_or_else(|| "?".into());
-                eprint!("\\r#{} {} / {} bytes", id, progress.downloaded_bytes, total);
+                eprint!("\r#{} {} / {} bytes", id, progress.downloaded_bytes, total);
             })?;
             eprintln!();
             if record.status == DownloadStatus::Completed { println!("Completed: {}", record.destination.display()); }
@@ -217,5 +222,20 @@ mod tests {
     fn notifications_do_not_emit_responses() {
         let response = handle_mcp_request(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
         assert!(response.is_null());
+    }
+
+    #[test]
+    fn download_connection_count_defaults_and_accepts_supported_values() {
+        assert_eq!(parse_connection_count(None).unwrap(), 4);
+        for value in ["2", "4", "8", "16"] {
+            assert!(matches!(parse_connection_count(Some(value)).unwrap(), 2 | 4 | 8 | 16));
+        }
+    }
+
+    #[test]
+    fn download_connection_count_rejects_unsupported_values() {
+        for value in ["0", "1", "3", "32", "invalid"] {
+            assert!(parse_connection_count(Some(value)).is_err());
+        }
     }
 }
