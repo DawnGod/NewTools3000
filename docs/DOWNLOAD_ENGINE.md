@@ -22,6 +22,8 @@ The first engine increment supports ordinary HTTP and HTTPS file downloads. It i
 - Progress callbacks include measured throughput and estimated remaining seconds when the server supplies a total size.
 - URL path filenames are treated as untrusted input and stripped of path separators, control characters, and platform-reserved characters.
 - The caller chooses an existing destination directory; the engine does not write arbitrary paths supplied by the server.
+- Destination reservations compare normalized, case-insensitive paths to avoid collisions on common case-insensitive filesystems; exhausted unique-name candidates return an error rather than an unreserved fallback.
+- Segmented responses must match the requested `Content-Range` and, when present, `Content-Length`. Streaming writes are capped at the requested range length even when the server uses chunked transfer encoding.
 - The engine has no GUI dependency. `spawn_download` bridges execution to `CoreRuntime`, forwarding progress and cancellation through the shared task event stream. Callers own queue scheduling and concurrency.
 
 ## Current boundary
