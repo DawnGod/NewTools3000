@@ -2,7 +2,7 @@
 //! Tasks are stored in SQLite and streamed to private partial files. A partial
 //! file is retained on cancellation and atomically moved into place on success.
 
-use std::{fs::{self, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+use std::{collections::HashSet, fs::{self, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use newtools_core::{CoreRuntime, TaskHandle};
 use reqwest::blocking::Client;
@@ -285,11 +285,14 @@ impl DownloadManager {
         let Some(name) = content_disposition_filename(header) else { return Ok(()); };
         let file_name = safe_file_name(&name);
         if file_name == record.file_name { return Ok(()); }
-        let connection = self.connection()?;
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let directory = record.destination.parent().context("Download destination has no parent directory")?;
-        let destination = unique_destination(&connection, directory, &file_name)?;
-        connection.execute("UPDATE downloads SET file_name=?1,destination=?2 WHERE id=?3 AND downloaded_bytes=0",
+        let destination = unique_destination(&transaction, directory, &file_name)?;
+        let changed = transaction.execute("UPDATE downloads SET file_name=?1,destination=?2 WHERE id=?3 AND downloaded_bytes=0",
             params![file_name,destination.to_string_lossy(),record.id])?;
+        ensure!(changed == 1, "Download destination changed while refreshing remote filename");
+        transaction.commit()?;
         record.file_name = file_name;
         record.destination = destination;
         Ok(())
@@ -500,17 +503,35 @@ fn safe_file_name(value: &str) -> String {
     { format!("_{cleaned}") } else { cleaned }
 }
 
+/// Normalize a destination for conservative collision detection. Treating
+/// case variants as equal is safe on case-sensitive filesystems too, and
+/// prevents two queued tasks from targeting one file on common
+/// case-insensitive Windows/macOS volumes.
+fn destination_key(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/").to_lowercase()
+}
+
 fn unique_destination(connection: &Connection, directory: &Path, file_name: &str) -> Result<PathBuf> {
     let path = Path::new(file_name);
     let stem = path.file_stem().and_then(|v| v.to_str()).unwrap_or("download");
     let ext = path.extension().and_then(|v| v.to_str());
+    let mut statement = connection.prepare("SELECT destination FROM downloads")?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+    let reserved: HashSet<String> = rows
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|value| destination_key(Path::new(&value)))
+        .collect();
+
     for index in 0..10_000_u32 {
         let name = if index == 0 { file_name.to_owned() } else if let Some(ext) = ext { format!("{stem} ({index}).{ext}") } else { format!("{stem} ({index})") };
         let candidate = directory.join(name);
-        let reserved: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM downloads WHERE destination=?1)", [candidate.to_string_lossy().as_ref()], |row| row.get(0))?;
-        if !candidate.exists() && !reserved { return Ok(candidate); }
+        let key = destination_key(&candidate);
+        if !candidate.exists() && !reserved.contains(&key) {
+            return Ok(candidate);
+        }
     }
-    Ok(directory.join(format!("download-{}.bin", SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs())))
+    bail!("Unable to reserve a unique download destination after 10,000 attempts")
 }
 
 fn partial_path(record: &DownloadRecord) -> PathBuf {
@@ -625,6 +646,38 @@ mod tests {
         assert_eq!(first.status, DownloadStatus::Queued);
         assert_ne!(first.destination, second.destination);
         assert_eq!(manager.list(20).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn destination_reservations_are_case_insensitive() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let manager = DownloadManager::open(temp.path().join("downloads.db")).unwrap();
+
+        let first = manager.enqueue("https://example.com/Archive.ZIP", &output).unwrap();
+        let second = manager.enqueue("https://example.com/archive.zip", &output).unwrap();
+
+        assert_ne!(destination_key(&first.destination), destination_key(&second.destination));
+        assert!(second.destination.file_name().unwrap().to_string_lossy().contains("(1)"));
+    }
+
+    #[test]
+    fn destination_reservation_exhaustion_returns_error_instead_of_unreserved_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let manager = DownloadManager::open(temp.path().join("downloads.db")).unwrap();
+        let connection = manager.connection().unwrap();
+        for index in 0..10_000_u32 {
+            let name = if index == 0 { "file.zip".to_owned() } else { format!("file ({index}).zip") };
+            let destination = output.join(name);
+            connection.execute(
+                "INSERT INTO downloads(url,file_name,destination,status,created_at) VALUES ('https://example.com/x','x',?1,'queued',0)",
+                [destination.to_string_lossy().as_ref()],
+            ).unwrap();
+        }
+        assert!(unique_destination(&connection, &output, "file.zip").is_err());
     }
 
     #[test]
