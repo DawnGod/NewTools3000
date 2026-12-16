@@ -108,17 +108,31 @@ impl DownloadManager {
              CREATE TABLE IF NOT EXISTS downloads (
                id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, file_name TEXT NOT NULL,
                destination TEXT NOT NULL, status TEXT NOT NULL, downloaded_bytes INTEGER NOT NULL DEFAULT 0,
-               total_bytes INTEGER, error TEXT, created_at INTEGER NOT NULL
+               total_bytes INTEGER, error TEXT, created_at INTEGER NOT NULL, lease_until INTEGER
              );
              CREATE INDEX IF NOT EXISTS idx_downloads_recent ON downloads(created_at DESC,id DESC);
              CREATE TABLE IF NOT EXISTS download_http_meta (
                download_id INTEGER PRIMARY KEY,total_bytes INTEGER,validator_name TEXT,validator_value TEXT
              );"
         )?;
-        manager.connection()?.execute(
-            "UPDATE downloads SET status='paused', error=CASE WHEN error='Finalizing download' THEN error ELSE 'Interrupted by application shutdown' END WHERE status='downloading'",
-            [],
-        )?;
+        {
+            let connection = manager.connection()?;
+            let has_lease_column = {
+                let mut statement = connection.prepare("PRAGMA table_info(downloads)")?;
+                let columns = statement.query_map([], |row| row.get::<_, String>(1))?;
+                columns.collect::<rusqlite::Result<Vec<_>>>()?.iter().any(|name| name == "lease_until")
+            };
+            if !has_lease_column {
+                connection.execute("ALTER TABLE downloads ADD COLUMN lease_until INTEGER", [])?;
+            }
+            // Legacy rows have no lease and are recovered once. Live tasks
+            // owned by another manager keep their unexpired lease.
+            let now = unix_time_seconds()?;
+            connection.execute(
+                "UPDATE downloads SET status='paused', lease_until=NULL, error=CASE WHEN error='Finalizing download' THEN error ELSE 'Interrupted download recovered after lease expiry' END WHERE status='downloading' AND (lease_until IS NULL OR lease_until < ?1)",
+                [now],
+            )?;
+        }
         manager.recover_finalized_downloads()?;
         manager.cleanup_stale_artifacts()?;
         Ok(manager)
@@ -578,16 +592,26 @@ impl DownloadManager {
 
     fn claim_download(&self, id: i64, bytes: u64, total: Option<u64>) -> Result<()> {
         let changed = self.connection()?.execute(
-            "UPDATE downloads SET status='downloading',downloaded_bytes=?1,total_bytes=?2,error=NULL
-             WHERE id=?3 AND status IN ('queued','paused','failed')",
-            params![bytes.min(i64::MAX as u64) as i64, total.map(|v| v.min(i64::MAX as u64) as i64), id],
+            "UPDATE downloads SET status='downloading',downloaded_bytes=?1,total_bytes=?2,error=NULL,lease_until=?3
+             WHERE id=?4 AND status IN ('queued','paused','failed')",
+            params![bytes.min(i64::MAX as u64) as i64, total.map(|v| v.min(i64::MAX as u64) as i64), unix_time_seconds()?.saturating_add(120), id],
         )?;
         ensure!(changed == 1, "Download task is already running or no longer runnable");
         Ok(())
     }
 
+    fn renew_download_lease(&self, id: i64) -> Result<()> {
+        let until = unix_time_seconds()?.saturating_add(120);
+        let changed = self.connection()?.execute(
+            "UPDATE downloads SET lease_until=?1 WHERE id=?2 AND status='downloading'",
+            params![until, id],
+        )?;
+        ensure!(changed == 1, "Download task is no longer owned by this worker");
+        Ok(())
+    }
+
     fn set_state(&self, id: i64, status: DownloadStatus, bytes: u64, total: Option<u64>, error: Option<String>) -> Result<()> {
-        self.connection()?.execute("UPDATE downloads SET status=?1,downloaded_bytes=?2,total_bytes=?3,error=?4 WHERE id=?5",
+        self.connection()?.execute("UPDATE downloads SET status=?1,downloaded_bytes=?2,total_bytes=?3,error=?4,lease_until=NULL WHERE id=?5",
             params![status.as_str(), bytes.min(i64::MAX as u64) as i64, total.map(|v| v.min(i64::MAX as u64) as i64), error, id])?;
         Ok(())
     }
@@ -606,6 +630,10 @@ fn redirect_allowed(previous: &[Url], next: &Url) -> bool {
     previous.len() < 10
         && (!previous.iter().any(|url| url.scheme() == "https")
             || next.scheme() == "https")
+}
+
+fn unix_time_seconds() -> Result<i64> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs().min(i64::MAX as u64) as i64)
 }
 
 fn map_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadRecord> {
