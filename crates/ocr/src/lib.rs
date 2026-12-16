@@ -21,7 +21,7 @@ pub mod evaluation;
 pub mod model;
 pub mod options;
 pub use evaluation::{
-    evaluate_dataset, evaluate_dataset_with_options, validate_dataset, OcrEvaluationDataset,
+    evaluate_dataset, evaluate_dataset_with_options, load_evaluation_dataset, validate_dataset, OcrEvaluationDataset,
     OcrEvaluationReport, OcrEvaluationSample, OcrEvaluationSampleResult,
 };
 pub use options::{OcrOptions, OcrPreprocessOptions, OcrRotation};
