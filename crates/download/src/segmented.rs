@@ -310,8 +310,13 @@ fn chunk_layout(total: u64, workers: usize) -> (usize, u64) {
         .min(MAX_CHUNKS);
     // Never create empty ranges: for very small resources the chunk count
     // cannot exceed the number of bytes in the resource.
-    let count = desired.min(usize::try_from(total).unwrap_or(usize::MAX)).max(1);
-    (count, total.div_ceil(count as u64))
+    let target_count = desired.min(usize::try_from(total).unwrap_or(usize::MAX)).max(1);
+    let length = total.div_ceil(target_count as u64);
+    // Ceiling division can make the last requested slot empty (for example,
+    // 36 bytes / 16 target chunks => 3-byte chunks, only 12 are needed).
+    // Persist only ranges that contain at least one byte.
+    let count = total.div_ceil(length) as usize;
+    (count, length)
 }
 
 fn segment_path(whole:&Path,index:usize)->PathBuf{
@@ -351,7 +356,7 @@ mod tests {
     #[test]
     fn chunk_layout_keeps_multiple_work_items_per_worker() {
         let (count, length) = chunk_layout(36, 4);
-        assert_eq!(count, 16);
+        assert_eq!(count, 12);
         assert_eq!(length, 3);
         assert_eq!(chunk_layout(4, 4), (4, 1));
         let (large_count, large_length) = chunk_layout(64 * 1024 * 1024, 4);
