@@ -530,14 +530,14 @@ mod tests {
 
     #[test]
     fn retry_backoff_exits_promptly_after_cancellation() {
-        let stop=AtomicBool::new(false);
-        let worker_stop=&stop;
+        let stop=Arc::new(AtomicBool::new(false));
+        let cancel_signal=stop.clone();
         let canceller=std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(30));
-            stop.store(true,Ordering::Release);
+            cancel_signal.store(true,Ordering::Release);
         });
         let started=Instant::now();
-        assert!(wait_for_retry(worker_stop,Duration::from_secs(5)));
+        assert!(wait_for_retry(&stop,Duration::from_secs(5)));
         assert!(started.elapsed()<Duration::from_secs(1));
         canceller.join().unwrap();
     }
