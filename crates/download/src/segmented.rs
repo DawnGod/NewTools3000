@@ -546,6 +546,18 @@ mod tests {
     }
 
     #[test]
+    fn segmented_cancellation_before_probe_does_not_claim_task() {
+        let dir=tempfile::tempdir().unwrap();
+        let output=dir.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let manager=DownloadManager::open(dir.path().join("downloads.db")).unwrap();
+        let task=manager.enqueue("http://127.0.0.1:1/file.bin",&output).unwrap();
+        let result=manager.run_segmented(task.id,SegmentDownloadOptions{connections:4},||true, |_|{}).unwrap();
+        assert_eq!(result.status,DownloadStatus::Queued);
+        assert_eq!(manager.get(task.id).unwrap().unwrap().status,DownloadStatus::Queued);
+    }
+
+    #[test]
     fn chunk_layout_keeps_multiple_work_items_per_worker() {
         let (count, length) = chunk_layout(36);
         assert_eq!(count, 12);
