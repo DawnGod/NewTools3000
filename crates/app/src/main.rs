@@ -3064,6 +3064,7 @@ impl RootView {
     }
 
     fn start_download(&mut self, id: i64) {
+        self.reap_pending_download_deletions();
         if self.download_tasks.iter().any(|(task_id, task)| *task_id == id && !task.is_finished()) {
             self.download_status = format!("下载任务 #{id} 正在运行");
             return;
@@ -3109,7 +3110,7 @@ impl RootView {
         self.download_status = format!("队列已调度，等待中的任务：{}", self.download_pending.len());
     }
 
-    fn pump_download_queue(&mut self) {
+    fn reap_pending_download_deletions(&mut self) {
         let finished_pending_deletions = self.download_tasks.iter()
             .filter(|(download_id, task)| task.is_finished() && self.download_delete_pending.contains(download_id))
             .map(|(_, task)| task.id())
@@ -3117,6 +3118,10 @@ impl RootView {
         for runtime_task_id in finished_pending_deletions {
             self.reap_download_task(runtime_task_id);
         }
+    }
+
+    fn pump_download_queue(&mut self) {
+        self.reap_pending_download_deletions();
         self.download_tasks.retain(|(_, task)| !task.is_finished());
         let max_concurrent = self.config.download_max_concurrent_tasks.clamp(1, 8) as usize;
         while self.download_tasks.len() < max_concurrent {
