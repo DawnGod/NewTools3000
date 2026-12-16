@@ -1,3 +1,4 @@
+use anyhow::Context;
 use std::{cell::RefCell, collections::{HashSet, VecDeque}, ops::Range, path::PathBuf, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}, time::Duration};
 
 use gpui::{Bounds, Pixels, canvas, div, img, px, rgb, rgba, App, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, KeyDownEvent, Render, Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, AnyWindowHandle, WindowHandle, FocusHandle, InputHandler, ShapedLine, TextRun, UTF16Selection, Point as GpuiPoint};
