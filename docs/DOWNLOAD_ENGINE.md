@@ -17,7 +17,7 @@ The first engine increment supports ordinary HTTP and HTTPS file downloads. It i
 ## Security and reliability
 
 - Only absolute HTTP and HTTPS URLs are accepted.
-- Redirect count, connection timeout, request timeout, and read buffer size are bounded.
+- Redirect count, connection timeout, per-read stall timeout, and read buffer size are bounded. There is no fixed total-transfer timeout, so large downloads may run longer than 60 seconds while data continues to arrive.
 - A global aggregate byte-rate cap can be configured. All concurrent tasks spawned from the same manager share one bandwidth budget; the limiter waits in short cancellation-aware intervals and keeps the partial file resumable when paused.
 - Progress callbacks include measured throughput and estimated remaining seconds when the server supplies a total size.
 - URL path filenames are treated as untrusted input and stripped of path separators, control characters, and platform-reserved characters.
