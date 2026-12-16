@@ -2017,11 +2017,19 @@ impl RootView {
     }
 
     fn ocr_selection_pointer_down(&mut self, point: (f32, f32)) {
-        if !self.ocr_selection_armed { return; }
         let Some(mapped) = self.ocr_preview_point(point) else {
-            self.ocr_status = "选区起点必须位于原图预览内部。".to_owned();
+            if self.ocr_selection_armed {
+                self.ocr_status = "选区起点必须位于原图预览内部。".to_owned();
+            }
             return;
         };
+        if !self.ocr_selection_armed {
+            if let Some(index) = self.ocr_document.as_ref().and_then(|document| document.region_at(mapped.0, mapped.1)) {
+                self.ocr_selected_region = Some(index);
+                self.ocr_status = format!("已从原图定位第 {} 条识别文本。", index + 1);
+            }
+            return;
+        }
         self.ocr_selection_start = Some(mapped);
         self.ocr_selection_current = Some(mapped);
         self.ocr_selection_rect = None;
@@ -4416,7 +4424,7 @@ impl Render for RootView {
                                                         );
                                                     }
                                                     panel.child(div().gap_2()
-                                                        .child("原图区域定位与补充识别（可拖动框选任意区域；新识别结果会追加到当前列表）")
+                                                        .child("原图区域定位与补充识别（点击文字框可定位结果；拖动可框选任意区域并追加识别）")
                                                         .child(div().flex().gap_2()
                                                             .child(div().id("ocr-arm-region-selection").px_3().py_2().rounded_md().bg(if self.ocr_selection_armed { accent } else { panel_border }).child(if self.ocr_selection_armed { "请在原图中拖动框选…" } else { "框选识别区域" })
                                                                 .on_click(cx.listener(|this, _, _, cx| { this.arm_ocr_region_selection(); cx.notify(); })))
