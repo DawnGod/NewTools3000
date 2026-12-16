@@ -3139,7 +3139,23 @@ impl RootView {
     ) -> impl IntoElement {
         div().id(id).px_3().py_2().rounded_md().bg(rgb(0x29364a)).child(label)
             .on_click(cx.listener(move |this, _, _, cx| {
+                let previous_speed_limit = this.config.download_speed_limit_kib;
                 update(&mut this.config);
+                if previous_speed_limit != this.config.download_speed_limit_kib {
+                    if let Some(manager) = this.download_manager.as_ref() {
+                        let limit = (this.config.download_speed_limit_kib > 0)
+                            .then_some(this.config.download_speed_limit_kib as u64 * 1024);
+                        if let Err(error) = manager.set_global_speed_limit(limit) {
+                            this.download_status = format!("更新全局下载限速失败：{error}");
+                        } else {
+                            this.download_status = if limit.is_some() {
+                                format!("全局下载限速已更新为 {} KiB/s（运行中的任务同步生效）", this.config.download_speed_limit_kib)
+                            } else {
+                                "全局下载限速已取消（运行中的任务同步生效）".to_owned()
+                            };
+                        }
+                    }
+                }
                 this.persist_config();
                 cx.notify();
             }))
