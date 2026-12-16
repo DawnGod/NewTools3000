@@ -4798,6 +4798,7 @@ fn main() {
                     ocr_progress: 0.0,
                     ocr_document: None,
                     ocr_selected_region: None,
+                     ocr_selected_regions: HashSet::new(),
                     ocr_task: None,
                     ocr_task_id: None,
                     ocr_region_target: None,
