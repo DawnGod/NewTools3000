@@ -143,6 +143,36 @@ fn handle_mcp_request(request: Value) -> Value {
     let method = object.get("method").and_then(Value::as_str).unwrap_or_default();
     let params = object.get("params").cloned().unwrap_or(Value::Null);
 
+    if method == "initialize" {
+        let valid = params.as_object().is_some_and(|value| {
+            value.get("protocolVersion").and_then(Value::as_str).is_some()
+                && value.get("capabilities").is_some_and(Value::is_object)
+                && value.get("clientInfo").and_then(Value::as_object).is_some_and(|client| {
+                    client.get("name").and_then(Value::as_str).is_some_and(|name| !name.trim().is_empty())
+                        && client.get("version").and_then(Value::as_str).is_some_and(|version| !version.trim().is_empty())
+                })
+        });
+        if !valid {
+            return id.map(|id| json!({
+                "jsonrpc":"2.0","id":id,
+                "error":{"code":-32602,"message":"Invalid params: initialize requires protocolVersion, capabilities, and clientInfo.name/version"}
+            })).unwrap_or(Value::Null);
+        }
+    }
+
+    if method == "tools/call" {
+        let valid = params.as_object().is_some_and(|value| {
+            value.get("name").and_then(Value::as_str).is_some_and(|name| !name.trim().is_empty())
+                && value.get("arguments").is_none_or(Value::is_object)
+        });
+        if !valid {
+            return id.map(|id| json!({
+                "jsonrpc":"2.0","id":id,
+                "error":{"code":-32602,"message":"Invalid params: tools/call requires a tool name and object arguments"}
+            })).unwrap_or(Value::Null);
+        }
+    }
+
     let result = match method {
         "initialize" => Some(json!({
             "protocolVersion": "2024-11-05",
@@ -188,7 +218,6 @@ fn handle_mcp_request(request: Value) -> Value {
             ]
         })),
         "tools/call" => Some(call_tool(&params)),
-        "resources/list" => Some(json!({"resources": []})),
         _ => {
             return if let Some(id) = id {
                 json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}})
@@ -226,7 +255,7 @@ fn mcp_text_result(value: &Value) -> Value {
 
 fn call_tool(params: &Value) -> Value {
     let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
-    let args = params.get("arguments").cloned().unwrap_or(Value::Null);
+    let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
     let result = match name {
         "search_files" => {
             let valid_keys = args.as_object().is_some_and(|object| object.len() == 1 && object.contains_key("query"));
@@ -315,6 +344,51 @@ mod tests {
         ] {
             assert_eq!(handle_mcp_request(request)["error"]["code"], -32600);
         }
+    }
+
+    #[test]
+    fn mcp_initialize_requires_protocol_and_client_metadata() {
+        let invalid = handle_mcp_request(json!({
+            "jsonrpc":"2.0","id":1,"method":"initialize","params":{}
+        }));
+        assert_eq!(invalid["error"]["code"], -32602);
+
+        let valid = handle_mcp_request(json!({
+            "jsonrpc":"2.0","id":2,"method":"initialize",
+            "params":{
+                "protocolVersion":"2024-11-05",
+                "capabilities":{},
+                "clientInfo":{"name":"test-client","version":"1.0"}
+            }
+        }));
+        assert_eq!(valid["result"]["protocolVersion"], "2024-11-05");
+        assert!(valid["result"]["capabilities"]["tools"].is_object());
+    }
+
+    #[test]
+    fn mcp_tools_call_validates_json_rpc_params() {
+        let invalid = handle_mcp_request(json!({
+            "jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"list_downloads","arguments":[]}
+        }));
+        assert_eq!(invalid["error"]["code"], -32602);
+
+        let missing_arguments = handle_mcp_request(json!({
+            "jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":"list_downloads"}
+        }));
+        assert_ne!(missing_arguments["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn mcp_does_not_advertise_unimplemented_resources() {
+        let initialized = handle_mcp_request(json!({
+            "jsonrpc":"2.0","id":1,"method":"initialize",
+            "params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"client","version":"1"}}
+        }));
+        assert!(initialized["result"]["capabilities"].get("resources").is_none());
+        let response = handle_mcp_request(json!({"jsonrpc":"2.0","id":2,"method":"resources/list"}));
+        assert_eq!(response["error"]["code"], -32601);
     }
 
     #[test]
