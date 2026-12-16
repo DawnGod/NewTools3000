@@ -248,22 +248,25 @@ impl DownloadManager {
         };
         let changed = transaction.execute("DELETE FROM downloads WHERE id=?1 AND status!='downloading'", [id])?;
         transaction.commit()?;
-        if changed > 0 && remove_partial {
+        if changed > 0 {
             let record = DownloadRecord {
                 id, url: String::new(), file_name: String::new(),
                 destination: PathBuf::from(destination), status: DownloadStatus::Paused,
                 downloaded_bytes: 0, total_bytes: None, error: None, created_at: 0,
             };
-            let partial = partial_path(&record);
-            if partial.exists() { fs::remove_file(partial)?; }
-            segmented::cleanup_segment_files(&record);
             let connection = self.connection()?;
+            connection.execute("DELETE FROM download_http_meta WHERE download_id=?1",[id])?;
             let table_exists: bool = connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='download_segment_meta')",
                 [], |row| row.get(0),
             )?;
             if table_exists {
                 connection.execute("DELETE FROM download_segment_meta WHERE download_id=?1", [id])?;
+            }
+            if remove_partial {
+                let partial = partial_path(&record);
+                if partial.exists() { fs::remove_file(partial)?; }
+                segmented::cleanup_segment_files(&record);
             }
         }
         Ok(changed > 0)
