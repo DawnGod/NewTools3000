@@ -180,6 +180,15 @@ impl DownloadManager {
             };
             let partial = partial_path(&record);
             if partial.exists() { fs::remove_file(partial)?; }
+            segmented::cleanup_segment_files(&record);
+            let connection = self.connection()?;
+            let table_exists: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='download_segment_meta')",
+                [], |row| row.get(0),
+            )?;
+            if table_exists {
+                connection.execute("DELETE FROM download_segment_meta WHERE download_id=?1", [id])?;
+            }
         }
         Ok(changed > 0)
     }
