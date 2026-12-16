@@ -30,11 +30,13 @@ pub struct OcrPreprocessOptions {
     pub upscale: f32,
     /// Maximum edge length after preprocessing. Valid range: 1024..=8192.
     pub max_dimension: u32,
+    /// Optional luminance threshold for high-contrast document scans.
+    pub binarize_threshold: Option<u8>,
 }
 
 impl Default for OcrPreprocessOptions {
     fn default() -> Self {
-        Self { grayscale: false, contrast: 12.0, upscale: 1.0, max_dimension: 4096 }
+        Self { grayscale: false, contrast: 12.0, upscale: 1.0, max_dimension: 4096, binarize_threshold: None }
     }
 }
 
@@ -98,11 +100,19 @@ impl PreparedOcrImage {
         let max_edge = rotated_width.max(rotated_height).max(1);
         let downscale = (options.preprocess.max_dimension as f64 / max_edge as f64).min(1.0);
         let requested_scale = options.preprocess.upscale as f64;
-        let scale = (requested_scale * downscale).max(1.0 / max_edge as f64);
+        let scale = requested_scale.min(downscale).max(1.0 / max_edge as f64);
         let target_width = ((rotated_width as f64 * scale).round() as u32).max(1);
         let target_height = ((rotated_height as f64 * scale).round() as u32).max(1);
         ensure!(u64::from(target_width) * u64::from(target_height) <= 50_000_000,
             "预处理后的 OCR 图片超过 5000 万像素限制");
+
+        if let Some(threshold) = options.preprocess.binarize_threshold {
+            let mut luminance = image.to_luma8();
+            for pixel in luminance.pixels_mut() {
+                pixel.0[0] = if pixel.0[0] >= threshold { 255 } else { 0 };
+            }
+            image = DynamicImage::ImageLuma8(luminance);
+        }
 
         if target_width != rotated_width || target_height != rotated_height {
             image = DynamicImage::ImageRgba8(imageops::resize(
@@ -202,6 +212,35 @@ mod tests {
         assert_eq!(prepared.image.dimensions(), (320, 200));
         let rect = ImageRect { x: 10, y: 20, width: 50, height: 30 };
         assert_eq!(prepared.restore_rect(rect), rect);
+    }
+
+    #[test]
+    fn binarization_is_explicit_and_outputs_black_or_white_pixels() {
+        let mut image = image::GrayImage::new(2, 1);
+        image.put_pixel(0, 0, image::Luma([80]));
+        image.put_pixel(1, 0, image::Luma([200]));
+        let source = DynamicImage::ImageLuma8(image);
+        let options = OcrOptions {
+            preprocess: OcrPreprocessOptions { contrast: 0.0, binarize_threshold: Some(128), ..Default::default() },
+            ..Default::default()
+        };
+        let prepared = PreparedOcrImage::new(&source, &options).unwrap();
+        let output = prepared.image.to_luma8();
+        assert_eq!(output.get_pixel(0, 0).0[0], 0);
+        assert_eq!(output.get_pixel(1, 0).0[0], 255);
+    }
+
+    #[test]
+    fn large_images_are_downscaled_to_the_configured_maximum_edge() {
+        let image = DynamicImage::new_rgb8(6000, 3000);
+        let options = OcrOptions {
+            preprocess: OcrPreprocessOptions { max_dimension: 4096, upscale: 2.0, ..Default::default() },
+            ..Default::default()
+        };
+        let prepared = PreparedOcrImage::new(&image, &options).unwrap();
+        assert_eq!(prepared.image.dimensions(), (4096, 2048));
+        assert_eq!(prepared.restore_rect(ImageRect { x: 0, y: 0, width: 4096, height: 2048 }),
+            ImageRect { x: 0, y: 0, width: 6000, height: 3000 });
     }
 
     #[test]
