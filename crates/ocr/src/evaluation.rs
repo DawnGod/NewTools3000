@@ -17,6 +17,7 @@ use crate::{OcrEngine, OcrModelFiles, OcrOptions, load_ocr_image};
 const DATASET_VERSION: u32 = 1;
 const MAX_SAMPLES: usize = 1_000;
 const MAX_REFERENCE_CHARS: usize = 32_768;
+const MAX_REPORT_TEXT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_EDIT_CELLS: usize = 16 * 1024 * 1024;
 
 /// JSON manifest describing a local OCR evaluation corpus.
@@ -118,6 +119,7 @@ pub fn evaluate_dataset_with_options(
     let mut confidence_sum = 0.0_f64;
     let mut confidence_count = 0_usize;
     let mut exact_match_count = 0_usize;
+    let mut report_text_bytes = 0_usize;
 
     for sample in &dataset.samples {
         let image_path = resolve_sample_path(base_directory, &sample.image_path)?;
@@ -128,6 +130,11 @@ pub fn evaluate_dataset_with_options(
             .with_context(|| format!("OCR failed for evaluation sample '{}'", sample.id))?;
         let elapsed_ms = started.elapsed().as_millis();
         let recognized_text = regions.iter().map(|region| region.text.as_str()).collect::<Vec<_>>().join("\n");
+        report_text_bytes = report_text_bytes.saturating_add(recognized_text.len());
+        ensure!(
+            report_text_bytes <= MAX_REPORT_TEXT_BYTES,
+            "OCR evaluation output text exceeds the 64 MiB report limit"
+        );
         let (character_errors, reference_characters, character_error_rate) =
             error_rate(sample.expected_text.chars(), recognized_text.chars())?;
         let (word_errors, reference_words, word_error_rate) =
@@ -193,6 +200,7 @@ pub fn evaluate_dataset_with_options(
 /// Validate a dataset before model initialization or image access.
 pub fn validate_dataset(dataset: &OcrEvaluationDataset) -> Result<()> {
     ensure!(dataset.version == DATASET_VERSION, "unsupported OCR evaluation dataset version: {}", dataset.version);
+    ensure!(!dataset.samples.is_empty(), "OCR evaluation dataset must contain at least one sample");
     ensure!(dataset.samples.len() <= MAX_SAMPLES, "OCR evaluation dataset exceeds {MAX_SAMPLES} samples");
     let mut ids = HashSet::with_capacity(dataset.samples.len());
     for sample in &dataset.samples {
