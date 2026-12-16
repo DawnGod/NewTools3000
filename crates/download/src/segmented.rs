@@ -177,7 +177,7 @@ impl DownloadManager {
         if existing==expected{return Ok(existing);}
         let range_start=range.start+existing;
         let mut request=self.client.get(url).header(RANGE,format!("bytes={range_start}-{}",range.end));
-        if let Some(value)=validator { request=request.header(IF_RANGE,value); }
+        if let Some((_, value))=validator { request=request.header(IF_RANGE,value); }
         let mut response=request.send()?;
         ensure!(response.status()==reqwest::StatusCode::PARTIAL_CONTENT,"Server stopped honoring byte ranges");
         let content_range=response.headers().get(CONTENT_RANGE).and_then(|v|v.to_str().ok()).context("Missing Content-Range")?;
