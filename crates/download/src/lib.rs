@@ -107,7 +107,10 @@ impl DownloadManager {
                destination TEXT NOT NULL, status TEXT NOT NULL, downloaded_bytes INTEGER NOT NULL DEFAULT 0,
                total_bytes INTEGER, error TEXT, created_at INTEGER NOT NULL
              );
-             CREATE INDEX IF NOT EXISTS idx_downloads_recent ON downloads(created_at DESC,id DESC);"
+             CREATE INDEX IF NOT EXISTS idx_downloads_recent ON downloads(created_at DESC,id DESC);
+             CREATE TABLE IF NOT EXISTS download_http_meta (
+               download_id INTEGER PRIMARY KEY,total_bytes INTEGER,validator_name TEXT,validator_value TEXT
+             );"
         )?;
         manager.connection()?.execute(
             "UPDATE downloads SET status='paused', error=CASE WHEN error='Finalizing download' THEN error ELSE 'Interrupted by application shutdown' END WHERE status='downloading'",
