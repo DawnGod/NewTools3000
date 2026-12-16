@@ -154,6 +154,25 @@ mod model_file_tests {
     }
 
     #[test]
+    fn reorders_regions_and_keeps_order_indices_contiguous() {
+        let mut document = OcrDocument {
+            image_width: 100,
+            image_height: 80,
+            regions: vec![
+                OcrTextRegion { order: 0, text: "first".into(), confidence: 0.9, bounds: ImageRect { x: 1, y: 1, width: 10, height: 5 } },
+                OcrTextRegion { order: 1, text: "second".into(), confidence: 0.8, bounds: ImageRect { x: 20, y: 1, width: 10, height: 5 } },
+                OcrTextRegion { order: 2, text: "third".into(), confidence: 0.7, bounds: ImageRect { x: 40, y: 1, width: 10, height: 5 } },
+            ],
+        };
+        document.move_region(2, 0).unwrap();
+        assert_eq!(document.plain_text(), "third\nfirst\nsecond");
+        assert_eq!(document.regions.iter().map(|region| region.order).collect::<Vec<_>>(), vec![0, 1, 2]);
+        let before = document.clone();
+        assert!(document.move_region(0, 9).is_err());
+        assert_eq!(document, before);
+    }
+
+    #[test]
     fn text_edit_rejects_document_limit_overflow_without_mutating_original() {
         let mut regions = Vec::with_capacity(257);
         for order in 0..255 {
@@ -310,6 +329,22 @@ impl OcrDocument {
         let removed = self.regions.remove(index);
         for (order, region) in self.regions.iter_mut().enumerate() { region.order = order; }
         Ok(removed)
+    }
+
+    /// Move a result to another list position and normalize stable order values.
+    pub fn move_region(&mut self, from: usize, to: usize) -> Result<()> {
+        ensure!(from < self.regions.len(), "OCR source region does not exist");
+        ensure!(to < self.regions.len(), "OCR destination region does not exist");
+        if from == to { return Ok(()); }
+        let mut candidate = self.clone();
+        let region = candidate.regions.remove(from);
+        candidate.regions.insert(to, region);
+        for (order, region) in candidate.regions.iter_mut().enumerate() {
+            region.order = order;
+        }
+        candidate.validate().context("reordered OCR document is invalid")?;
+        *self = candidate;
+        Ok(())
     }
 
     /// Append results from another crop of the same source image.
