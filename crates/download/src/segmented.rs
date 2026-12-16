@@ -424,7 +424,9 @@ mod tests {
         let address=listener.local_addr().unwrap();
         let expected=body.clone();
         let server=std::thread::spawn(move || {
-            for _ in 0..18 {
+            // One HEAD filename probe, one byte-range capability probe, and
+            // twelve non-empty chunks for the 36-byte test payload.
+            for _ in 0..14 {
                 let (stream,_)=listener.accept().unwrap();
                 let mut reader=BufReader::new(stream);
                 let mut request=String::new();
