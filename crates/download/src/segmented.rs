@@ -664,6 +664,34 @@ pub(super) fn cleanup_segment_files(record: &DownloadRecord) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Local HTTP test servers must never block the entire workspace test suite
+    // forever if a client exits before making all expected requests.
+    fn accept_test_connection(
+        listener: &std::net::TcpListener,
+        deadline: std::time::Instant,
+    ) -> std::io::Result<std::net::TcpStream> {
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let timeout = std::time::Duration::from_secs(5);
+                    stream.set_read_timeout(Some(timeout))?;
+                    stream.set_write_timeout(Some(timeout))?;
+                    return Ok(stream);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    if std::time::Instant::now() >= deadline {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "test HTTP server did not receive the expected request",
+                        ));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
     #[test]
     fn segment_content_length_must_be_valid_and_match_remaining_range() {
         use reqwest::header::{HeaderMap, HeaderValue};
@@ -890,10 +918,12 @@ mod tests {
         let address=listener.local_addr().unwrap();
         let expected=body.clone();
         let server=std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            let deadline=std::time::Instant::now()+std::time::Duration::from_secs(15);
             // One HEAD filename probe, one byte-range capability probe, and
             // twelve non-empty chunks for the 36-byte test payload.
             for _ in 0..14 {
-                let (stream,_)=listener.accept().unwrap();
+                let (stream,_)=accept_test_connection(&listener, deadline).unwrap();
                 let mut reader=BufReader::new(stream);
                 let mut request=String::new();
                 loop {
@@ -939,7 +969,9 @@ mod tests {
         let listener=TcpListener::bind("127.0.0.1:0").unwrap();
         let address=listener.local_addr().unwrap();
         let server=std::thread::spawn(move || {
-            let (stream,_)=listener.accept().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let deadline=std::time::Instant::now()+std::time::Duration::from_secs(15);
+            let (stream,_)=accept_test_connection(&listener, deadline).unwrap();
             let mut reader=BufReader::new(stream);
             let mut request=String::new();
             loop {
@@ -973,7 +1005,9 @@ mod tests {
         let listener=TcpListener::bind("127.0.0.1:0").unwrap();
         let address=listener.local_addr().unwrap();
         let server=std::thread::spawn(move || {
-            let (stream,_)=listener.accept().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let deadline=std::time::Instant::now()+std::time::Duration::from_secs(15);
+            let (stream,_)=accept_test_connection(&listener, deadline).unwrap();
             let mut reader=BufReader::new(stream);
             let mut request=String::new();
             loop {
@@ -1006,7 +1040,9 @@ mod tests {
         let listener=TcpListener::bind("127.0.0.1:0").unwrap();
         let address=listener.local_addr().unwrap();
         let server=std::thread::spawn(move || {
-            let (stream,_)=listener.accept().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let deadline=std::time::Instant::now()+std::time::Duration::from_secs(15);
+            let (stream,_)=accept_test_connection(&listener, deadline).unwrap();
             let mut reader=BufReader::new(stream);
             loop {
                 let mut line=String::new();
@@ -1034,7 +1070,9 @@ mod tests {
         let listener=TcpListener::bind("127.0.0.1:0").unwrap();
         let address=listener.local_addr().unwrap();
         let server=std::thread::spawn(move || {
-            let (stream,_)=listener.accept().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let deadline=std::time::Instant::now()+std::time::Duration::from_secs(15);
+            let (stream,_)=accept_test_connection(&listener, deadline).unwrap();
             let mut reader=BufReader::new(stream);
             loop {
                 let mut line=String::new();
