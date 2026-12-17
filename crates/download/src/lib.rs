@@ -1249,7 +1249,7 @@ mod tests {
 
     #[test]
     fn single_stream_if_range_mismatch_restarts_with_new_representation() {
-        use std::io::{BufRead,BufReader,Read,Write};
+        use std::io::{BufRead,BufReader,Write};
         use std::net::TcpListener;
         let listener=TcpListener::bind("127.0.0.1:0").unwrap();
         let address=listener.local_addr().unwrap();
@@ -1293,7 +1293,7 @@ mod tests {
 
     #[test]
     fn single_stream_resume_without_strong_validator_restarts_from_zero() {
-        use std::io::{BufRead,BufReader,Read,Write};
+        use std::io::{BufRead,BufReader,Write};
         use std::net::TcpListener;
         let listener=TcpListener::bind("127.0.0.1:0").unwrap();
         let address=listener.local_addr().unwrap();
