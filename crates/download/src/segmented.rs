@@ -670,14 +670,14 @@ mod tests {
     fn accept_test_connection(
         listener: &std::net::TcpListener,
         deadline: std::time::Instant,
-    ) -> std::io::Result<std::net::TcpStream> {
+    ) -> std::io::Result<(std::net::TcpStream, std::net::SocketAddr)> {
         loop {
             match listener.accept() {
-                Ok((stream, _)) => {
+                Ok((stream, peer)) => {
                     let timeout = std::time::Duration::from_secs(5);
                     stream.set_read_timeout(Some(timeout))?;
                     stream.set_write_timeout(Some(timeout))?;
-                    return Ok(stream);
+                    return Ok((stream, peer));
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     if std::time::Instant::now() >= deadline {
