@@ -684,6 +684,9 @@ mod tests {
         loop {
             match listener.accept() {
                 Ok((stream, peer)) => {
+                    // On Windows, accepted sockets can inherit the listener's
+                    // nonblocking mode. Restore blocking mode before test I/O.
+                    stream.set_nonblocking(false)?;
                     let timeout = std::time::Duration::from_secs(5);
                     stream.set_read_timeout(Some(timeout))?;
                     stream.set_write_timeout(Some(timeout))?;
