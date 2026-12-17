@@ -280,11 +280,14 @@ impl DownloadManager {
             }
             false
         };
-        let merge_result = merge_segments_cancellable_with_install(
+        let merge_result = merge_segments_cancellable_with_callbacks(
             &whole,
             chunk_count,
             probe.total,
             &mut merge_cancelled,
+            &mut |backup, whole, total| {
+                self.with_worker_lease(id, generation, || recover_merge_backup(backup, whole, total))
+            },
             &mut |temp, whole, backup, had_previous| {
                 self.with_worker_lease(id, generation, || {
                     install_merged_file(temp, whole, backup, had_previous)
@@ -565,17 +568,35 @@ fn merge_segments_cancellable(
     total:u64,
     cancelled:&mut impl FnMut()->bool,
 )->Result<bool>{
+    let mut recover = |backup:&Path,whole:&Path,total:u64| recover_merge_backup(backup,whole,total);
     let mut install = |temp:&Path,whole:&Path,backup:&Path,had_previous:bool| {
         install_merged_file(temp,whole,backup,had_previous)
     };
-    merge_segments_cancellable_with_install(whole,count,total,cancelled,&mut install)
+    merge_segments_cancellable_with_callbacks(whole,count,total,cancelled,&mut recover,&mut install)
 }
 
-fn merge_segments_cancellable_with_install(
+fn recover_merge_backup(backup:&Path,whole:&Path,total:u64)->Result<()> {
+    if !backup.exists() { return Ok(()); }
+    if whole.exists() && fs::metadata(whole)?.len()==total {
+        // A crash may have happened after installing the new merged file
+        // but before deleting its backup.
+        fs::remove_file(backup)?;
+    } else if !whole.exists() {
+        // A crash may have happened after preserving the old partial
+        // but before installing the completed merge.
+        fs::rename(backup,whole)?;
+    } else {
+        bail!("A previous merge backup exists; refusing to overwrite recovery data");
+    }
+    Ok(())
+}
+
+fn merge_segments_cancellable_with_callbacks(
     whole:&Path,
     count:usize,
     total:u64,
     cancelled:&mut impl FnMut()->bool,
+    recover:&mut impl FnMut(&Path,&Path,u64)->Result<()>,
     install:&mut impl FnMut(&Path,&Path,&Path,bool)->Result<()>,
 )->Result<bool>{
     let temp=whole.with_extension("merge");
@@ -585,19 +606,7 @@ fn merge_segments_cancellable_with_install(
             let _=fs::remove_file(&temp);
             return Ok(true);
         }
-        if backup.exists() {
-            if whole.exists() && fs::metadata(whole)?.len()==total {
-                // A crash may have happened after installing the new merged file
-                // but before deleting its backup.
-                fs::remove_file(&backup)?;
-            } else if !whole.exists() {
-                // A crash may have happened after preserving the old partial
-                // but before installing the completed merge.
-                fs::rename(&backup,whole)?;
-            } else {
-                bail!("A previous merge backup exists; refusing to overwrite recovery data");
-            }
-        }
+        recover(&backup,whole,total)?;
         let mut output=OpenOptions::new().create(true).write(true).truncate(true).open(&temp)?;
         let mut copied=0u64;
         let mut buffer=vec![0u8;BUFFER_SIZE];
