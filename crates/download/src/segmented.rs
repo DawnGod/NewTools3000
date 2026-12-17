@@ -429,7 +429,7 @@ impl DownloadManager {
         validate_segment_content_length(response.headers(), remaining)?;
         if let Some((validator_name,value))=validator {
             let header=if validator_name=="etag"{ETAG}else{LAST_MODIFIED};
-            ensure!(single_header_value(response.headers(),header)==Some(value),"Remote resource changed during segmented download");
+            ensure!(single_header_value(response.headers(),&header)==Some(value),"Remote resource changed during segmented download");
         }
         let mut file=OpenOptions::new().create(true).append(true).open(path)?;
         let mut buffer=vec![0u8;BUFFER_SIZE];
