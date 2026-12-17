@@ -478,6 +478,7 @@ impl DownloadManager {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)] // Keeps the per-task transfer state explicit at the call site.
     fn transfer(&self, record: &DownloadRecord, partial: &Path, existing: u64, max_bytes: Option<u64>, generation: i64, cancelled: &mut impl FnMut() -> bool, progress: &mut impl FnMut(DownloadProgress)) -> Result<Transfer> {
         if cancelled() {
             return Ok(Transfer::Paused(existing,record.total_bytes));
@@ -828,7 +829,7 @@ fn safe_file_name(value: &str) -> String {
         }
         cleaned.push(character);
     }
-    cleaned = cleaned.trim_end_matches(|c| c == '.' || c == ' ').to_owned();
+    cleaned = cleaned.trim_end_matches(['.', ' ']).to_owned();
     if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
         return "download".to_owned();
     }
@@ -1207,7 +1208,7 @@ mod tests {
 
     #[test]
     fn single_stream_resume_rejects_a_changed_entity_validator_before_appending() {
-        use std::io::{BufRead,BufReader,Read,Write};
+        use std::io::{BufRead,BufReader,Write};
         use std::net::TcpListener;
         let listener=TcpListener::bind("127.0.0.1:0").unwrap();
         let address=listener.local_addr().unwrap();
