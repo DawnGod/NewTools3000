@@ -563,12 +563,14 @@ fn validate_segment_content_length(headers:&reqwest::header::HeaderMap,remaining
     Ok(())
 }
 
+#[cfg(test)]
 fn merge_segments(whole:&Path,count:usize,total:u64)->Result<()>{
     let mut never_cancel=||false;
     ensure!(!merge_segments_cancellable(whole,count,total,&mut never_cancel)?,"Merge cancelled");
     Ok(())
 }
 
+#[cfg(test)]
 fn merge_segments_cancellable(
     whole:&Path,
     count:usize,
