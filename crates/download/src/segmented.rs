@@ -613,7 +613,17 @@ fn merge_segments_cancellable_with_callbacks(
             let _=fs::remove_file(&temp);
             return Ok(true);
         }
+        // A crash can occur after the merged file is installed but before
+        // its backup is removed (or before the task state is committed).
+        // Once recovery confirms that exact completed file, the segments may
+        // already have been cleaned up; do not attempt to merge them again.
+        let completed_install_was_pending = backup.exists()
+            && whole.is_file()
+            && fs::metadata(whole)?.len() == total;
         recover(&backup,whole,total)?;
+        if completed_install_was_pending && !backup.exists() {
+            return Ok(false);
+        }
         let mut output=OpenOptions::new().create(true).write(true).truncate(true).open(&temp)?;
         let mut copied=0u64;
         let mut buffer=vec![0u8;BUFFER_SIZE];
