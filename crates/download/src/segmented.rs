@@ -695,6 +695,28 @@ mod tests {
     }
 
     #[test]
+    fn merge_backup_recovery_requires_successful_ownership_callback() {
+        let dir = tempfile::tempdir().unwrap();
+        let whole = dir.path().join("download.part");
+        let backup = whole.with_extension("merge-backup");
+        fs::write(&backup, b"previous-partial").unwrap();
+        let mut cancelled = || false;
+        let mut recover = |_backup: &Path, _whole: &Path, _total: u64| -> Result<()> {
+            bail!("worker lease lost")
+        };
+        let mut install = |_temp: &Path, _whole: &Path, _backup: &Path, _had_previous: bool| -> Result<()> {
+            Ok(())
+        };
+        let result = merge_segments_cancellable_with_callbacks(
+            &whole, 1, 12, &mut cancelled, &mut recover, &mut install,
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(&backup).unwrap(), b"previous-partial");
+        assert!(!whole.exists());
+        assert!(!whole.with_extension("merge").exists());
+    }
+
+    #[test]
     fn merge_cleans_backup_left_after_installing_new_file() {
         let dir=tempfile::tempdir().unwrap();
         let whole=dir.path().join("download.part");
