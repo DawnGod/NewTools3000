@@ -1006,6 +1006,9 @@ mod tests {
         loop {
             match listener.accept() {
                 Ok((stream, peer)) => {
+                    // On Windows, accepted sockets can inherit the listener's
+                    // nonblocking mode. Restore blocking mode before test I/O.
+                    stream.set_nonblocking(false)?;
                     let timeout = std::time::Duration::from_secs(5);
                     stream.set_read_timeout(Some(timeout))?;
                     stream.set_write_timeout(Some(timeout))?;
@@ -1606,12 +1609,14 @@ mod tests {
         use std::net::TcpListener;
         let listener=TcpListener::bind("127.0.0.1:0").unwrap();
         let address=listener.local_addr().unwrap();
+        let (request_received, request_started)=std::sync::mpsc::channel();
         let server=std::thread::spawn(move || {
             listener.set_nonblocking(true).unwrap();
             let deadline=std::time::Instant::now()+std::time::Duration::from_secs(15);
             let (mut stream,_)=accept_test_connection(&listener, deadline).unwrap();
             let mut request=[0u8;1024];
             let _=stream.read(&mut request);
+            request_received.send(()).unwrap();
             write!(stream,"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n").unwrap();
             stream.flush().unwrap();
             // Keep the response body pending long enough for the cancellation
@@ -1634,6 +1639,7 @@ mod tests {
         let cancelled=Arc::new(std::sync::atomic::AtomicBool::new(false));
         let signal=cancelled.clone();
         let canceller=std::thread::spawn(move || {
+            request_started.recv_timeout(Duration::from_secs(5)).expect("client request must reach the test server before cancellation");
             std::thread::sleep(Duration::from_millis(40));
             signal.store(true,std::sync::atomic::Ordering::Release);
         });
