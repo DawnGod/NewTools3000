@@ -24,7 +24,10 @@ jobs:
         run: cargo check -p newtools-input
       - name: Install Linux global-hotkey test dependency
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev
+        run: |
+          # Ignore unrelated third-party apt sources that may be temporarily unavailable.
+          sudo apt-get update -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0"
+          sudo apt-get install -y libxkbcommon-dev
       - name: Test platform input adapter
         run: cargo test -p newtools-input
 
