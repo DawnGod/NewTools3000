@@ -214,12 +214,13 @@ impl DownloadManager {
                     let eta_seconds = (speed > 0).then(|| probe.total.saturating_sub(current).div_ceil(speed));
                     if let Err(error) = self.connection().and_then(|connection| {
                         let changed = connection.execute(
-                            "UPDATE downloads SET downloaded_bytes=?1,total_bytes=?2 WHERE id=?3 AND status='downloading' AND lease_generation=?4",
+                            "UPDATE downloads SET downloaded_bytes=?1,total_bytes=?2 WHERE id=?3 AND status='downloading' AND lease_generation=?4 AND lease_until>=?5",
                             params![
                                 current.min(i64::MAX as u64) as i64,
                                 probe.total.min(i64::MAX as u64) as i64,
                                 id,
-                                generation
+                                generation,
+                                unix_time_seconds()?
                             ],
                         )?;
                         ensure!(changed == 1, "Download task ownership was lost before progress commit");
