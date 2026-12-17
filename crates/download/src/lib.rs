@@ -428,10 +428,16 @@ impl DownloadManager {
                     bail!("Destination already exists; refusing to overwrite");
                 }
                 self.set_worker_state(id, generation,DownloadStatus::Downloading,bytes,final_total,Some("Finalizing download".into()))?;
-                if let Err(error)=finalize_partial_without_overwrite(&partial,&record.destination) {
-                    let status=if error.kind()==std::io::ErrorKind::AlreadyExists { DownloadStatus::Failed } else { DownloadStatus::Paused };
-                    let _=self.set_worker_state(id, generation,status,bytes,final_total,Some(error.to_string()));
-                    return Err(error).with_context(||format!("Unable to finalize {}",record.destination.display()));
+                let install_result = self.with_worker_lease(id, generation, || {
+                    finalize_partial_without_overwrite(&partial, &record.destination)
+                        .map_err(anyhow::Error::from)
+                });
+                if let Err(error) = install_result {
+                    let already_exists = error.downcast_ref::<std::io::Error>()
+                        .is_some_and(|io| io.kind() == std::io::ErrorKind::AlreadyExists);
+                    let status = if already_exists { DownloadStatus::Failed } else { DownloadStatus::Paused };
+                    let _ = self.set_worker_state(id, generation, status, bytes, final_total, Some(error.to_string()));
+                    return Err(error).with_context(|| format!("Unable to finalize {}", record.destination.display()));
                 }
                 self.set_worker_state(id, generation, DownloadStatus::Completed, bytes, final_total, None)?;
             }
