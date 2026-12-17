@@ -1485,6 +1485,22 @@ mod tests {
     }
 
     #[test]
+    fn deleting_active_task_is_rejected_without_removing_worker_artifacts() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("out");
+        fs::create_dir(&output).unwrap();
+        let manager = DownloadManager::open(temp.path().join("downloads.db")).unwrap();
+        let task = manager.enqueue("https://example.com/file.bin", &output).unwrap();
+        let partial = partial_path(&task);
+        fs::write(&partial, b"active-partial").unwrap();
+        manager.set_state(task.id, DownloadStatus::Downloading, 14, Some(100), None).unwrap();
+
+        assert!(manager.delete(task.id, true).is_err());
+        assert!(manager.get(task.id).unwrap().is_some());
+        assert_eq!(fs::read(&partial).unwrap(), b"active-partial");
+    }
+
+    #[test]
     fn deleting_task_with_kept_partial_removes_resume_metadata() {
         let temp=tempfile::tempdir().unwrap();
         let output=temp.path().join("out");
