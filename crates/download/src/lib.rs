@@ -502,8 +502,8 @@ impl DownloadManager {
         let is_partial=response.status()==reqwest::StatusCode::PARTIAL_CONTENT;
         ensure!(resume_offset>0 || !is_partial,"Server returned an unsolicited partial response");
         let append=resume_offset>0 && is_partial;
-        let mut expected_response_end=None;
-        let mut total;
+        let expected_response_end;
+        let total;
         let response_validator;
         if append {
             let validator=saved_validator.as_ref().context("Missing saved validator for resumed response")?;
