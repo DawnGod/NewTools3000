@@ -1530,7 +1530,7 @@ mod tests {
     }
 
     #[test]
-    fn progressing_download_can_exceed_per_read_timeout() {
+    fn progressing_download_is_not_cut_off_by_a_total_timeout() {
         use std::io::{Read,Write};
         use std::net::TcpListener;
         let listener=TcpListener::bind("127.0.0.1:0").unwrap();
