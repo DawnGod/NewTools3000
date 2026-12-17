@@ -85,10 +85,10 @@ impl DownloadManager {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let database_path = path.as_ref().to_path_buf();
         if let Some(parent) = database_path.parent() { fs::create_dir_all(parent)?; }
+        // reqwest's blocking client exposes a total request timeout rather than
+        // a per-read timeout. Keep long-running downloads unbounded here; the
+        // worker lease and cancellation checks govern task lifetime.
         let client = Client::builder().connect_timeout(Duration::from_secs(15))
-            // Bound stalled reads without imposing a 60-second total lifetime
-            // on large downloads that are still making progress.
-            .read_timeout(Duration::from_secs(60))
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
                 if redirect_allowed(attempt.previous(), attempt.url()) {
                     attempt.follow()
@@ -639,7 +639,7 @@ impl DownloadManager {
         Ok(())
     }
 
-    pub(super) fn ensure_worker_lease(&self, id: i64, generation: i64) -> Result<()> {
+    fn ensure_worker_lease(&self, id: i64, generation: i64) -> Result<()> {
         let now = unix_time_seconds()?;
         let valid: bool = self.connection()?.query_row(
             "SELECT EXISTS(SELECT 1 FROM downloads WHERE id=?1 AND status='downloading' AND lease_generation=?2 AND lease_until>=?3)",
@@ -650,7 +650,7 @@ impl DownloadManager {
         Ok(())
     }
 
-    pub(super) fn with_worker_lease<T>(
+    fn with_worker_lease<T>(
         &self,
         id: i64,
         generation: i64,
@@ -1554,7 +1554,6 @@ mod tests {
         let mut manager=DownloadManager::open(temp.path().join("downloads.db")).unwrap();
         manager.client=Client::builder()
             .connect_timeout(Duration::from_secs(1))
-            .read_timeout(Duration::from_millis(200))
             .build().unwrap();
         let task=manager.enqueue(&format!("http://{address}/slow.bin"),&output).unwrap();
         manager.set_state(task.id,DownloadStatus::Paused,1,None,None).unwrap();
