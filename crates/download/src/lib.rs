@@ -1613,7 +1613,12 @@ mod tests {
             let mut request=[0u8;1024];
             let _=stream.read(&mut request);
             write!(stream,"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n").unwrap();
-            std::thread::sleep(Duration::from_millis(500));
+            stream.flush().unwrap();
+            // Keep the response body pending long enough for the cancellation
+            // signal to arrive while the client is blocked in Response::read.
+            std::thread::sleep(Duration::from_millis(250));
+            stream.write_all(b"0123456789").unwrap();
+            stream.flush().unwrap();
         });
 
         let temp=tempfile::tempdir().unwrap();
@@ -1622,7 +1627,7 @@ mod tests {
         let mut manager=DownloadManager::open(temp.path().join("downloads.db")).unwrap();
         manager.client=Client::builder()
             .connect_timeout(Duration::from_secs(1))
-            .timeout(Duration::from_millis(200))
+            .timeout(Duration::from_secs(2))
             .build().unwrap();
         let task=manager.enqueue(&format!("http://{address}/slow.bin"),&output).unwrap();
         manager.set_state(task.id,DownloadStatus::Paused,1,None,None).unwrap();
